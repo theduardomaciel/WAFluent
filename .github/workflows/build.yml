@@ -1,0 +1,35 @@
+# Builds the app and its Rust core on a clean Windows machine, on every push that touches code:
+# a tick or a cross beside the commit says whether the repo still builds from what's committed.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE', 'tools/**']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE', 'tools/**']
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      # Keeps the compiled Rust dependencies between runs, so only what changed is compiled again.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      # The app's build compiles the core too (cargo build), as it does on a developer's PC.
+      - name: Build
+        run: dotnet build src -p:Platform=x64
