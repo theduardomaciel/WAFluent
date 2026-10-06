@@ -1,16 +1,22 @@
-# WAFluent
+<h1 align="center">WAFluent</h1>
 
-A native WhatsApp client for Windows 11, built with WinUI 3. Fluent design, light and dark themes, and no browser engine.
+<h3 align="center">
+  A native WhatsApp client for Windows 11<br>
+  WinUI 3, no browser engine, &lt;250 MB of memory
+</h3>
 
-![WAFluent with a chat open, dark theme](docs/screenshots/chat-dark.jpg)
+<p align="center">
+  <img alt="version v0.1.0" src="https://img.shields.io/badge/version-v0.1.0-0969da">
+  <img alt="memory under 250 MB" src="https://img.shields.io/badge/memory-%3C250%20MB-8250df">
+  <img alt="platform Windows 11" src="https://img.shields.io/badge/platform-Windows%2011-db2777">
+  <img alt="license MIT" src="https://img.shields.io/badge/license-MIT-e11d48">
+</p>
 
-| Light theme | Calls |
-|---|---|
-| ![Light theme](docs/screenshots/chat-light.jpg) | ![Calls: favourites, recent calls and a contact's call history](docs/screenshots/calls.jpg) |
-| **Channels** | **Status** |
-| ![A channel's posts with reactions and forward counts](docs/screenshots/channels.jpg) | ![Status: your contacts' updates](docs/screenshots/status.jpg) |
+<p align="center">
+  <img alt="WAFluent with a chat open, dark theme" src="docs/screenshots/chat-dark.jpg">
+</p>
 
-<sub>Screenshots show the app's built-in sample chats, not a real account.</sub>
+<p align="center"><sub>Screenshots show the app's built-in sample chats, not a real account.</sub></p>
 
 > [!WARNING]
 > WAFluent is unofficial and not affiliated with WhatsApp or Meta. Unofficial clients can get accounts suspended;
@@ -18,22 +24,17 @@ A native WhatsApp client for Windows 11, built with WinUI 3. Fluent design, ligh
 
 ## Features
 
-- **Chats**: link your phone with a QR code and get your real chats: text, photos, videos, GIFs, stickers, voice notes,
-  documents, locations, contact cards, polls and link previews.
-- **Messages**: reply, react, forward, pin, star, edit, delete, select several, and mention people in groups.
-- **Calls**: voice and video calls with one person, call history, favourites, a number pad and call links.
-- **Status**: your contacts' updates, with replies.
-- **Channels**: follow, mute and read channels, and react to posts.
-- **Windows**: notifications you can reply from, a tray icon, light and dark themes, and your Windows accent colour if you want it.
+- **Chats**: your real chats after linking with a QR code, with photos, videos, GIFs, stickers, voice notes, documents, polls and locations.
+- **Messages**: reply, react, forward, pin, star, edit, delete and mention. Swipe a message to reply.
+- **Calls**: voice and video calls with one person, call history, favourites and call links.
+- **Status and Channels**: read your contacts' updates and the channels you follow.
+- **Windows**: notifications you can reply from, a tray icon, light and dark themes.
 
 Group calls and posting your own status aren't supported yet.
 
 ## Memory
 
-**In use, WAFluent stays around 250 MB of RAM, app and backend together. WhatsApp Desktop can take up to 1.2 GB.**
-
-Idle on the same Windows 11 PC, counting each app's whole process tree: 114 MB against 327 MB of private memory,
-and 298 MB against 1,029 MB of working set. Your numbers will vary.
+WAFluent uses **&lt;250 MB of RAM** in use, app and backend together. WhatsApp Desktop can take up to 1.2 GB.
 
 ## Build
 
@@ -46,6 +47,9 @@ dotnet build -p:Platform=x64
 ```
 
 Add `--sample` to open the app on placeholder chats without linking a phone.
+
+<details>
+<summary>Optional files and the installer</summary>
 
 Two optional files are not in the repo. The app builds and runs without them:
 
@@ -60,14 +64,27 @@ dotnet build -c Release -p:Platform=x64 --self-contained true -p:Version=0.1.0
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" ..\tools\installer.iss
 ```
 
+</details>
+
 ## How it works
 
-The app is two programs. `src/` is the WinUI app you see. `core/` is a small Rust program, built on
+`src/` is the WinUI app you see. `core/` is a small Rust program, built on
 [whatsapp-rust](https://crates.io/crates/whatsapp-rust), that handles pairing, encryption and the connection to WhatsApp.
 The app starts the core and the two talk over JSON lines.
 
-Your chats and the link to your phone are stored on your PC in `%LOCALAPPDATA%\WAFluent`.
+Your chats and the link to your phone stay on your PC in `%LOCALAPPDATA%\WAFluent`.
 **Profile → Log out** unlinks the device and deletes them.
+
+<details>
+<summary>More screenshots</summary>
+
+| Light theme | Calls |
+|---|---|
+| ![Light theme](docs/screenshots/chat-light.jpg) | ![Calls: favourites, recent calls and a contact's call history](docs/screenshots/calls.jpg) |
+| **Channels** | **Status** |
+| ![A channel's posts with reactions and forward counts](docs/screenshots/channels.jpg) | ![Status: your contacts' updates](docs/screenshots/status.jpg) |
+
+</details>
 
 ## Credits
 
