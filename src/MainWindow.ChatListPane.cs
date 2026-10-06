@@ -49,11 +49,51 @@ public sealed partial class MainWindow
             SetChatListCollapsed(!_ui.ChatListCollapsed);
         };
 
+        KeepChatListAtTop();
+
         // A window made narrower squeezes the list rather than the conversation.
         ContentGrid.SizeChanged += (_, _) =>
         {
             if (!_ui.ChatListCollapsed && _widthAnimation is null) ApplyChatListWidth(Clamp(_ui.ChatListWidth));
         };
+    }
+
+    /// <summary>
+    /// A chat list you're at the top of stays at its top when chats arrive or move above what's
+    /// showing (a chat pinned, the chats coming in after linking, a new message's chat going first).
+    /// By itself the list holds on to the row it was showing, which left the new first rows, the
+    /// pinned ones among them, above the view until you scrolled up. Scrolled down, it's left alone.
+    /// </summary>
+    private void KeepChatListAtTop()
+    {
+        ScrollViewer? scroller = null;
+        var pending = false;
+        ViewModel.Chats.CollectionChanged += (_, _) =>
+        {
+            scroller ??= Descendant<ScrollViewer>(ChatList);
+            // Read now, before the change is laid out: where the list was when it happened.
+            if (pending || (scroller is not null && scroller.VerticalOffset > 1)) return;
+            pending = true;
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                pending = false;
+                scroller ??= Descendant<ScrollViewer>(ChatList);
+                if (scroller is null || scroller.VerticalOffset <= 0) return;
+                ChatList.UpdateLayout();
+                scroller.ChangeView(null, 0, null, disableAnimation: true);
+            });
+        };
+    }
+
+    private static T? Descendant<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T found) return found;
+            if (Descendant<T>(child) is { } deeper) return deeper;
+        }
+        return null;
     }
 
     /// <summary>Opens or closes the pane with a short slide.</summary>
