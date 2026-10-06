@@ -1271,8 +1271,40 @@ public sealed partial class MainWindow : Window
             ViewModel.LoadOlder(ViewModel.SelectedChat);
     }
 
+    private DateTime _holdBottomUntil;
+    private bool _holdBottomWired;
+
+    /// <summary>
+    /// The jumps in <see cref="ScrollToBottom"/> land on the end as it measures then. Rows that grow
+    /// afterwards (a photo decoded, a link's card arriving, rows above the view measured for real)
+    /// left the view short of it, the last message cut off. So for a moment after, whenever the
+    /// conversation's height changes it goes to the end again, unless you've scrolled yourself.
+    /// </summary>
+    private void HoldBottom()
+    {
+        _holdBottomUntil = DateTime.Now.AddMilliseconds(1500);
+        if (_holdBottomWired) return;
+        _holdBottomWired = true;
+
+        void Settle() => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (DateTime.Now > _holdBottomUntil || MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset <= 1) return;
+            _ignoreScrollUntil = DateTime.Now.AddMilliseconds(800);
+            MessagesScroller.ChangeView(null, MessagesScroller.ScrollableHeight, null, disableAnimation: true);
+        });
+        if (MessagesScroller.Content is FrameworkElement content) content.SizeChanged += (_, _) => Settle();
+        MessagesScroller.SizeChanged += (_, _) => Settle();   // the composer growing, the reply bar opening
+
+        // Yours to scroll: the wheel, a press (the scroll bar, a drag), a key.
+        void Release() => _holdBottomUntil = default;
+        MessagesScroller.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler((_, _) => Release()), handledEventsToo: true);
+        MessagesScroller.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => Release()), handledEventsToo: true);
+        MessagesScroller.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => Release()), handledEventsToo: true);
+    }
+
     private void ScrollToBottom()
     {
+        HoldBottom();
         _ignoreScrollUntil = DateTime.Now.AddMilliseconds(800);
         // Wait for the repeater to measure the new items, then jump to the end. Rows measured on
         // the way down can make the list taller than guessed, so check again until it's settled.
