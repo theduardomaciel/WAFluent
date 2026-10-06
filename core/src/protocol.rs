@@ -22,10 +22,16 @@ pub enum Event {
     /// The chat asked for with `openNumber` (already sent as `chat`): show it.
     Opened { chat_id: String },
     /// Connection lifecycle. `state`: starting | qr | connecting | syncing | connected | loggedOut | error
+    /// `first`: this PC was just linked and its recent chats are still arriving (the app stays on its
+    /// loading screen); `progress` is how far that is, 0-100.
     Status {
         state: &'static str,
         #[serde(skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        first: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        progress: Option<u32>,
     },
     /// Pairing QR payload; render it as a QR code. Replaced every ~20 s until scanned.
     Qr { code: String, timeout_secs: u64 },

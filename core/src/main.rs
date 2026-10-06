@@ -43,6 +43,25 @@ struct Pending {
     other_tried: bool,
 }
 
+/// The first sync after linking. The phone sends the recent chats, then (asked for a full sync, as
+/// the Windows client asks) a year of older history. The app stays on its loading screen until the
+/// recent part is in; the rest arrives behind the open app.
+#[derive(Default)]
+struct FirstSync {
+    /// Linked, and the recent chats aren't all here yet.
+    active: bool,
+    started: Option<std::time::Instant>,
+    /// When the phone last sent history by itself (not the answer to a chat's own request).
+    last_chunk: Option<std::time::Instant>,
+    progress: u32,
+    connected: bool,
+    /// "Syncing older messages…" is showing over the chat list.
+    banner: bool,
+}
+
+/// Kept in the store while the first sync runs, so closing the app half-way doesn't lose it.
+const FIRST_SYNC_FLAG: &str = "first_sync_pending";
+
 /// Everything the event handlers share.
 #[derive(Clone)]
 pub(crate) struct Ctx {
@@ -69,6 +88,10 @@ pub(crate) struct Ctx {
     pub(crate) statuses_dirty: Arc<Notify>,
     /// The call that's ringing or in progress (see calls.rs).
     pub(crate) calls: Arc<Mutex<calls::Calls>>,
+    /// Where the first sync after linking has got to.
+    sync: Arc<Mutex<FirstSync>>,
+    /// Pinged on logging out: this process ends, and the app starts another on a clean session.
+    quit: Arc<Notify>,
 }
 
 impl Ctx {
@@ -77,7 +100,15 @@ impl Ctx {
     }
 
     fn status(&self, state: &'static str, detail: Option<String>) {
-        self.send(Out::Status { state, detail });
+        let (first, progress) = {
+            let sync = self.sync();
+            (sync.active, sync.active.then_some(sync.progress))
+        };
+        self.send(Out::Status { state, detail, first, progress });
+    }
+
+    fn sync(&self) -> std::sync::MutexGuard<'_, FirstSync> {
+        self.sync.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub(crate) fn db(&self) -> std::sync::MutexGuard<'_, Store> {
@@ -136,12 +167,14 @@ async fn run(dir: PathBuf) {
     let store = match Store::open(&dir.join("wafluent.db")) {
         Ok(s) => s,
         Err(e) => {
-            let _ = tx.send(Out::Status { state: "error", detail: Some(format!("Local database: {e}")) });
+            let _ = tx.send(Out::Status { state: "error", detail: Some(format!("Local database: {e}")), first: false, progress: None });
             return;
         }
     };
     let (avatar_tx, avatar_rx) = mpsc::unbounded_channel();
     let (media_tx, media_rx) = mpsc::unbounded_channel();
+    // Closed in the middle of its first sync: it carries on from the loading screen.
+    let first_sync = store.flag(FIRST_SYNC_FLAG);
     let ctx = Ctx {
         tx,
         db: Arc::new(Mutex::new(store)),
@@ -156,6 +189,12 @@ async fn run(dir: PathBuf) {
         calls: Arc::default(),
         calls_dirty: Arc::new(Notify::new()),
         statuses_dirty: Arc::new(Notify::new()),
+        sync: Arc::new(Mutex::new(FirstSync {
+            active: first_sync,
+            started: first_sync.then(std::time::Instant::now),
+            ..Default::default()
+        })),
+        quit: Arc::new(Notify::new()),
     };
     ctx.status("starting", None);
     whatsapp_rust::wafluent_hooks::on_sticker_mutation({
@@ -191,6 +230,7 @@ async fn run(dir: PathBuf) {
 
     status::send(&ctx);   // the rail's dot: status updates kept from before
     spawn_snapshot_debouncer(ctx.clone());
+    spawn_first_sync_watch(ctx.clone());
     spawn_expiry(ctx.clone());
     call_log::spawn_debouncer(ctx.clone());
     status::spawn_debouncer(ctx.clone());
@@ -206,8 +246,23 @@ async fn run(dir: PathBuf) {
         }
     };
 
+    // Paired the way WhatsApp for Windows pairs (the whole row of its device properties, which go
+    // together): the phone then sends a year of history, not just the last few messages of the
+    // newest chats. Only read when linking; a PC that's already linked keeps what it has.
+    let windows = whatsapp_rust::wacore::store::DevicePropsOverride::new()
+        .with_os("Windows")
+        .with_platform_type(wa::device_props::PlatformType::UWP)
+        .with_require_full_sync(true)
+        .with_history_sync_config(wa::device_props::HistorySyncConfig {
+            full_sync_days_limit: Some(365),
+            on_demand_ready: Some(true),
+            complete_on_demand_ready: Some(true),
+            ..whatsapp_rust::wacore::store::device::default_history_sync_config()
+        });
+
     let bot = Bot::builder()
         .with_backend(backend)
+        .with_device_props(windows)
         .on_qr_code({
             let ctx = ctx.clone();
             move |code, timeout| {
@@ -261,7 +316,20 @@ async fn run(dir: PathBuf) {
 
     // Commands from the UI until it closes stdin.
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    loop {
+        // Logged out (here, or from the phone): whatsapp-rust's client doesn't reconnect after that,
+        // and the session it keeps is no use, so no new QR code would ever come. This process
+        // ends instead; the app deletes the session and starts a fresh one (CoreClient.cs).
+        let line = tokio::select! {
+            line = lines.next_line() => match line {
+                Ok(Some(line)) => line,
+                _ => break,
+            },
+            _ = ctx.quit.notified() => {
+                info!("logged out: stopping, for the app to start a new link");
+                break;
+            }
+        };
         let line = line.trim_start_matches('\u{feff}').trim();
         if line.is_empty() {
             continue;
@@ -272,7 +340,7 @@ async fn run(dir: PathBuf) {
         }
     }
 
-    info!("stdin closed, shutting down");
+    info!("shutting down");
     handle.shutdown().await;
     drop(ctx);
     let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
@@ -289,6 +357,93 @@ fn spawn_snapshot_debouncer(ctx: Ctx) {
             ctx.send(Out::Chats { chats });
         }
     });
+}
+
+/// The first sync mustn't hold the loading screen for good: a phone that goes quiet for half a
+/// minute (or never starts) ends it, and what's missing is asked for chat by chat as before.
+/// The same for "Syncing older messages…" when the last of the older history never says it's done.
+fn spawn_first_sync_watch(ctx: Ctx) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let (stalled, banner_over) = {
+                let mut sync = ctx.sync();
+                let quiet = sync.last_chunk.map(|t| t.elapsed());
+                let limit = if sync.last_chunk.is_some() { 300 } else { 90 };
+                let stalled = sync.active
+                    && (quiet.is_some_and(|q| q > Duration::from_secs(30))
+                        || sync.started.is_some_and(|t| t.elapsed() > Duration::from_secs(limit)));
+                let banner_over = !sync.active && sync.banner && quiet.is_none_or(|q| q > Duration::from_secs(45));
+                if banner_over {
+                    sync.banner = false;
+                }
+                (stalled, banner_over && sync.connected)
+            };
+            if stalled {
+                first_sync_end(&ctx, "the phone went quiet");
+            } else if banner_over {
+                ctx.status("connected", None);
+            }
+        }
+    });
+}
+
+/// The recent chats are in (or the phone stopped sending): the app leaves its loading screen.
+fn first_sync_end(ctx: &Ctx, why: &str) {
+    let connected = {
+        let mut sync = ctx.sync();
+        if !sync.active {
+            return;
+        }
+        sync.active = false;
+        sync.connected
+    };
+    ctx.db().remove_flag(FIRST_SYNC_FLAG);
+    info!("first sync over: {why}");
+    ctx.chats_dirty.notify_one();
+    ctx.status(if connected { "connected" } else { "connecting" }, None);
+}
+
+/// A chunk of history the phone sent by itself. While the first sync runs it moves the loading
+/// screen's bar; the recent part finishing (or older history starting) ends it. After that, older
+/// history shows as a strip over the chat list until it's done.
+fn history_progress(ctx: &Ctx, kind: i32, progress: Option<u32>) {
+    use wa::history_sync::HistorySyncType as Kind;
+    let recent = kind == Kind::RECENT as i32;
+    let older = kind == Kind::FULL as i32;
+    let (first, done, connected) = {
+        let mut sync = ctx.sync();
+        sync.last_chunk = Some(std::time::Instant::now());
+        let first = sync.active;
+        if first && recent {
+            sync.progress = sync.progress.max(progress.unwrap_or(0).min(100));
+        } else if first && kind == Kind::INITIAL_BOOTSTRAP as i32 {
+            sync.progress = sync.progress.max(3);
+        }
+        let done = first && ((recent && progress.is_some_and(|p| p >= 100)) || older);
+        (first, done, sync.connected)
+    };
+    if done {
+        first_sync_end(ctx, "the recent chats are in");
+    } else if first {
+        ctx.status("syncing", Some("Loading your chats…".into()));
+        return;
+    }
+    if !older {
+        return;
+    }
+    match progress {
+        Some(p) if p < 100 => {
+            ctx.sync().banner = true;
+            ctx.status("syncing", Some(format!("Syncing older messages… {p}%")));
+        }
+        _ => {
+            ctx.sync().banner = false;
+            if connected {
+                ctx.status("connected", None);
+            }
+        }
+    }
 }
 
 /// Disappearing messages: once a minute, messages whose time is up are removed here too.
@@ -1219,11 +1374,14 @@ fn send_reactions(ctx: &Ctx, chat_id: String, message_id: String) {
 /// Logged out: the local copy of chats, names and pictures goes too.
 fn forget_everything(ctx: &Ctx) {
     ctx.db().clear();
+    ctx.db().remove_flag(FIRST_SYNC_FLAG);
+    *ctx.sync() = FirstSync::default();
     avatars::clear_cache(ctx);
     media::clear_cache(ctx);
     ctx.send(Out::Chats { chats: Vec::new() });
     ctx.send(Out::Avatar { chat_id: avatars::SELF_ID.into(), path: None });
     ctx.status("loggedOut", None);
+    ctx.quit.notify_one();
 }
 
 async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
@@ -1231,7 +1389,17 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
         Event::Connected(_) => {
             let own = client.persistence_manager().get_device_snapshot();
             ctx.db().set_me([&own.pn, &own.lid].into_iter().flatten().map(|j| j.to_non_ad_string()).collect());
-            ctx.status("connected", None);
+            let first = {
+                let mut sync = ctx.sync();
+                sync.connected = true;
+                sync.active
+            };
+            // Just linked: the app stays on its loading screen until the recent chats are in.
+            if first {
+                ctx.status("syncing", Some("Loading your chats…".into()));
+            } else {
+                ctx.status("connected", None);
+            }
             ctx.send(Out::Me { name: own.push_name.clone(), phone: own.pn.as_ref().map(|j| j.user.to_string()).unwrap_or_default() });
             ctx.chats_dirty.notify_one();
             resync_chat_settings_once(ctx, client);
@@ -1247,8 +1415,15 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
             refresh_blocklist(ctx, client);
             avatars::queue_stale(ctx);
         }
-        Event::PairSuccess(_) => ctx.status("syncing", Some("Linked. Loading your chatsâ€¦".into())),
-        Event::Disconnected(_) => ctx.status("connecting", None),
+        Event::PairSuccess(_) => {
+            ctx.db().set_flag(FIRST_SYNC_FLAG);
+            *ctx.sync() = FirstSync { active: true, started: Some(std::time::Instant::now()), ..Default::default() };
+            ctx.status("syncing", Some("Linked. Loading your chats…".into()));
+        }
+        Event::Disconnected(_) => {
+            ctx.sync().connected = false;
+            ctx.status("connecting", None);
+        }
         Event::IncomingCall(call) => calls::signal(ctx, client, call).await,
         Event::MissedCall(missed) => calls::missed(ctx, client, &missed.from, &missed.call_id, missed.timestamp.timestamp()).await,
         Event::CallEndedElsewhere(ended) => calls::elsewhere(ctx, &ended.call_id),
@@ -1330,8 +1505,8 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
                 Ok(Err(e)) => error!("history sync decode failed: {e}"),
                 Err(e) => error!("history sync task failed: {e}"),
             }
-            if let Some(p) = progress.filter(|p| *p < 100) {
-                ctx.status("syncing", Some(format!("Loading your chatsâ€¦ {p}%")));
+            if !on_demand {
+                history_progress(ctx, kind, progress);
             }
             ctx.chats_dirty.notify_one();
         }
@@ -1586,6 +1761,13 @@ async fn load_older(ctx: &Ctx, client: &Arc<Client>, chat_id: String, before_ts:
     let local = ctx.db().messages_before(&chat_id, before_ts, &before_id, limit);
     if !local.is_empty() {
         ctx.send(Out::OlderMessages { chat_id, messages: local, complete: false });
+        return;
+    }
+
+    // History is still arriving by itself: the phone isn't asked for this chat's on top of it
+    // (the app asks again shortly, and by then it's usually here).
+    if ctx.sync().last_chunk.is_some_and(|t| t.elapsed() < Duration::from_secs(20)) {
+        ctx.send(Out::OlderMessages { chat_id, messages: Vec::new(), complete: false });
         return;
     }
 

@@ -2801,8 +2801,12 @@
                     </Grid.ColumnDefinitions>
 
                     <StackPanel Spacing="22" VerticalAlignment="Center">
-                        <TextBlock Text="Use WhatsApp on your computer" FontSize="28" FontWeight="SemiBold" TextWrapping="Wrap" />
-                        <StackPanel Spacing="14">
+                        <TextBlock Text="{x:Bind ViewModel.LinkTitle, Mode=OneWay}" FontSize="28" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <!-- Linked: the steps are done with, and what's happening is said instead. -->
+                        <TextBlock Visibility="{x:Bind ViewModel.FirstSync, Mode=OneWay}" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   Text="Your phone is sending your recent chats. This can take a few minutes the first time. Older messages keep arriving after the app opens." />
+                        <StackPanel Spacing="14" Visibility="{x:Bind ViewModel.ShowLinkSteps, Mode=OneWay}">
                             <Grid ColumnSpacing="14">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                                 <Border Style="{StaticResource StepNumberStyle}"><TextBlock Text="1" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="12" /></Border>
@@ -2842,6 +2846,11 @@
                         </Border>
                         <TextBlock Text="{x:Bind ViewModel.LinkStatusText, Mode=OneWay}" TextWrapping="Wrap"
                                    HorizontalTextAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <!-- Just linked: how much of the recent chats the phone has sent. -->
+                        <ProgressBar Maximum="100" Value="{x:Bind ViewModel.SyncBarValue, Mode=OneWay}"
+                                     IsIndeterminate="{x:Bind ViewModel.SyncBarIndeterminate, Mode=OneWay}"
+                                     Visibility="{x:Bind ViewModel.FirstSync, Mode=OneWay}"
+                                     AutomationProperties.Name="Loading your chats" />
                     </StackPanel>
                 </Grid>
             </Border>

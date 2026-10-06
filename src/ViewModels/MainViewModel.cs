@@ -272,14 +272,32 @@ public sealed partial class MainViewModel : Observable
     /// </summary>
     public bool ShowLinkScreen =>
         IsLive && (_state is ConnectionState.Qr or ConnectionState.LoggedOut
+                   || FirstSync
                    || (_allChats.Count == 0 && _state != ConnectionState.Connected
                        && !(Linked && _state is ConnectionState.Starting or ConnectionState.Connecting)));
 
     public bool ShowQr => _state == ConnectionState.Qr && _qrImage is not null;
     public bool ShowLinkProgress => !ShowQr && _state != ConnectionState.Error;
 
+    /// <summary>
+    /// Just linked: the recent chats are still arriving from the phone, and the link screen stays up
+    /// with a bar until they're in (as WhatsApp's own app does), rather than opening on a few chats
+    /// with a message each.
+    /// </summary>
+    public bool FirstSync => _firstSync && _state is not (ConnectionState.Qr or ConnectionState.LoggedOut or ConnectionState.Error);
+    public bool ShowLinkSteps => !FirstSync;
+    public string LinkTitle => FirstSync ? "Loading your chats" : "Use WhatsApp on your computer";
+    public double SyncBarValue => _syncProgress ?? 0;
+    /// <summary>Nothing to measure yet (the phone hasn't said how far it is): the bar just moves.</summary>
+    public bool SyncBarIndeterminate => (_syncProgress ?? 0) <= 0;
+    private bool _firstSync;
+    private int? _syncProgress;
+
     public string LinkStatusText => _state switch
     {
+        _ when FirstSync => (_syncProgress ?? 0) > 0
+            ? $"Loading your chats… {_syncProgress}%\nKeep WhatsApp open on your phone."
+            : "Linked. Loading your chats…\nKeep WhatsApp open on your phone.",
         ConnectionState.Qr when _qrImage is null => "Getting a QR code…",
         ConnectionState.Qr => "Scan with WhatsApp on your phone. The code refreshes automatically.",
         ConnectionState.Syncing => _statusDetail ?? "Linked. Loading your chats…",
@@ -314,6 +332,8 @@ public sealed partial class MainViewModel : Observable
             _ => ConnectionState.Error,
         };
         _statusDetail = detail;
+        _firstSync = _core?.FirstSync ?? false;
+        _syncProgress = _core?.SyncProgress;
         if (_state != ConnectionState.Qr) QrImage = null;
         var linked = _state switch
         {
@@ -340,7 +360,9 @@ public sealed partial class MainViewModel : Observable
     private void RaiseConnection()
     {
         foreach (var name in new[] { nameof(State), nameof(StatusDetail), nameof(ShowLinkScreen), nameof(ShowQr),
-                                     nameof(ShowLinkProgress), nameof(LinkStatusText), nameof(ShowBanner), nameof(BannerText) })
+                                     nameof(ShowLinkProgress), nameof(LinkStatusText), nameof(ShowBanner), nameof(BannerText),
+                                     nameof(FirstSync), nameof(SyncBarValue), nameof(SyncBarIndeterminate),
+                                     nameof(ShowLinkSteps), nameof(LinkTitle) })
             Raise(name);
     }
 

@@ -82,6 +82,10 @@ public sealed class CoreClient : IDisposable
     private bool _disposed;
 
     public event Action<string, string?>? StatusChanged;              // state, detail
+    /// <summary>Just linked, and the recent chats are still arriving from the phone (as of the last status).</summary>
+    public bool FirstSync { get; private set; }
+    /// <summary>How far that first sync is, 0-100; null when it isn't running.</summary>
+    public int? SyncProgress { get; private set; }
     public event Action<string>? QrReceived;                         // pairing payload
     public event Action<IReadOnlyList<ChatDto>>? ChatsReceived;       // full list
     public event Action<ChatDto>? ChatReceived;                      // one chat changed
@@ -367,8 +371,37 @@ public sealed class CoreClient : IDisposable
             try { Dispatch(line); }
             catch (Exception e) { Debug.WriteLine($"wafluent-core: bad event {line}: {e.Message}"); }
         }
-        if (!_disposed) Post(() => StatusChanged?.Invoke("error", "The WhatsApp connection stopped unexpectedly."));
+        if (_disposed) return;
+        // Logged out: the core ends itself (its WhatsApp client can't link again). The old session goes,
+        // and a fresh core asks for a new QR code. Not twice in a row: a core that logs out the moment
+        // it starts would otherwise go round for ever.
+        if (_loggedOut && DateTime.UtcNow - _freshStartAt > TimeSpan.FromSeconds(15))
+        {
+            _loggedOut = false;
+            _freshStartAt = DateTime.UtcNow;
+            try
+            {
+                _process?.WaitForExit(5000);
+                foreach (var name in new[] { "whatsapp.db", "whatsapp.db-shm", "whatsapp.db-wal" })
+                    for (var attempt = 0; attempt < 10; attempt++)
+                    {
+                        try { File.Delete(Path.Combine(DataDirectory, name)); break; }
+                        catch (IOException) { await Task.Delay(200); }   // the core is still letting go of it
+                    }
+                Start();
+                return;
+            }
+            catch (Exception e)
+            {
+                Helpers.AppLog.Write("starting again after logging out failed", e);
+            }
+        }
+        Post(() => StatusChanged?.Invoke("error", "The WhatsApp connection stopped unexpectedly."));
     }
+
+    /// <summary>The core said it was logged out (it ends itself next).</summary>
+    private volatile bool _loggedOut;
+    private DateTime _freshStartAt;
 
     private void Dispatch(string line)
     {
@@ -379,7 +412,15 @@ public sealed class CoreClient : IDisposable
             case "status":
                 var state = root.GetProperty("state").GetString() ?? "";
                 var detail = root.TryGetProperty("detail", out var d) ? d.GetString() : null;
-                Post(() => StatusChanged?.Invoke(state, detail));
+                var firstSync = root.TryGetProperty("first", out var firstValue) && firstValue.GetBoolean();
+                int? syncProgress = root.TryGetProperty("progress", out var progressValue) ? progressValue.GetInt32() : null;
+                if (state == "loggedOut") _loggedOut = true;
+                Post(() =>
+                {
+                    FirstSync = firstSync;
+                    SyncProgress = syncProgress;
+                    StatusChanged?.Invoke(state, detail);
+                });
                 break;
             case "qr":
                 var code = root.GetProperty("code").GetString() ?? "";

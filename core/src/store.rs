@@ -1311,6 +1311,11 @@ impl Store {
         let _ = self.db.execute("INSERT OR IGNORE INTO flags(key) VALUES(?1)", [key]);
     }
 
+    pub fn remove_flag(&self, key: &str) {
+        let _ = self.db.execute("CREATE TABLE IF NOT EXISTS flags(key TEXT PRIMARY KEY)", []);
+        let _ = self.db.execute("DELETE FROM flags WHERE key = ?1", [key]);
+    }
+
     pub fn increment_unread(&self, chat_id: &str) {
         let _ = self.db.execute("UPDATE chats SET unread = unread + 1, marked_unread = 0 WHERE id = ?1", [chat_id]);
     }
