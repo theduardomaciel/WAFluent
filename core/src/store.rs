@@ -1292,10 +1292,6 @@ impl Store {
         self.phone_number(jid).map(|n| format!("{n}@s.whatsapp.net"))
     }
 
-    pub fn clear_pins(&self) {
-        let _ = self.db.execute("UPDATE chats SET pinned = 0", []);
-    }
-
     pub fn pinned_count(&self) -> u32 {
         self.db.query_row("SELECT COUNT(*) FROM chats WHERE pinned > 0", [], |r| r.get(0)).unwrap_or(0)
     }
@@ -1309,6 +1305,56 @@ impl Store {
     pub fn set_flag(&self, key: &str) {
         let _ = self.db.execute("CREATE TABLE IF NOT EXISTS flags(key TEXT PRIMARY KEY)", []);
         let _ = self.db.execute("INSERT OR IGNORE INTO flags(key) VALUES(?1)", [key]);
+    }
+
+    /// Whether a chat setting (`kind`: pin | archive | mute) dated `ts` is the newest heard for that
+    /// chat, and if so remembers it. The phone's records are replayed, old after new; only the
+    /// newest counts. The same record again counts too (it changes nothing).
+    pub fn setting_is_newest(&self, chat_id: &str, kind: &str, ts: i64) -> bool {
+        let _ = self.db.execute(
+            "CREATE TABLE IF NOT EXISTS setting_times(chat_id TEXT NOT NULL, kind TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(chat_id, kind))",
+            [],
+        );
+        let last: Option<i64> = self
+            .db
+            .query_row("SELECT ts FROM setting_times WHERE chat_id = ?1 AND kind = ?2", params![chat_id, kind], |r| r.get(0))
+            .ok();
+        if last.is_some_and(|last| ts < last) {
+            return false;
+        }
+        let _ = self.db.execute(
+            "INSERT INTO setting_times(chat_id, kind, ts) VALUES(?1, ?2, ?3)
+             ON CONFLICT(chat_id, kind) DO UPDATE SET ts = excluded.ts",
+            params![chat_id, kind, ts],
+        );
+        true
+    }
+
+    pub fn forget_setting_times(&self) {
+        let _ = self.db.execute("DROP TABLE IF EXISTS setting_times", []);
+    }
+
+    /// A new link: the one-time jobs are this link's to do again (all but `keep`).
+    pub fn reset_flags(&self, keep: &str) {
+        let _ = self.db.execute("CREATE TABLE IF NOT EXISTS flags(key TEXT PRIMARY KEY)", []);
+        let _ = self.db.execute("DELETE FROM flags WHERE key != ?1", [keep]);
+    }
+
+    /// A chat's settings (pinned, archived, muted) that arrived under its other address before the
+    /// chat itself did: they're moved onto the chat, and the empty row they sat on goes.
+    pub fn adopt_settings(&self, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        let _ = self.db.execute(
+            "UPDATE chats SET
+                pinned   = MAX(pinned, COALESCE((SELECT pinned FROM chats WHERE id = ?1), 0)),
+                archived = MAX(archived, COALESCE((SELECT archived FROM chats WHERE id = ?1), 0)),
+                mute_end = CASE WHEN mute_end = 0 THEN COALESCE((SELECT mute_end FROM chats WHERE id = ?1), 0) ELSE mute_end END
+             WHERE id = ?2 AND EXISTS (SELECT 1 FROM chats WHERE id = ?1 AND COALESCE(last_ts, 0) = 0)",
+            params![from, to],
+        );
+        let _ = self.db.execute("DELETE FROM chats WHERE id = ?1 AND COALESCE(last_ts, 0) = 0", [from]);
     }
 
     pub fn remove_flag(&self, key: &str) {

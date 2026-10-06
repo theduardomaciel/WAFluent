@@ -1163,18 +1163,26 @@ async fn update_blocklist(ctx: &Ctx, client: &Arc<Client>) {
     }
 }
 
-/// Applies one app-state change to a chat and refreshes the list.
-async fn chat_setting(ctx: &Ctx, client: &Arc<Client>, jid: &Jid, apply: impl FnOnce(&Store, &str)) {
+/// A chat setting from the phone with its date: taken only when it's the newest heard for that
+/// chat (see `Store::setting_is_newest`). True when it was.
+async fn chat_setting_at(ctx: &Ctx, client: &Arc<Client>, jid: &Jid, kind: &str, ts: i64, apply: impl FnOnce(&Store, &str)) -> bool {
     let id = chat_for(ctx, client, jid).await;
-    let chat = {
+    let (taken, chat) = {
         let db = ctx.db();
-        apply(&db, &id);
-        db.chat(&id)
+        db.ensure_chat(&id, id.ends_with("@g.us"));   // settings come before the chats on a new link
+        let taken = db.setting_is_newest(&id, kind, ts);
+        if taken {
+            apply(&db, &id);
+        }
+        (taken, db.chat(&id))
     };
-    if let Some(chat) = chat {
-        ctx.send(Out::Chat { chat });
+    if taken {
+        if let Some(chat) = chat {
+            ctx.send(Out::Chat { chat });
+        }
+        ctx.chats_dirty.notify_one();
     }
-    ctx.chats_dirty.notify_one();
+    taken
 }
 
 /// The stored chat for a JID. The phone may name a chat by phone number while we keep
@@ -1224,7 +1232,8 @@ async fn learn_phone_numbers(ctx: &Ctx, client: &Arc<Client>) {
 /// The stored collection versions are reset first: regular_low was stuck on a patch
 /// the server keeps resending ("expected 15, got 14"), so no pin change got through.
 fn resync_chat_settings_once(ctx: &Ctx, client: &Arc<Client>) {
-    const FLAG: &str = "chat_settings_synced_v3";
+    // v4: the records are taken by date now (the newest wins), so the resync is worth doing once more.
+    const FLAG: &str = "chat_settings_synced_v4";
     let (ctx, client) = (ctx.clone(), Arc::clone(client));
     tokio::spawn(async move {
         learn_phone_numbers(&ctx, &client).await;
@@ -1234,7 +1243,6 @@ fn resync_chat_settings_once(ctx: &Ctx, client: &Arc<Client>) {
         use whatsapp_rust::sync_task::MajorSyncTask;
         use whatsapp_rust::wacore::appstate::patch_decode::WAPatchName;
         use whatsapp_rust::wacore::appstate::hash::HashState;
-        ctx.db().clear_pins();
         let backend = client.persistence_manager().backend();
         for name in [WAPatchName::RegularLow, WAPatchName::RegularHigh] {
             if let Err(e) = backend.set_version(name.as_str(), HashState::default()).await {
@@ -1324,7 +1332,11 @@ async fn set_pinned(ctx: &Ctx, client: &Arc<Client>, chat_id: String, pinned: bo
     let actions = client.chat_actions();
     let result = if pinned { actions.pin_chat(&jid).await } else { actions.unpin_chat(&jid).await };
     match result {
-        Ok(()) => ctx.db().set_pinned(&chat_id, if pinned { store::unix_now() } else { 0 }),
+        Ok(()) => {
+            let db = ctx.db();
+            db.setting_is_newest(&chat_id, "pin", store::unix_now());
+            db.set_pinned(&chat_id, if pinned { store::unix_now() } else { 0 });
+        }
         Err(e) => warn!("pin {chat_id} failed: {e}"),
     }
     // The stored state goes back either way (a failure puts the old one back).
@@ -1375,6 +1387,7 @@ fn send_reactions(ctx: &Ctx, chat_id: String, message_id: String) {
 fn forget_everything(ctx: &Ctx) {
     ctx.db().clear();
     ctx.db().remove_flag(FIRST_SYNC_FLAG);
+    ctx.db().forget_setting_times();
     *ctx.sync() = FirstSync::default();
     avatars::clear_cache(ctx);
     media::clear_cache(ctx);
@@ -1389,6 +1402,18 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
         Event::Connected(_) => {
             let own = client.persistence_manager().get_device_snapshot();
             ctx.db().set_me([&own.pn, &own.lid].into_iter().flatten().map(|j| j.to_non_ad_string()).collect());
+            // A new link (each has its own device number): the one-time jobs below were marked done
+            // for the last one, and logging out doesn't clear the marks. Above all the full resync
+            // of the chat settings, without which pinned, archived and muted chats don't arrive.
+            if let Some(device) = &own.pn {
+                let link = format!("linked:{device}");
+                let new_link = !ctx.db().flag(&link);
+                if new_link {
+                    ctx.db().reset_flags(FIRST_SYNC_FLAG);
+                    ctx.db().set_flag(&link);
+                    info!("a new link: its one-time syncs run again");
+                }
+            }
             let first = {
                 let mut sync = ctx.sync();
                 sync.connected = true;
@@ -1514,11 +1539,12 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
         Event::PinUpdate(update) => {
             let pinned = update.action.pinned.unwrap_or(false);
             let at = update.timestamp.timestamp();
-            chat_setting(ctx, client, &update.jid, |db, id| db.set_pinned(id, if pinned { at } else { 0 })).await;
+            let taken = chat_setting_at(ctx, client, &update.jid, "pin", at, |db, id| db.set_pinned(id, if pinned { at } else { 0 })).await;
+            info!("a chat's pin from the phone: pinned {pinned}, dated {at}, {}", if taken { "taken" } else { "older than what's known: left" });
         }
         Event::ArchiveUpdate(update) => {
             let archived = update.action.archived.unwrap_or(false);
-            chat_setting(ctx, client, &update.jid, |db, id| db.set_archived(id, archived)).await;
+            chat_setting_at(ctx, client, &update.jid, "archive", update.timestamp.timestamp(), |db, id| db.set_archived(id, archived)).await;
         }
         Event::MuteUpdate(update) => {
             let end = match (update.action.muted.unwrap_or(false), update.action.mute_end_timestamp) {
@@ -1526,7 +1552,7 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
                 (true, Some(t)) if t > 0 => t / if t > 100_000_000_000 { 1000 } else { 1 },
                 (true, _) => -1,
             };
-            chat_setting(ctx, client, &update.jid, |db, id| db.set_mute_end(id, end)).await;
+            chat_setting_at(ctx, client, &update.jid, "mute", update.timestamp.timestamp(), |db, id| db.set_mute_end(id, end)).await;
         }
         Event::StarUpdate(update) => {
             let id = chat_for(ctx, client, &update.chat_jid).await;
@@ -1966,6 +1992,10 @@ fn ingest_conversation(s: &Store, conv: &wa::Conversation, upgraded: &mut Vec<(S
         archived: conv.archived.unwrap_or(false),
         mute_end: conv.mute_end_time.map(|t| t as i64).unwrap_or(0),
     });
+    for alt in [&conv.pn_jid, &conv.lid_jid].into_iter().flatten() {
+        s.adopt_settings(&s.canonical(alt), &chat_id);
+        s.adopt_settings(alt, &chat_id);
+    }
     if conv.marked_as_unread == Some(true) && unread == 0 {
         s.set_marked_unread(&chat_id, true);
     }
