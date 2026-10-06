@@ -34,7 +34,7 @@ Group calls and posting your own status aren't supported yet.
 
 ## Memory
 
-WAFluent uses **&lt;250 MB of RAM** in use, app and backend together. WhatsApp Desktop can take up to 1.2 GB.
+WAFluent uses **&lt;250 MB of RAM** at idle, app and backend together. WhatsApp Desktop can take up to 1.2 GB.
 
 ## Build
 
