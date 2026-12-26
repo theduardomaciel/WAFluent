@@ -72,9 +72,10 @@ public sealed partial class MainWindow
         InfoPanel.HorizontalAlignment = overlay ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
         InfoPanel.Shadow = overlay ? new ThemeShadow() : null;
         InfoPanel.Translation = overlay ? new System.Numerics.Vector3(0, 0, 32) : System.Numerics.Vector3.Zero;
-        // Beside the chat the window's backdrop shows through, like every other surface. Floating over
-        // the chat it can't: a fill there would be the messages and the doodles, so it takes the panes'
-        // own colour, which is what Windows does for a panel that covers content.
+        // Beside the chat the window's backdrop shows through, like every other surface. Floating over the
+        // chat it can't: a fill there would be the messages and the doodles, so it carries Mica of its own
+        // over the panes' solid colour, which is what is left where Windows paints no Mica.
+        InfoBackdrop.Visibility = overlay ? Visibility.Visible : Visibility.Collapsed;
         InfoPanel.Background = Helpers.Themed.Brush(overlay ? "ChatPaneBackgroundBrush" : "WindowBodyBrush");
     }
 

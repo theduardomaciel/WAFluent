@@ -1832,6 +1832,13 @@
                                 <RowDefinition Height="*" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
+                            <!-- Acrylic, the material Windows gives a surface that floats over content; the
+                                 card's own fill stays underneath it for where the material isn't painted. -->
+                            <SystemBackdropElement Grid.RowSpan="4" CornerRadius="8" IsHitTestVisible="False">
+                                <SystemBackdropElement.SystemBackdrop>
+                                    <DesktopAcrylicBackdrop />
+                                </SystemBackdropElement.SystemBackdrop>
+                            </SystemBackdropElement>
                             <StackPanel Orientation="Horizontal" Spacing="12" Padding="8,0,0,0" VerticalAlignment="Center">
                                 <Button Style="{StaticResource IconButtonStyle}" Click="AttachSheetClose_Click" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.closeEsc')}"
                                         AutomationProperties.Name="{x:Bind helpers:Loc.T('text.close')}">
@@ -1894,6 +1901,12 @@
                                 <RowDefinition Height="*" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
+                            <!-- Acrylic, as on the Send contacts card above. -->
+                            <SystemBackdropElement Grid.RowSpan="3" CornerRadius="8" IsHitTestVisible="False">
+                                <SystemBackdropElement.SystemBackdrop>
+                                    <DesktopAcrylicBackdrop />
+                                </SystemBackdropElement.SystemBackdrop>
+                            </SystemBackdropElement>
                             <StackPanel Orientation="Horizontal" Spacing="12" Padding="8,0,0,0" VerticalAlignment="Center">
                                 <Button Style="{StaticResource IconButtonStyle}" Click="AttachSheetClose_Click" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.closeEsc')}"
                                         AutomationProperties.Name="{x:Bind helpers:Loc.T('text.close')}">
@@ -1975,8 +1988,16 @@
 
                 <!-- ───────────── Channels: the right side until one is opened (MainWindow.Channels.cs) ───────────── -->
                 <Grid x:Name="ChannelsPane" Grid.Column="1" Canvas.ZIndex="1" Visibility="Collapsed"
-                      Background="{ThemeResource WindowBodyBrush}"
+                      Background="{ThemeResource ChatPaneBackgroundBrush}"
                       BorderBrush="{ThemeResource PaneDividerBrush}" BorderThickness="1,0,0,0">
+                    <!-- Mica of its own: the open conversation is never torn down to make room for this page,
+                         so the material is painted over it here rather than through the page. This pane's solid
+                         body is what shows where Windows paints no Mica (before Windows 11, High Contrast). -->
+                    <SystemBackdropElement IsHitTestVisible="False">
+                        <SystemBackdropElement.SystemBackdrop>
+                            <MicaBackdrop Kind="Base" />
+                        </SystemBackdropElement.SystemBackdrop>
+                    </SystemBackdropElement>
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" Margin="24,0">
                         <Viewbox Width="64" Height="64">
                             <PathIcon Foreground="{ThemeResource TextFillColorTertiaryBrush}" Data="F0 M1.82,10.89 A7.0,7.0 0 1 1 4.93,13.89 Q3.3,14.5 1.5,14.8 Q2.3,13.3 1.82,10.89 Z M3.23,10.82 A5.75,5.75 0 1 1 4.95,12.48 Q3.9,13.2 3.1,13.5 Q3.3,12.4 3.23,10.82 Z M9.05,7.60 A1.05,1.05 0 1 1 6.95,7.60 A1.05,1.05 0 1 1 9.05,7.60 Z M10.28,4.68 A3.7,3.7 0 0 1 10.28,10.52 L9.60,9.65 A2.6,2.6 0 0 0 9.60,5.55 Z M5.72,10.52 A3.7,3.7 0 0 1 5.72,4.68 L6.40,5.55 A2.6,2.6 0 0 0 6.40,9.65 Z" />
@@ -1991,8 +2012,14 @@
 
                 <!-- ───────────── Status: the right side (MainWindow.Status.cs) ───────────── -->
                 <Grid x:Name="StatusPane" Grid.Column="1" Canvas.ZIndex="1" Visibility="Collapsed"
-                      Background="{ThemeResource WindowBodyBrush}"
+                      Background="{ThemeResource ChatPaneBackgroundBrush}"
                       BorderBrush="{ThemeResource PaneDividerBrush}" BorderThickness="1,0,0,0">
+                    <!-- Mica of its own, over the conversation still open below it (see ChannelsPane). -->
+                    <SystemBackdropElement IsHitTestVisible="False">
+                        <SystemBackdropElement.SystemBackdrop>
+                            <MicaBackdrop Kind="Base" />
+                        </SystemBackdropElement.SystemBackdrop>
+                    </SystemBackdropElement>
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" Margin="24,0">
                         <Viewbox Width="64" Height="64">
                             <PathIcon Foreground="{ThemeResource TextFillColorTertiaryBrush}"
@@ -2012,8 +2039,14 @@
 
                 <!-- ───────────── Calls: the right side (MainWindow.CallsPage.cs) ───────────── -->
                 <Grid x:Name="CallsPane" Grid.Column="1" Canvas.ZIndex="1" Visibility="Collapsed"
-                      Background="{ThemeResource WindowBodyBrush}"
+                      Background="{ThemeResource ChatPaneBackgroundBrush}"
                       BorderBrush="{ThemeResource PaneDividerBrush}" BorderThickness="1,0,0,0">
+                    <!-- Mica of its own, over the conversation still open below it (see ChannelsPane). -->
+                    <SystemBackdropElement IsHitTestVisible="False">
+                        <SystemBackdropElement.SystemBackdrop>
+                            <MicaBackdrop Kind="Base" />
+                        </SystemBackdropElement.SystemBackdrop>
+                    </SystemBackdropElement>
                     <!-- Nothing picked. -->
                     <Grid x:Name="CallsIntro">
                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" Margin="24,0">
@@ -2520,7 +2553,7 @@
                     </Grid>
 
                     <!-- ───── Send preview (MainWindow.Attach.cs): WhatsApp Web's, over the conversation ───── -->
-                    <Grid x:Name="MediaComposer" Grid.RowSpan="4" Visibility="Collapsed" Background="{ThemeResource WindowBodyBrush}"
+                    <Grid x:Name="MediaComposer" Grid.RowSpan="4" Visibility="Collapsed" Background="{ThemeResource ChatPaneBackgroundBrush}"
                           KeyboardAcceleratorPlacementMode="Hidden">
                         <Grid.KeyboardAccelerators>
                             <KeyboardAccelerator Key="Escape" Invoked="MediaComposerEscape_Invoked" />
@@ -2531,6 +2564,12 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
+                        <!-- Acrylic, as on the cards: a panel over the conversation, which stays open behind it. -->
+                        <SystemBackdropElement Grid.RowSpan="4" IsHitTestVisible="False">
+                            <SystemBackdropElement.SystemBackdrop>
+                                <DesktopAcrylicBackdrop />
+                            </SystemBackdropElement.SystemBackdrop>
+                        </SystemBackdropElement>
                         <Button Style="{StaticResource IconButtonStyle}" Margin="12,0,0,0" VerticalAlignment="Center"
                                 ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.closeEsc')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.close')}" Click="MediaComposerClose_Click">
                             <FontIcon Glyph="&#xE711;" FontSize="16" />
@@ -2635,6 +2674,13 @@
                         <RowDefinition Height="58" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
+                    <!-- Mica of its own for when the panel floats over the conversation (PlaceInfoPanel); beside
+                         the chat it stays collapsed and the window's own backdrop shows through the panel. -->
+                    <SystemBackdropElement x:Name="InfoBackdrop" Grid.RowSpan="2" Visibility="Collapsed" IsHitTestVisible="False">
+                        <SystemBackdropElement.SystemBackdrop>
+                            <MicaBackdrop Kind="Base" />
+                        </SystemBackdropElement.SystemBackdrop>
+                    </SystemBackdropElement>
                     <StackPanel Orientation="Horizontal" Spacing="12" Padding="10,0,0,0" VerticalAlignment="Center">
                         <Button Style="{StaticResource IconButtonStyle}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.close')}" Click="InfoClose_Click">
                             <FontIcon x:Name="InfoCloseIcon" Glyph="&#xE711;" FontSize="14" />
