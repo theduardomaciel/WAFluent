@@ -39,6 +39,15 @@ public sealed partial class ChatLayout : VirtualizingLayout
 
     protected override void OnItemsChangedCore(VirtualizingLayoutContext context, object source, NotifyCollectionChangedEventArgs args)
     {
+        // What it is told, in its own words (the self-test reads it).
+        Told?.Add(args.Action switch
+        {
+            NotifyCollectionChangedAction.Add => $"Add of {args.NewItems?.Count ?? 1} at {args.NewStartingIndex}",
+            NotifyCollectionChangedAction.Remove => $"Remove of {args.OldItems?.Count ?? 1} at {args.OldStartingIndex}",
+            NotifyCollectionChangedAction.Replace => $"Replace at {args.NewStartingIndex}",
+            NotifyCollectionChangedAction.Move => $"Move from {args.OldStartingIndex} to {args.NewStartingIndex}",
+            _ => "Reset",
+        });
         switch (args.Action)
         {
             case NotifyCollectionChangedAction.Add when args.NewStartingIndex >= 0 && args.NewStartingIndex <= _heights.Count:
@@ -68,6 +77,15 @@ public sealed partial class ChatLayout : VirtualizingLayout
 
     /// <summary>Set by the self-test: every row that took time to get or measure (kind, ms, ms).</summary>
     internal static List<(string Kind, double Get, double Measure)>? Profile;
+
+    /// <summary>Set by the self-test: every change of the source, as the layout was told of it.</summary>
+    internal static List<string>? Told;
+
+    /// <summary>Rows it holds a height for right now (the self-test reads it).</summary>
+    internal int KnownRows => _heights.Count;
+
+    /// <summary>Rows whose height was measured for real rather than guessed (the self-test reads it).</summary>
+    internal int MeasuredRows => _measuredCount;
 
     protected override Size MeasureOverride(VirtualizingLayoutContext context, Size availableSize)
     {

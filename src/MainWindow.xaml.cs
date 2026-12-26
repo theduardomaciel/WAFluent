@@ -486,6 +486,92 @@ public sealed partial class MainWindow : Window
                           + $"window in front: {_windowActive}; chat open: {ViewModel.SelectedChat?.Messages.Count} messages");
                 File.WriteAllLines(Path.Combine(Path.GetTempPath(), "wafluent-selftest.txt"), lines);
             };
+        // WAFLUENT_SELFTEST=range: an older page going in above the conversation — as one range
+        // notification, as ten of its own (what Prepend does), and as a Reset — and what the
+        // repeater's layout is told about each, whether the heights it had already measured survive,
+        // and whether the row being watched stays where it is on screen. Goes to the file.
+        if (Environment.GetEnvironmentVariable("WAFLUENT_SELFTEST") == "range")
+            Root.Loaded += async (_, _) =>
+            {
+                await Task.Delay(2500);
+                var lines = new List<string>();
+                void Save() => File.WriteAllLines(Path.Combine(Path.GetTempPath(), "wafluent-selftest.txt"), lines);
+                var chat = ViewModel.SelectedChat ?? ViewModel.Chats.FirstOrDefault();
+                if (chat is null)
+                {
+                    lines.Add("no conversation to try it on");
+                    Save();
+                    return;
+                }
+                ViewModel.SelectedChat = chat;
+                var rows = chat.Messages;
+                var layout = Messages.Layout as Controls.ChatLayout;
+                var now = DateTime.Now;
+                Message Line(int minutes, string text)
+                {
+                    var when = now.AddMinutes(minutes);
+                    return new Message
+                    {
+                        Id = $"selftest-{minutes}",
+                        Kind = MessageKind.Text,
+                        Text = text,
+                        Timestamp = when,
+                        UnixTs = new DateTimeOffset(when).ToUnixTimeSeconds(),
+                    };
+                }
+                List<Message> Older(int from) => Enumerable.Range(0, 10).Select(i => Line(from + i, $"older {from + i}")).ToList();
+                static double Top(FrameworkElement row, ScrollViewer view) =>
+                    row.TransformToVisual(view).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+                FrameworkElement? Middle() => Enumerable.Range(0, Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(Messages))
+                    .Select(i => Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(Messages, i)).OfType<FrameworkElement>()
+                    .Where(r => r.ActualHeight > 0 && Top(r, MessagesScroller) > 0 && Top(r, MessagesScroller) < MessagesScroller.ActualHeight)
+                    .OrderBy(r => Math.Abs(Top(r, MessagesScroller) - MessagesScroller.ActualHeight / 2)).FirstOrDefault();
+                // Where a message's row is on screen, whenever it has one built.
+                double Where(Message? message)
+                {
+                    var index = message is null ? -1 : rows.IndexOf(message);
+                    return index >= 0 && Messages.TryGetElement(index) is FrameworkElement row ? Top(row, MessagesScroller) : double.NaN;
+                }
+                string Told() => string.Join(", ", Controls.ChatLayout.Told ?? []) is { Length: > 0 } told ? told : "nothing";
+                // One change, and what the layout made of it: what it was told, the heights it kept,
+                // and where the row that was being watched ended up.
+                async Task Step(string what, Action change)
+                {
+                    var watched = Middle()?.Tag as Message;
+                    var began = Where(watched);
+                    Controls.ChatLayout.Told = [];
+                    Exception? threw = null;
+                    try
+                    {
+                        change();
+                    }
+                    catch (Exception e)
+                    {
+                        threw = e;
+                    }
+                    await Task.Delay(600);
+                    var ended = Where(watched);
+                    lines.Add($"{what}: the layout was told {Told()}" + (threw is null ? "" : $" — IT THREW {threw.GetType().Name}: {threw.Message}"));
+                    lines.Add($"  {rows.Count} rows; the layout knows {layout?.KnownRows} heights and measured {layout?.MeasuredRows}; "
+                              + $"offset {MessagesScroller.VerticalOffset:0} of {MessagesScroller.ScrollableHeight:0}; "
+                              + $"the row watched {(double.IsNaN(ended) ? "is not on screen any more" : $"is {ended - began:0} px from where it began")}");
+                    Save();
+                }
+
+                // Long enough to be built as it scrolls: the sample conversation is short.
+                rows.ReplaceAll(Enumerable.Range(0, 300).Select(i => Line(i - 300, $"line {i}")).ToList());
+                await Task.Delay(800);
+                MessagesScroller.ChangeView(null, 1200, null, disableAnimation: true);
+                await Task.Delay(500);
+                lines.Add($"300 rows, scrolled to {MessagesScroller.VerticalOffset:0} of {MessagesScroller.ScrollableHeight:0}; "
+                          + $"the layout knows {layout?.KnownRows} heights and measured {layout?.MeasuredRows}");
+                Save();
+                await Step("ten rows above, one range Add", () => rows.InsertRange(0, Older(-400)));
+                await Step("ten rows above, ten Add notifications", () => { var more = Older(-500); for (var i = 0; i < more.Count; i++) rows.Insert(i, more[i]); });
+                await Step("the same contents again, as a Reset", () => rows.ReplaceAll(rows.ToList()));
+                Controls.ChatLayout.Told = null;
+                Save();
+            };
 #endif
 #if DEBUG
         if (Environment.GetEnvironmentVariable("WAFLUENT_SELFTEST") == "attach")

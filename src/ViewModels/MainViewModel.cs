@@ -725,7 +725,9 @@ public sealed partial class MainViewModel : Observable
             && first.Timestamp.Date == older[^1].Timestamp.Date)
             chat.Messages.RemoveAt(0);
 
-        for (var i = 0; i < block.Count; i++) chat.Messages.Insert(i, block[i]);
+        // One notification for the whole block: each row on its own was another height for the
+        // layout to make room for, another pass of its measure asked for, and nothing to show for it.
+        chat.Messages.InsertRange(0, block);
     }
 
     private void OnMessage(string chatId, MessageDto dto)
