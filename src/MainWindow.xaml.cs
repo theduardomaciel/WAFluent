@@ -1043,6 +1043,7 @@ public sealed partial class MainWindow : Window
         {
             _call?.Close();
             _core?.Dispose();
+            Helpers.TempCache.Clear();   // the pictures the app showed are not left in %TEMP%
         };
 
         if (_core is not null)

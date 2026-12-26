@@ -29,6 +29,7 @@ public partial class App : Application
     {
         Helpers.AppColors.Apply(Services.UiSettings.Load().UseSystemAccent);
         Helpers.AppColors.FollowWindows(Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread());
+        Helpers.TempCache.ClearStale();   // pictures left behind by a crash
         _window = new MainWindow();
         _window.Activate();
     }
