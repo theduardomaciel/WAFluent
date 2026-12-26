@@ -18,6 +18,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- Services/CallAudio.cs fills Windows' audio frames through their raw buffer. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!--
+      Visual Studio's fast up-to-date check only looks at C# inputs, so a change to the Rust core
+      skipped both the cargo build below and the copy of wafluent-core.exe: F5 ran an old core.
+      Every build now goes through MSBuild; cargo is incremental, so the usual build is quick.
+    -->
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
   </PropertyGroup>
 
   <ItemGroup>
