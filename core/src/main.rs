@@ -341,9 +341,15 @@ async fn run(dir: PathBuf) {
     }
 
     info!("shutting down");
-    handle.shutdown().await;
+    // Bounded: after the server refused the session (a 401 connect failure) the client can sit in
+    // its shutdown for good, and this process has to end either way for the app to start a new link.
+    let _ = tokio::time::timeout(Duration::from_secs(3), handle.shutdown()).await;
     drop(ctx);
     let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
+    // That bound is not enough on its own: what wedges then keeps the runtime from ever returning
+    // from block_on, so the process would live on with nothing to do, holding whatsapp.db, and the
+    // app would wait for a stdout that never closes. The store is closed above; end here.
+    std::process::exit(0);
 }
 
 /// History sync and app-state sync produce hundreds of changes in bursts;
