@@ -1303,12 +1303,23 @@ public sealed partial class MainWindow : Window
         if (_holdBottomWired) return;
         _holdBottomWired = true;
 
-        void Settle() => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        // Taken again in the same pass the height changed in, so the frame that draws it is already
+        // at the end: queued for a later turn, the pass in between was drawn short of the end, and
+        // the one after put it back — the conversation rose a frame and dropped the next.
+        void Settle()
         {
-            if (DateTime.Now > _holdBottomUntil || MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset <= 1) return;
+            if (DateTime.Now > _holdBottomUntil) return;
+            Pin();
+            // The scroll view can't always be moved in the pass it is measuring in: ask again.
+            if (MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset > 1)
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Pin);
+        }
+        void Pin()
+        {
+            if (MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset <= 1) return;
             _ignoreScrollUntil = DateTime.Now.AddMilliseconds(800);
             MessagesScroller.ChangeView(null, MessagesScroller.ScrollableHeight, null, disableAnimation: true);
-        });
+        }
         if (MessagesScroller.Content is FrameworkElement content) content.SizeChanged += (_, _) => Settle();
         MessagesScroller.SizeChanged += (_, _) => Settle();   // the composer growing, the reply bar opening
 

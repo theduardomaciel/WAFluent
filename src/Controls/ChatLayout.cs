@@ -26,6 +26,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
     private List<(UIElement Element, double Top, double Height)> _arranged = new();
     private double _measuredSum;
     private int _measuredCount;
+    private double _estimate = double.NaN;   // the height given to rows never measured, once settled
 
     protected override void UninitializeForContextCore(VirtualizingLayoutContext context)
     {
@@ -33,6 +34,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
         _arranged.Clear();
         _measuredSum = 0;
         _measuredCount = 0;
+        _estimate = double.NaN;
     }
 
     protected override void OnItemsChangedCore(VirtualizingLayoutContext context, object source, NotifyCollectionChangedEventArgs args)
@@ -58,6 +60,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
                 _heights.Clear();
                 _measuredSum = 0;
                 _measuredCount = 0;
+                _estimate = double.NaN;
                 break;
         }
         InvalidateMeasure();
@@ -75,7 +78,13 @@ public sealed partial class ChatLayout : VirtualizingLayout
         while (_heights.Count < count) _heights.Add(double.NaN);
 
         var width = double.IsInfinity(availableSize.Width) ? 600 : availableSize.Width;
-        var estimate = _measuredCount > 0 ? _measuredSum / _measuredCount : FallbackHeight;
+        // Rows never measured all take one height, taken from the first row measured and then kept.
+        // Averaging again on every pass made the guess follow whatever had just been measured: a
+        // chat opened at its end (a photo there, text above) had everything above it stretched by
+        // the photos' height, which moved the window onto the text, which pulled the average down,
+        // which moved the window back — a pass up and a pass down, for frame after frame.
+        if (double.IsNaN(_estimate) && _measuredCount > 0) _estimate = _measuredSum / _measuredCount;
+        var estimate = double.IsNaN(_estimate) ? FallbackHeight : _estimate;
         var window = context.RealizationRect;
         var anchor = context.RecommendedAnchorIndex;   // a row asked for by GetOrCreateElement (jump to message)
 
