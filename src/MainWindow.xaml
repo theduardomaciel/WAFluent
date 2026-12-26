@@ -1914,7 +1914,7 @@
 
                 <!-- ───────────── Channels: the right side until one is opened (MainWindow.Channels.cs) ───────────── -->
                 <Grid x:Name="ChannelsPane" Grid.Column="1" Canvas.ZIndex="1" Visibility="Collapsed"
-                      Background="{ThemeResource ChatPaneBackgroundBrush}"
+                      Background="{ThemeResource WindowBodyBrush}"
                       BorderBrush="{ThemeResource PaneDividerBrush}" BorderThickness="1,0,0,0">
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" Margin="24,0">
                         <Viewbox Width="64" Height="64">
@@ -1930,7 +1930,7 @@
 
                 <!-- ───────────── Status: the right side (MainWindow.Status.cs) ───────────── -->
                 <Grid x:Name="StatusPane" Grid.Column="1" Canvas.ZIndex="1" Visibility="Collapsed"
-                      Background="{ThemeResource ChatPaneBackgroundBrush}"
+                      Background="{ThemeResource WindowBodyBrush}"
                       BorderBrush="{ThemeResource PaneDividerBrush}" BorderThickness="1,0,0,0">
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" Margin="24,0">
                         <Viewbox Width="64" Height="64">
@@ -1951,7 +1951,7 @@
 
                 <!-- ───────────── Calls: the right side (MainWindow.CallsPage.cs) ───────────── -->
                 <Grid x:Name="CallsPane" Grid.Column="1" Canvas.ZIndex="1" Visibility="Collapsed"
-                      Background="{ThemeResource ChatPaneBackgroundBrush}"
+                      Background="{ThemeResource WindowBodyBrush}"
                       BorderBrush="{ThemeResource PaneDividerBrush}" BorderThickness="1,0,0,0">
                     <!-- Nothing picked. -->
                     <Grid x:Name="CallsIntro">
@@ -1994,7 +1994,7 @@
                 </Grid>
 
                 <!-- ───────────── Conversation pane ───────────── -->
-                <Grid x:Name="ConversationPane" Grid.Column="1" Background="{ThemeResource ChatPaneBackgroundBrush}"
+                <Grid x:Name="ConversationPane" Grid.Column="1" Background="{ThemeResource WindowBodyBrush}"
                       BorderBrush="{ThemeResource PaneDividerBrush}" BorderThickness="1,0,0,0"
                       AllowDrop="True" DragOver="Conversation_DragOver" DragLeave="Conversation_DragLeave" Drop="Conversation_Drop">
                     <Grid.RowDefinitions>
@@ -2004,12 +2004,14 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <controls:TiledBackground Grid.Row="1" Grid.RowSpan="2" Background="{ThemeResource WallpaperColorBrush}"
+                    <!-- The chat's own surface: the messages' row only, so the pinned banner above it and the
+                         composer below it stay on the window's backdrop like the header. -->
+                    <controls:TiledBackground Grid.Row="2" Background="{ThemeResource WallpaperColorBrush}"
                                               Source="{ThemeResource WallpaperTile}" TileOpacity="{ThemeResource WallpaperTileOpacity}"
                                               TileWidth="{ThemeResource WallpaperTileWidth}" TileHeight="{ThemeResource WallpaperTileHeight}" />
 
                     <Grid Height="58" Padding="16,0,10,0" ColumnSpacing="12"
-                          Background="{ThemeResource ChatHeaderBackgroundBrush}"
+                          Background="{ThemeResource WindowBodyBrush}"
                           BorderBrush="{ThemeResource PaneDividerBrush}" BorderThickness="0,0,0,1"
                           Visibility="{x:Bind ViewModel.HasSelection, Mode=OneWay}">
                         <Grid.ColumnDefinitions>
@@ -2083,7 +2085,7 @@
 
                     <!-- Pinned messages (up to three): the banner shows one; click goes to it and on to the next.
                          The bars on the left say how many there are and which one this is (MainWindow.Pins.cs). -->
-                    <Grid x:Name="PinnedBanner" Grid.Row="1" Padding="12,6,16,6" ColumnSpacing="12" Background="{ThemeResource ChatHeaderBackgroundBrush}"
+                    <Grid x:Name="PinnedBanner" Grid.Row="1" Padding="12,6,16,6" ColumnSpacing="12" Background="{ThemeResource WindowBodyBrush}"
                           BorderBrush="{ThemeResource PaneDividerBrush}" BorderThickness="0,0,0,1"
                           Visibility="{x:Bind helpers:Ui.Visible(ViewModel.SelectedChat.HasPinnedMessage), Mode=OneWay, FallbackValue=Collapsed}"
                           Tapped="PinnedBanner_Tapped" helpers:HandCursor.On="True" ContextRequested="PinnedBanner_ContextRequested">
@@ -2230,7 +2232,7 @@
                     <!-- Composer: docked bar; the mic becomes Send once there is text. -->
                     <!-- Select mode replaces the composer: count, then copy / star / forward / delete. -->
                     <Grid Grid.Row="3" Padding="10,6" ColumnSpacing="4" MinHeight="52"
-                          Background="{ThemeResource ComposerBrush}"
+                          Background="{ThemeResource WindowBodyBrush}"
                           BorderBrush="{ThemeResource PaneDividerBrush}" BorderThickness="0,1,0,0"
                           Visibility="{x:Bind ViewModel.IsSelecting, Mode=OneWay}">
                         <Grid.ColumnDefinitions>
@@ -2260,7 +2262,7 @@
                     </Grid>
 
                     <Grid Grid.Row="3" Padding="10,6" ColumnSpacing="2"
-                          Background="{ThemeResource ComposerBrush}"
+                          Background="{ThemeResource WindowBodyBrush}"
                           BorderBrush="{ThemeResource PaneDividerBrush}" BorderThickness="0,1,0,0"
                           Visibility="{x:Bind helpers:Ui.VisibleAndNot(ViewModel.CanCompose, ViewModel.IsSelecting), Mode=OneWay}">
                         <Grid.RowDefinitions>
@@ -2440,7 +2442,7 @@
 
                     <!-- Nothing selected: the same card the Calls, Status and Channels pages show (a grey icon, a
                          heading, a line under it), and the encryption note at the bottom. -->
-                    <Grid Grid.RowSpan="4" Background="{ThemeResource ChatPaneBackgroundBrush}" Visibility="{x:Bind helpers:Ui.Collapsed(ViewModel.HasSelection), Mode=OneWay}">
+                    <Grid Grid.RowSpan="4" Background="{ThemeResource WindowBodyBrush}" Visibility="{x:Bind helpers:Ui.Collapsed(ViewModel.HasSelection), Mode=OneWay}">
                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" Margin="24,0">
                             <FontIcon Glyph="&#xE8BD;" FontSize="64" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                             <TextBlock Text="{x:Bind helpers:Loc.T('text.startAChat')}" FontSize="28" HorizontalAlignment="Center" TextAlignment="Center"
@@ -2457,7 +2459,7 @@
                     </Grid>
 
                     <!-- ───── Send preview (MainWindow.Attach.cs): WhatsApp Web's, over the conversation ───── -->
-                    <Grid x:Name="MediaComposer" Grid.RowSpan="4" Visibility="Collapsed" Background="{ThemeResource ChatPaneBackgroundBrush}"
+                    <Grid x:Name="MediaComposer" Grid.RowSpan="4" Visibility="Collapsed" Background="{ThemeResource WindowBodyBrush}"
                           KeyboardAcceleratorPlacementMode="Hidden">
                         <Grid.KeyboardAccelerators>
                             <KeyboardAccelerator Key="Escape" Invoked="MediaComposerEscape_Invoked" />
@@ -2566,7 +2568,7 @@
 
                 <!-- ───────────── Contact / group info, and New contact (MainWindow.ContactInfo.cs) ───────────── -->
                 <Grid x:Name="InfoPanel" Grid.Column="2" Width="380" Visibility="Collapsed"
-                      Background="{ThemeResource ChatHeaderBackgroundBrush}"
+                      Background="{ThemeResource WindowBodyBrush}"
                       BorderBrush="{ThemeResource PaneDividerBrush}" BorderThickness="1,0,0,0">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="58" />

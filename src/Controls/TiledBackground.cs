@@ -40,6 +40,9 @@ public sealed partial class TiledBackground : Grid
 
     private void Layout(bool rebuild)
     {
+        // A tile is a whole tile wide, and a pane is often narrower than that: unclipped, the last
+        // one painted past its pane and over whatever sat beside it. Nothing may leave this box.
+        Clip = new RectangleGeometry { Rect = new Windows.Foundation.Rect(0, 0, ActualWidth, ActualHeight) };
         _tiles.Opacity = TileOpacity;
         if (Source is null || TileWidth < 1 || TileHeight < 1)
         {

@@ -33,7 +33,7 @@
 
         <!-- Caller card -->
         <Grid Grid.Row="1" Margin="8,0,8,0" CornerRadius="8"
-              Background="{ThemeResource ChatPaneBackgroundBrush}"
+              Background="{ThemeResource WindowBodyBrush}"
               BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
             <controls:TiledBackground Background="{ThemeResource WallpaperColorBrush}" Source="{ThemeResource WallpaperTile}"
                                       TileOpacity="{ThemeResource WallpaperTileOpacity}" Opacity="0.7"

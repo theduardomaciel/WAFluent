@@ -22,7 +22,9 @@
             <SolidColorBrush x:Key="VoicePlayedBrush" Color="#3B4A54" />
             <SolidColorBrush x:Key="VoiceKnobBrush" Color="#34B7F1" />
             <SolidColorBrush x:Key="VoiceHeadphonesBrush" Color="#F29100" />
-            <SolidColorBrush x:Key="ChatHeaderBackgroundBrush" Color="#FAFAFA" />
+            <!-- The window body: Mica (the windows' SystemBackdrop) shows through it, so the pages,
+                 the message header and the composer are all the same material. -->
+            <SolidColorBrush x:Key="WindowBodyBrush" Color="#00000000" />
             <SolidColorBrush x:Key="PaneDividerBrush" Color="#14000000" />
             <SolidColorBrush x:Key="OutgoingBubbleBrush" Color="#D9FDD3" />
             <SolidColorBrush x:Key="IncomingBubbleBrush" Color="#FFFFFF" />
@@ -68,7 +70,7 @@
             <SolidColorBrush x:Key="VoicePlayedBrush" Color="#E9EDEF" />
             <SolidColorBrush x:Key="VoiceKnobBrush" Color="#53BDEB" />
             <SolidColorBrush x:Key="VoiceHeadphonesBrush" Color="#F29100" />
-            <SolidColorBrush x:Key="ChatHeaderBackgroundBrush" Color="#202020" />
+            <SolidColorBrush x:Key="WindowBodyBrush" Color="#00000000" />
             <SolidColorBrush x:Key="PaneDividerBrush" Color="#14FFFFFF" />
             <SolidColorBrush x:Key="OutgoingBubbleBrush" Color="#144D37" />
             <SolidColorBrush x:Key="IncomingBubbleBrush" Color="#2E2E2E" />
@@ -114,7 +116,8 @@
             <SolidColorBrush x:Key="VoicePlayedBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="VoiceKnobBrush" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="VoiceHeadphonesBrush" Color="{ThemeResource SystemColorHighlightColor}" />
-            <SolidColorBrush x:Key="ChatHeaderBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <!-- Windows paints no Mica in High Contrast: the body is a solid window colour here. -->
+            <SolidColorBrush x:Key="WindowBodyBrush" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="PaneDividerBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="OutgoingBubbleBrush" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="IncomingBubbleBrush" Color="{ThemeResource SystemColorWindowColor}" />
