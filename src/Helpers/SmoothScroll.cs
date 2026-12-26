@@ -24,6 +24,12 @@ namespace WhatsAppNative.Helpers;
 /// </summary>
 public static class SmoothScroll
 {
+    /// <summary>
+    /// Whether the wheel glides (Settings › Customization › Smooth scrolling). Off, a turn of the wheel is
+    /// left where it was found, and the view steps it the way it does everywhere else in Windows.
+    /// </summary>
+    public static bool Enabled { get; set; } = true;
+
     /// <summary>How far one notch of the wheel moves the view.</summary>
     private const double NotchPixels = 120;
 
@@ -265,6 +271,7 @@ public static class SmoothScroll
 
     private static void OnWheel(ScrollViewer view, State state, PointerRoutedEventArgs e)
     {
+        if (!Enabled) return;   // not taken: the view steps it, as it does without this file
         if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse || view.ScrollableHeight <= 0) return;
         var wheel = e.GetCurrentPoint(view).Properties;
         var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);

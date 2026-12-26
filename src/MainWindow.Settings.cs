@@ -133,6 +133,15 @@ public sealed partial class MainWindow
         Helpers.AppColors.Apply(_ui.UseSystemAccent);
     }
 
+    /// <summary>Settings › Customization › Smooth scrolling: the wheel glides instead of stepping.</summary>
+    private void SmoothScroll_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_ui.SmoothScroll == SmoothScrollSwitch.IsOn) return;
+        _ui.SmoothScroll = SmoothScrollSwitch.IsOn;
+        _ui.Save();
+        SmoothScroll.Enabled = _ui.SmoothScroll;
+    }
+
     /// <summary>Brushes that took the accent when they were created pick up the new one on a theme refresh.</summary>
     private void RefreshTheme()
     {
