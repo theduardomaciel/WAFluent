@@ -1200,6 +1200,15 @@ public sealed partial class MainWindow : Window
             TraceScroll("the same chat again: left where you put it");
             return;
         }
+        // A scroll begun in the chat you left doesn't carry into this one. The wheel's glide is
+        // dropped, and a gesture still in flight — a trackpad's two fingers, whose momentum the scroll
+        // view works out for itself and never reports as a wheel event — is cancelled where it is
+        // being tracked, on the scroll view and on the rows beneath the pointer; without that, this
+        // same view, with another chat's rows in it, is carried on by an interaction begun on the last.
+        SmoothScroll.Halt(MessagesScroller);
+        MessagesScroller.CancelDirectManipulations();
+        (MessagesScroller.Content as UIElement)?.CancelDirectManipulations();
+
         if (ViewModel.UnreadDividerIndex < 0)
         {
             ScrollToBottom();

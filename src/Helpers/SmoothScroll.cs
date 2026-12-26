@@ -119,6 +119,9 @@ public static class SmoothScroll
             return null;
         }
 
+        /// <summary>Ends a glide from outside the frame it's running in.</summary>
+        public void Halt() => Stop();
+
         private void Stop()
         {
             if (!_running) return;
@@ -226,6 +229,15 @@ public static class SmoothScroll
 
     /// <summary>Whether a view is gliding right now (the self-test).</summary>
     internal static bool IsGliding(ScrollViewer view) => States.TryGetValue(view, out var state) && state.Gliding;
+
+    /// <summary>
+    /// Stops a glide where it is: its momentum belongs to what was being scrolled, and a list whose
+    /// rows have just been replaced (a chat opening) would otherwise be carried on with it.
+    /// </summary>
+    internal static void Halt(ScrollViewer view)
+    {
+        if (States.TryGetValue(view, out var state)) state.Halt();
+    }
 
     /// <summary>What a turn of the wheel does, without a wheel (the self-test): this much further, smoothly.</summary>
     internal static void Nudge(ScrollViewer view, double pixels) => States.GetValue(view, v => new State(v)).Add(pixels);
