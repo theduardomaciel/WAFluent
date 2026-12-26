@@ -1,9 +1,9 @@
 //! Local chat/message store. WhatsApp only sends history once (right after
 //! linking), so everything shown in the UI is persisted here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::extract::{Media, Quote};
 use crate::protocol::{CallLogDto, ChatDto, ContactDto, MediaDto, MessageDto, PhoneDto, PinnedDto, ReplyDto, StarredDto};
@@ -37,6 +37,238 @@ struct Loaded {
     /// The sender's preview and the details, as they were stored.
     thumb: Option<Vec<u8>>,
     data: String,
+}
+
+/// The names, pictures and numbers behind a page of bubbles, read for the whole page at once.
+///
+/// Each bubble asks who said it, what they look like, their number, and what it replies to. A
+/// 300-message group asks that 300 times for about 70 people: 1,500 statements for 70 answers,
+/// each of which read the alias table from the side it had no index on. Here the addresses a page
+/// mentions are read a few queries at a time, and every bubble after that is a hash lookup.
+#[derive(Default)]
+struct People {
+    /// jid -> (your address-book name, the name they gave themselves)
+    names: HashMap<String, (String, String)>,
+    /// jid -> cached picture path ('' when they have none)
+    pictures: HashMap<String, String>,
+    /// LID -> phone number, digits only
+    numbers: HashMap<String, String>,
+    /// an address -> the chat it belongs to
+    canonical: HashMap<String, String>,
+    /// a chat -> the other addresses it answers on
+    alternates: HashMap<String, Vec<String>>,
+}
+
+/// How many ids one statement carries: well under SQLite's parameter limit, so a page of a chat
+/// or the whole chat list is a handful of statements.
+const ADDRESSES_PER_QUERY: usize = 400;
+
+/// `?,?,?` for an IN list of `n`.
+fn placeholders(n: usize) -> String {
+    let mut out = String::with_capacity(n * 2);
+    for i in 0..n {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('?');
+    }
+    out
+}
+
+impl People {
+    /// What a page needs about `jids`: their other addresses, names, pictures and numbers.
+    fn load(db: &Connection, jids: &[String]) -> Self {
+        let mut people = People::default();
+        let (mut wanted, mut seen): (Vec<&str>, HashSet<&str>) = (Vec::with_capacity(jids.len()), HashSet::new());
+        for jid in jids {
+            if !jid.is_empty() && seen.insert(jid) {
+                wanted.push(jid);
+            }
+        }
+        if wanted.is_empty() {
+            return people;
+        }
+
+        // Both directions of the aliases at once: the chat an address belongs to, and the
+        // addresses a chat is known by.
+        for chunk in wanted.chunks(ADDRESSES_PER_QUERY) {
+            let list = placeholders(chunk.len());
+            let sql = format!("SELECT alt, chat_id FROM aliases WHERE alt IN ({list}) OR chat_id IN ({list})");
+            let Ok(mut stmt) = db.prepare_cached(&sql) else { continue };
+            let args = chunk.iter().copied().chain(chunk.iter().copied());
+            let rows = stmt
+                .query_map(params_from_iter(args), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map(|rows| rows.flatten().collect::<Vec<_>>())
+                .unwrap_or_default();
+            for (alt, chat_id) in rows {
+                people.canonical.insert(alt.clone(), chat_id.clone());
+                people.alternates.entry(chat_id).or_default().push(alt);
+            }
+        }
+
+        // Everything each of them may be filed under: their own address, the chat it belongs to,
+        // and the other addresses that belong to them.
+        let mut candidates: Vec<&str> = Vec::with_capacity(wanted.len());
+        let mut seen: HashSet<&str> = HashSet::new();
+        for jid in &wanted {
+            let others = people.alternates.get(*jid).into_iter().flatten().map(String::as_str);
+            let own = [Some(*jid), people.canonical.get(*jid).map(String::as_str)].into_iter().flatten();
+            for address in own.chain(others) {
+                if seen.insert(address) {
+                    candidates.push(address);
+                }
+            }
+        }
+
+        for chunk in candidates.chunks(ADDRESSES_PER_QUERY) {
+            let list = placeholders(chunk.len());
+            let args = chunk.iter().copied();
+            let names = format!("SELECT jid, full_name, push_name FROM names WHERE jid IN ({list})");
+            if let Ok(mut stmt) = db.prepare_cached(&names) {
+                let rows = stmt
+                    .query_map(params_from_iter(args.clone()), |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+                    })
+                    .map(|rows| rows.flatten().collect::<Vec<_>>())
+                    .unwrap_or_default();
+                for (jid, full_name, push_name) in rows {
+                    people.names.insert(jid, (full_name, push_name));
+                }
+            }
+            let pictures = format!("SELECT jid, path FROM avatars WHERE jid IN ({list})");
+            if let Ok(mut stmt) = db.prepare_cached(&pictures) {
+                let rows = stmt
+                    .query_map(params_from_iter(args.clone()), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    .map(|rows| rows.flatten().collect::<Vec<_>>())
+                    .unwrap_or_default();
+                people.pictures.extend(rows);
+            }
+            let numbers = format!("SELECT lid, number FROM numbers WHERE lid IN ({list})");
+            if let Ok(mut stmt) = db.prepare_cached(&numbers) {
+                let rows = stmt
+                    .query_map(params_from_iter(args.clone()), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    .map(|rows| rows.flatten().collect::<Vec<_>>())
+                    .unwrap_or_default();
+                people.numbers.extend(rows);
+            }
+        }
+        people
+    }
+
+    /// The name row for someone: their own, one of their other addresses', or their chat's, with
+    /// your address-book name winning over the name they gave themselves.
+    fn name_row(&self, jid: &str) -> Option<&(String, String)> {
+        let mut candidates: Vec<&(String, String)> = Vec::with_capacity(3);
+        if let Some(row) = self.names.get(jid) {
+            candidates.push(row);
+        }
+        for alt in self.alternates.get(jid).into_iter().flatten() {
+            if let Some(row) = self.names.get(alt) {
+                candidates.push(row);
+            }
+        }
+        if let Some(row) = self.canonical.get(jid).and_then(|chat| self.names.get(chat)) {
+            candidates.push(row);
+        }
+        // A row with your address-book name wins over one with only the name they chose; of two
+        // like it, the first is kept, as the statement's LIMIT 1 kept it.
+        candidates.into_iter().fold(None, |best: Option<&(String, String)>, row| {
+            let rank = |(full, push): &(String, String)| 2 * u8::from(!full.is_empty()) + u8::from(!push.is_empty());
+            match best {
+                Some(current) if rank(row) <= rank(current) => Some(current),
+                _ => Some(row),
+            }
+        })
+    }
+
+    /// What to call someone: your address book, then the name they gave themselves, then their
+    /// number — and whether the answer is the name they chose, not one of yours.
+    fn named(&self, jid: &str, fallback_push: &str) -> (String, bool) {
+        let (full, push) = self.name_row(jid).cloned().unwrap_or_default();
+        if !full.is_empty() {
+            return (full, false);
+        }
+        let push = if push.is_empty() { fallback_push } else { push.as_str() };
+        if !push.is_empty() {
+            return (push.to_string(), true);
+        }
+        let shown = match self.phone(jid) {
+            Some(number) => format_phone(&number),
+            None => pretty_jid(jid),
+        };
+        (shown, false)
+    }
+
+    /// The name beside what they said: a name they chose is marked "~name", as WhatsApp marks
+    /// someone who isn't in your address book.
+    fn label(&self, jid: &str, fallback_push: &str) -> String {
+        match self.named(jid, fallback_push) {
+            (name, true) => format!("~{name}"),
+            (name, false) => name,
+        }
+    }
+
+    /// Your address-book name for them, empty when you haven't saved them.
+    fn full_name(&self, jid: &str) -> String {
+        self.name_row(jid).map(|(full, _)| full.clone()).unwrap_or_default()
+    }
+
+    /// The name they gave themselves, if we've seen it.
+    fn push_name(&self, jid: &str) -> Option<String> {
+        self.name_row(jid).map(|(_, push)| push.clone()).filter(|push| !push.is_empty())
+    }
+
+    /// Someone's cached picture, under whichever of their addresses it was stored.
+    fn picture(&self, jid: &str) -> Option<String> {
+        [Some(jid.to_string()), self.canonical.get(jid).cloned(), self.other_address(jid)]
+            .into_iter()
+            .flatten()
+            .find_map(|address| self.pictures.get(&address).filter(|path| !path.is_empty()).cloned())
+    }
+
+    /// A 1:1 chat's other address (its LID when it's kept by number, or the reverse), when known.
+    fn other_address(&self, chat_id: &str) -> Option<String> {
+        let server = chat_id.split_once('@').map(|(_, server)| server);
+        self.alternates
+            .get(chat_id)?
+            .iter()
+            .find(|alt| {
+                alt.split_once('@').map(|(_, server)| server) != server
+                    && (alt.ends_with("@lid") || alt.ends_with("@s.whatsapp.net"))
+            })
+            .cloned()
+    }
+
+    /// The phone number behind an address: its own user part, or for a LID the number it maps to.
+    fn phone(&self, jid: &str) -> Option<String> {
+        let number = if jid.ends_with("@s.whatsapp.net") {
+            jid.to_string()
+        } else if jid.ends_with("@lid") {
+            self.alternates
+                .get(jid)
+                .and_then(|alts| alts.iter().find(|alt| alt.ends_with("@s.whatsapp.net")).cloned())
+                .or_else(|| self.canonical.get(jid).filter(|chat| chat.ends_with("@s.whatsapp.net")).cloned())
+                .or_else(|| self.numbers.get(jid).map(|number| format!("{number}@s.whatsapp.net")))?
+        } else {
+            return None;
+        };
+        let user = number.split('@').next()?.split(':').next()?;
+        user.chars().all(|c| c.is_ascii_digit()).then(|| user.to_string())
+    }
+}
+
+/// What a message replies to: the quoted message itself when it's still here, else only what
+/// the quote recorded of it.
+struct Quoted {
+    quoted_id: String,
+    /// from_me, sender, push name, kind, text, file name, when the quoted message is stored.
+    stored: Option<(bool, String, String, String, String, String)>,
+    /// The quote's own account of it: who sent it, and what it said.
+    sender: String,
+    kind: String,
+    text: String,
+    file_name: String,
+    thumb: Option<Vec<u8>>,
 }
 
 /// Pseudo chat id the favourite stickers' files are stored under.
@@ -133,6 +365,9 @@ CREATE TABLE IF NOT EXISTS aliases(
     alt     TEXT PRIMARY KEY,
     chat_id TEXT NOT NULL
 );
+-- An address is looked up both ways: which chat a number or LID belongs to, and which other
+-- addresses a chat answers on. Every one of those lookups reads this table from the chat side.
+CREATE INDEX IF NOT EXISTS aliases_by_chat ON aliases(chat_id);
 -- Reactions: one per person per message. reactor = 'me' for yours.
 CREATE TABLE IF NOT EXISTS reactions(
     chat_id    TEXT NOT NULL,
@@ -219,6 +454,12 @@ impl Store {
         let db = Connection::open(path)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
+        // Keep the store's pages to hand: a 32 MB page cache, and the file itself mapped into the
+        // process, so a page of a chat comes out of memory instead of a syscall per page. A page
+        // of a busy chat is a scattered read of a few hundred rows across the message table.
+        db.pragma_update(None, "cache_size", -32_768)?;
+        db.pragma_update(None, "mmap_size", 268_435_456)?;
+        db.pragma_update(None, "temp_store", "MEMORY")?;
         db.execute_batch(SCHEMA)?;
         // Columns added later; "duplicate column" once they exist is fine.
         for sql in [
@@ -772,11 +1013,6 @@ impl Store {
                 StarredDto { chat_id, chat_name, message }
             })
             .collect()
-    }
-
-    /// The name someone gave themselves, if we've seen it.
-    pub fn push_name_of(&self, jid: &str) -> Option<String> {
-        self.name_row(jid).map(|(_, push)| push).filter(|push| !push.is_empty())
     }
 
     /// Every message of a chat, oldest first, for export: (ts, from_me, sender name, text line).
@@ -1474,14 +1710,6 @@ impl Store {
             .flatten()
     }
 
-    /// Someone's cached picture, under whichever of their addresses it was stored.
-    pub fn picture_of(&self, jid: &str) -> Option<String> {
-        [Some(jid.to_string()), Some(self.canonical(jid)), self.other_address(jid)]
-            .into_iter()
-            .flatten()
-            .find_map(|addr| self.avatar(&addr).map(|(_, path, _)| path).filter(|path| !path.is_empty()))
-    }
-
     /// LID chats recorded as having no picture count as never checked again.
     pub fn forget_missing_lid_avatars(&self) {
         let _ = self.db.execute("DELETE FROM avatars WHERE path = '' AND jid LIKE '%@lid'", []);
@@ -1553,17 +1781,30 @@ impl Store {
             ))
         });
         let Ok(rows) = rows else { return Vec::new() };
-        rows.flatten()
+        let rows: Vec<_> = rows.flatten().collect();
+        // Who the list names: each chat, and whoever spoke last in it — read together, rather
+        // than a name, a picture and a number per chat, each of them a statement of its own.
+        let mut addresses: Vec<String> = Vec::with_capacity(rows.len() * 2);
+        for row in &rows {
+            addresses.push(row.0.clone());
+            if let Some(sender) = &row.13 {
+                if !sender.is_empty() {
+                    addresses.push(sender.clone());
+                }
+            }
+        }
+        let people = self.people(&addresses);
+        rows.into_iter()
             .map(|(id, name, is_group, unread, pinned, archived, mute_end, last_ts, kind, text, file_name, from_me, status, sender, push_name, avatar, blocked, pinned_msg, ephemeral, marked_unread)| {
                 let kind = kind.unwrap_or_default();
                 let from_me = from_me.unwrap_or(false);
-                let saved = !is_group && self.has_full_name(&id);
-                let push = if is_group { None } else { self.push_name_of(&id) };
-                let phone = if is_group { None } else { self.phone_number(&id).and_then(|n| phone_parts(&n)) };
+                let saved = !is_group && !people.full_name(&id).is_empty();
+                let push = if is_group { None } else { people.push_name(&id) };
+                let phone = if is_group { None } else { people.phone(&id).and_then(|n| phone_parts(&n)) };
                 let _ = pinned_msg;
                 let pinned_messages = self.pins(&id);
                 let last_sender = match (&sender, is_group && !from_me) {
-                    (Some(s), true) => Some(short_name(&self.person_label(s, push_name.as_deref().unwrap_or("")))),
+                    (Some(s), true) => Some(short_name(&people.label(s, push_name.as_deref().unwrap_or("")))),
                     _ => None,
                 };
                 // A group keeps the subject WhatsApp sent. A 1:1 chat is named after the
@@ -1572,8 +1813,8 @@ impl Store {
                 let name = if is_group {
                     name
                 } else {
-                    let address = self.full_name_of(&id);
-                    let known = self.person_name(&id, "");
+                    let address = people.full_name(&id);
+                    let known = people.named(&id, "").0;
                     if !address.is_empty() {
                         address
                     } else if name.is_empty() || is_masked_number(&name) {
@@ -1630,6 +1871,7 @@ impl Store {
         let rows = stmt.query_map(params![chat_id, limit], |r| {
                 // NULL when the message has no attachment (it is a LEFT JOIN).
                 let path: Option<String> = r.get(17)?;
+                let file = path.filter(|p| !p.is_empty() && std::path::Path::new(p).exists());
                 Ok(Loaded {
                     m: StoredMessage {
                         id: r.get(0)?,
@@ -1653,16 +1895,19 @@ impl Store {
                             height: r.get(14)?,
                             seconds: r.get(15)?,
                             waveform: r.get::<_, Option<Vec<u8>>>(16)?.unwrap_or_default(),
-                            path: path.filter(|p| !p.is_empty() && std::path::Path::new(p).exists()),
+                            path: file.clone(),
                         }),
                         None => None,
                     },
-                    thumb: r.get::<_, Option<Vec<u8>>>(18)?,
+                    // The preview is only a placeholder for a file that isn't here yet: once the
+                    // attachment is on disk the bubble draws it, and the base64 would be a few KB
+                    // of every page's payload for nothing.
+                    thumb: if file.is_some() { None } else { r.get::<_, Option<Vec<u8>>>(18)? },
                     data: r.get::<_, Option<String>>(19)?.unwrap_or_default(),
                 })
             });
         let Ok(rows) = rows else { return Vec::new() };
-        let mut out: Vec<MessageDto> = rows.flatten().map(|l| self.to_dto_loaded(chat_id, l)).collect();
+        let mut out = self.page(chat_id, rows.flatten().collect());
         out.reverse();
         out
     }
@@ -1760,6 +2005,7 @@ impl Store {
         let rows = stmt.query_map(params![chat_id, before_ts, before_id, limit], |r| {
                 // NULL when the message has no attachment (it is a LEFT JOIN).
                 let path: Option<String> = r.get(17)?;
+                let file = path.filter(|p| !p.is_empty() && std::path::Path::new(p).exists());
                 Ok(Loaded {
                     m: StoredMessage {
                         id: r.get(0)?,
@@ -1783,16 +2029,19 @@ impl Store {
                             height: r.get(14)?,
                             seconds: r.get(15)?,
                             waveform: r.get::<_, Option<Vec<u8>>>(16)?.unwrap_or_default(),
-                            path: path.filter(|p| !p.is_empty() && std::path::Path::new(p).exists()),
+                            path: file.clone(),
                         }),
                         None => None,
                     },
-                    thumb: r.get::<_, Option<Vec<u8>>>(18)?,
+                    // The preview is only a placeholder for a file that isn't here yet: once the
+                    // attachment is on disk the bubble draws it, and the base64 would be a few KB
+                    // of every page's payload for nothing.
+                    thumb: if file.is_some() { None } else { r.get::<_, Option<Vec<u8>>>(18)? },
                     data: r.get::<_, Option<String>>(19)?.unwrap_or_default(),
                 })
             });
         let Ok(rows) = rows else { return Vec::new() };
-        let mut out: Vec<MessageDto> = rows.flatten().map(|l| self.to_dto_loaded(chat_id, l)).collect();
+        let mut out = self.page(chat_id, rows.flatten().collect());
         out.reverse();
         out
     }
@@ -1849,14 +2098,23 @@ impl Store {
     }
 
     /// The bubble of a message whose parts came with it: nothing is asked per message.
-    fn to_dto_loaded(&self, chat_id: &str, loaded: Loaded) -> MessageDto {
+    /// The bubble of a message whose parts came with it: the page's people, replies and reactions
+    /// are to hand, so nothing is asked per message.
+    fn to_dto_loaded(
+        &self,
+        chat_id: &str,
+        loaded: Loaded,
+        people: &People,
+        replies: &HashMap<String, ReplyDto>,
+        reactions: &HashMap<String, (Vec<String>, Option<String>)>,
+    ) -> MessageDto {
         let m = loaded.m;
-        let sender_name = if m.from_me { String::new() } else { self.person_label(&m.sender, &m.push_name) };
+        let sender_name = if m.from_me { String::new() } else { people.label(&m.sender, &m.push_name) };
         let from_a_group = !m.from_me && chat_id.ends_with("@g.us");
-        let avatar = from_a_group.then(|| self.picture_of(&m.sender)).flatten();
-        let phone = from_a_group.then(|| self.phone_number(&m.sender).map(|n| format_phone(&n))).flatten();
-        let reply = self.reply_dto(chat_id, &m.id);
-        let (reactions, my_reaction) = self.reactions(chat_id, &m.id);
+        let avatar = from_a_group.then(|| people.picture(&m.sender)).flatten();
+        let phone = from_a_group.then(|| people.phone(&m.sender).map(|n| format_phone(&n))).flatten();
+        let reply = replies.get(&m.id).cloned();
+        let (reactions, my_reaction) = reactions.get(&m.id).cloned().unwrap_or_default();
         let (thumb, extra) = self.extra_from(chat_id, &m.id, loaded.thumb, &loaded.data);
         MessageDto {
             thumb,
@@ -1883,12 +2141,14 @@ impl Store {
     }
 
     pub fn to_dto(&self, chat_id: &str, m: StoredMessage) -> MessageDto {
-        let sender_name = if m.from_me { String::new() } else { self.person_label(&m.sender, &m.push_name) };
+        // One message is one person: their name, picture and number are read together.
+        let people = self.one(&m.sender);
+        let sender_name = if m.from_me { String::new() } else { people.label(&m.sender, &m.push_name) };
         // In a group each bubble says whose it is: their picture beside it, and their number,
         // which their contact card (a tap on either) shows and messages them by.
         let from_a_group = !m.from_me && chat_id.ends_with("@g.us");
-        let avatar = from_a_group.then(|| self.picture_of(&m.sender)).flatten();
-        let phone = from_a_group.then(|| self.phone_number(&m.sender).map(|n| format_phone(&n))).flatten();
+        let avatar = from_a_group.then(|| people.picture(&m.sender)).flatten();
+        let phone = from_a_group.then(|| people.phone(&m.sender).map(|n| format_phone(&n))).flatten();
         let media = self.media_dto(chat_id, &m.id);
         let reply = self.reply_dto(chat_id, &m.id);
         let (reactions, my_reaction) = self.reactions(chat_id, &m.id);
@@ -2309,35 +2569,142 @@ impl Store {
 
     /// The quote shown on top of a reply. Prefers our own copy of the quoted
     /// message (full text, sender) over what the quote carried.
+    /// The bubble a message replies to, when it has one.
     fn reply_dto(&self, chat_id: &str, message_id: &str) -> Option<ReplyDto> {
-        let (quoted_id, sender, kind, text, file_name): (String, String, String, String, String) = self
-            .db
-            .query_row(
-                "SELECT quoted_id, sender, kind, text, file_name FROM quotes WHERE chat_id = ?1 AND message_id = ?2",
-                [chat_id, message_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )
-            .optional()
-            .ok()
-            .flatten()?;
-        let (from_me, sender, push, kind, text, file_name) = match self.message(chat_id, &quoted_id) {
-            Some(m) => (m.from_me, m.sender, m.push_name, m.kind, m.text, m.file_name),
+        let mut quoted = self.quotes(chat_id, std::slice::from_ref(&message_id.to_string()));
+        let quote = quoted.remove(message_id)?;
+        let sender = quote.stored.as_ref().map(|stored| stored.1.clone()).unwrap_or_else(|| quote.sender.clone());
+        let people = self.people(&[sender]);
+        Some(self.reply_from(chat_id, quote, &people))
+    }
+
+    /// What a page's messages reply to, read with the message each one quotes.
+    fn quotes(&self, chat_id: &str, message_ids: &[String]) -> HashMap<String, Quoted> {
+        let mut out = HashMap::new();
+        for chunk in message_ids.chunks(ADDRESSES_PER_QUERY) {
+            let list = placeholders(chunk.len());
+            let sql = format!(
+                "SELECT q.message_id, q.quoted_id, q.sender, q.kind, q.text, q.file_name,
+                        m.from_me, m.sender, m.push_name, m.kind, m.text, m.file_name,
+                        e.thumb
+                 FROM quotes q
+                 LEFT JOIN messages m ON m.chat_id = q.chat_id AND m.id = q.quoted_id
+                 LEFT JOIN extras e ON e.chat_id = q.chat_id AND e.message_id = q.quoted_id
+                 WHERE q.chat_id = ?1 AND q.message_id IN ({list})"
+            );
+            let Ok(mut stmt) = self.db.prepare_cached(&sql) else { continue };
+            let args = std::iter::once(chat_id).chain(chunk.iter().map(String::as_str));
+            let found = stmt
+                .query_map(params_from_iter(args), |r| {
+                    // NULL when the quoted message isn't here any more: only what the quote said.
+                    let stored = match r.get::<_, Option<bool>>(6)? {
+                        Some(from_me) => Some((
+                            from_me,
+                            r.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                            r.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                            r.get::<_, Option<String>>(9)?.unwrap_or_default(),
+                            r.get::<_, Option<String>>(10)?.unwrap_or_default(),
+                            r.get::<_, Option<String>>(11)?.unwrap_or_default(),
+                        )),
+                        None => None,
+                    };
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        Quoted {
+                            quoted_id: r.get(1)?,
+                            stored,
+                            sender: r.get(2)?,
+                            kind: r.get(3)?,
+                            text: r.get(4)?,
+                            file_name: r.get(5)?,
+                            thumb: r.get(12)?,
+                        },
+                    ))
+                })
+                .map(|rows| rows.flatten().collect::<Vec<_>>())
+                .unwrap_or_default();
+            out.extend(found);
+        }
+        out
+    }
+
+    /// A reply as its bubble shows it: whose it was, its line, and a picture's preview.
+    fn reply_from(&self, chat_id: &str, quoted: Quoted, people: &People) -> ReplyDto {
+        let (from_me, sender, push, kind, text, file_name) = match quoted.stored.clone() {
+            Some(stored) => stored,
             None => {
-                let bare = bare_jid(&sender);
-                (self.me.contains(&bare), self.canonical(&bare), String::new(), kind, text, file_name)
+                let bare = bare_jid(&quoted.sender);
+                let canonical = people.canonical.get(&bare).cloned().unwrap_or_else(|| bare.clone());
+                (self.me.contains(&bare), canonical, String::new(), quoted.kind.clone(), quoted.text.clone(), quoted.file_name.clone())
             }
         };
         let sender_name = if from_me {
             "You".to_string()
         } else if sender.is_empty() {
-            self.person_name(chat_id, "")
+            people.named(chat_id, "").0
         } else {
-            self.person_label(&sender, &push)
+            people.label(&sender, &push)
         };
         let thumb = matches!(kind.as_str(), "image" | "video" | "gif" | "sticker" | "document" | "location")
-            .then(|| self.extra(chat_id, &quoted_id).0)
+            .then(|| quoted.thumb.filter(|thumb| !thumb.is_empty()).map(|thumb| base64(&thumb)))
             .flatten();
-        Some(ReplyDto { id: quoted_id, from_me, sender_name, preview: preview(&kind, &text, &file_name), kind, thumb })
+        ReplyDto { id: quoted.quoted_id, from_me, sender_name, preview: preview(&kind, &text, &file_name), kind, thumb }
+    }
+
+    /// Every reaction on a page's messages, by message: oldest first, yours apart.
+    fn reactions_for(&self, chat_id: &str, message_ids: &[String]) -> HashMap<String, (Vec<String>, Option<String>)> {
+        let mut rows: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        for chunk in message_ids.chunks(ADDRESSES_PER_QUERY) {
+            let list = placeholders(chunk.len());
+            let sql = format!(
+                "SELECT message_id, reactor, emoji FROM reactions
+                 WHERE chat_id = ?1 AND message_id IN ({list}) ORDER BY ts, rowid"
+            );
+            let Ok(mut stmt) = self.db.prepare_cached(&sql) else { continue };
+            let args = std::iter::once(chat_id).chain(chunk.iter().map(String::as_str));
+            let found = stmt
+                .query_map(params_from_iter(args), |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+                })
+                .map(|rows| rows.flatten().collect::<Vec<_>>())
+                .unwrap_or_default();
+            for (message_id, reactor, emoji) in found {
+                rows.entry(message_id).or_default().push((reactor, emoji));
+            }
+        }
+        rows.into_iter()
+            .map(|(message_id, rows)| {
+                let mine = rows.iter().find(|(who, _)| who == "me").map(|(_, emoji)| emoji.clone());
+                (message_id, (rows.into_iter().map(|(_, emoji)| emoji).collect(), mine))
+            })
+            .collect()
+    }
+
+    /// A page's bubbles: everything each one shows, read in a handful of statements for the page
+    /// rather than a handful for every message.
+    fn page(&self, chat_id: &str, rows: Vec<Loaded>) -> Vec<MessageDto> {
+        let ids: Vec<String> = rows.iter().map(|row| row.m.id.clone()).collect();
+        let quoted = self.quotes(chat_id, &ids);
+        // Everyone the page names: who spoke, and who is quoted under a reply.
+        let mut addresses: Vec<String> = Vec::with_capacity(rows.len());
+        for row in &rows {
+            if !row.m.sender.is_empty() {
+                addresses.push(row.m.sender.clone());
+            }
+        }
+        for quote in quoted.values() {
+            let sender = quote.stored.as_ref().map(|stored| stored.1.clone()).unwrap_or_else(|| quote.sender.clone());
+            if !sender.is_empty() {
+                addresses.push(sender);
+            }
+        }
+        let people = self.people(&addresses);
+        let replies: HashMap<String, ReplyDto> =
+            quoted.into_iter().map(|(id, quote)| (id, self.reply_from(chat_id, quote, &people))).collect();
+        let reactions = self.reactions_for(chat_id, &ids);
+        rows.into_iter()
+            .map(|row| self.to_dto_loaded(chat_id, row, &people, &replies, &reactions))
+            .collect()
     }
 
     pub fn media_dto(&self, chat_id: &str, message_id: &str) -> Option<MediaDto> {
@@ -2451,89 +2818,36 @@ impl Store {
         out
     }
 
-    /// Your address-book name and the name they gave themselves, when either is known.
-    ///
-    /// One person answers to several addresses — a phone number and a LID — and a name is
-    /// stored under whichever of them was to hand, so every form of the person is looked up,
-    /// following the aliases in both directions. Your address book wins.
-    fn name_row(&self, jid: &str) -> Option<(String, String)> {
-        self.db
-            .query_row(
-                "SELECT full_name, push_name FROM names
-                 WHERE jid = ?1
-                    OR jid IN (SELECT alt FROM aliases WHERE chat_id = ?1)
-                    OR jid IN (SELECT chat_id FROM aliases WHERE alt = ?1)
-                 ORDER BY (full_name != '') DESC, (push_name != '') DESC LIMIT 1",
-                [jid],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .ok()
-            .flatten()
+    /// What a page or a chat list needs about a set of addresses, read in one go.
+    fn people(&self, jids: &[String]) -> People {
+        People::load(&self.db, jids)
     }
 
-    /// Your address-book name for them, empty when you haven't saved them.
-    fn full_name_of(&self, jid: &str) -> String {
-        self.name_row(jid).map(|(full, _)| full).unwrap_or_default()
-    }
-
-    /// What to call someone: your address book, then the name they gave themselves, then
-    /// their number — and whether the answer is the name they chose, not one of yours.
-    fn named(&self, jid: &str, fallback_push: &str) -> (String, bool) {
-        let (full, push) = self.name_row(jid).unwrap_or_default();
-        if !full.is_empty() {
-            return (full, false);
-        }
-        let push = if push.is_empty() { fallback_push } else { push.as_str() };
-        if !push.is_empty() {
-            return (push.to_string(), true);
-        }
-        let shown = match self.phone_number(jid) {
-            Some(number) => format_phone(&number),
-            None => pretty_jid(jid),
-        };
-        (shown, false)
+    /// The same for one address: a single message, a mention, a quote.
+    fn one(&self, jid: &str) -> People {
+        People::load(&self.db, &[jid.to_string()])
     }
 
     /// The name to show for someone in a title: your address book, then the name they gave
     /// themselves (WhatsApp shows that one over a number it knows), then their number.
     pub fn person_name(&self, jid: &str, fallback_push: &str) -> String {
-        self.named(jid, fallback_push).0
+        self.one(jid).named(jid, fallback_push).0
     }
 
     /// The name to show beside what they said: the same, but a name they chose is marked
     /// "~name", as WhatsApp marks someone who isn't in your address book.
     pub fn person_label(&self, jid: &str, fallback_push: &str) -> String {
-        match self.named(jid, fallback_push) {
-            (name, true) => format!("~{name}"),
-            (name, false) => name,
-        }
+        self.one(jid).label(jid, fallback_push)
+    }
+
+    /// Your address-book name for them, empty when you haven't saved them.
+    fn full_name_of(&self, jid: &str) -> String {
+        self.one(jid).full_name(jid)
     }
 
     /// The phone number behind a JID: its own user part, or for a LID the phone-number JID it maps to.
     fn phone_number(&self, jid: &str) -> Option<String> {
-        let pn = if jid.ends_with("@s.whatsapp.net") {
-            Some(jid.to_string())
-        } else if jid.ends_with("@lid") {
-            self.db
-                .query_row(
-                    "SELECT alt FROM aliases WHERE chat_id = ?1 AND alt LIKE '%@s.whatsapp.net'
-                     UNION ALL
-                     SELECT chat_id FROM aliases WHERE alt = ?1 AND chat_id LIKE '%@s.whatsapp.net'
-                     UNION ALL
-                     SELECT number || '@s.whatsapp.net' FROM numbers WHERE lid = ?1
-                     LIMIT 1",
-                    [jid],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
-        } else {
-            None
-        }?;
-        let user = pn.split('@').next()?.split(':').next()?;
-        user.chars().all(|c| c.is_ascii_digit()).then(|| user.to_string())
+        self.one(jid).phone(jid)
     }
 }
 

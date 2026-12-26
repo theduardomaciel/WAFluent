@@ -28,7 +28,7 @@ use tokio::sync::{Notify, mpsc};
 use whatsapp_rust::prelude::*;
 
 use protocol::{Command, DownloadWhen, Event as Out};
-use store::{ChatMeta, Store, StoredMessage};
+use store::{ChatMeta, Store, StoredMessage, format_phone};
 
 type Tx = mpsc::UnboundedSender<Out>;
 type Db = Arc<Mutex<Store>>;
@@ -222,6 +222,12 @@ async fn run(dir: PathBuf) {
             return;
         }
     };
+    // Reading a number's layout out of the phone-number metadata costs 150 ms the first time —
+    // more than a whole page of a chat. Read it now, on a thread of its own, while the app
+    // connects, rather than in the middle of the first group page that shows a number.
+    std::thread::spawn(|| {
+        let _ = format_phone("15551234567");
+    });
     let (avatar_tx, avatar_rx) = mpsc::unbounded_channel();
     let (media_tx, media_rx) = mpsc::unbounded_channel();
     // Closed in the middle of its first sync: it carries on from the loading screen.
