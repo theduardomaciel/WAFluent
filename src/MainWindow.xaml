@@ -1247,7 +1247,7 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <Grid Margin="16,10,8,8">
+                    <Grid Margin="16,10,8,8" MinHeight="36">
                         <TextBlock x:Name="ListTitle" Text="{x:Bind helpers:Loc.T('rail.chats')}" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
                         <StackPanel x:Name="ListActions" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="2">
                             <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.newChat')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.newChat')}"
