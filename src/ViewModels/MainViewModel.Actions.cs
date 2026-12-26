@@ -122,6 +122,7 @@ public sealed partial class MainViewModel
         var now = DateTime.Now;
         var message = new Message { Id = Guid.NewGuid().ToString("N"), Text = text, Time = Format.Clock(now), Timestamp = now, AnimateIn = true };
         Append(chat, message);
+        UpdateRuns(chat);
         if (chat == _selectedChat) MessageArrived?.Invoke(message);
     }
 #endif
@@ -387,7 +388,11 @@ public sealed partial class MainViewModel
             if (_core is not null && from.Id.Length > 0)
                 _core.Forward(from.Id, m.Id, to.Select(c => c.Id).ToList());
             else
-                foreach (var target in to) Append(target, Copy(m, outgoing: true));
+                foreach (var target in to)
+                {
+                    Append(target, Copy(m, outgoing: true));
+                    UpdateRuns(target);
+                }
         }
         if (_core is null) Notify(true, to.Count == 1 ? Helpers.Loc.T("text.forwardedTo", to[0].Name) : Helpers.Loc.T("text.forwardedToChats", to.Count));
     }

@@ -567,6 +567,7 @@ public sealed partial class MainViewModel : Observable
         if (!_byId.TryGetValue(chatId, out var chat)) return;
         chat.Messages.Clear();
         foreach (var dto in messages) Append(chat, Format.ToMessage(dto, chat.IsGroup));
+        UpdateRuns(chat);   // once for the page, not once per message
         chat.MessagesLoaded = true;
         if (chat == _selectedChat) PlaceUnreadDivider(chat);
         UpdateRuns(chat);
@@ -714,18 +715,22 @@ public sealed partial class MainViewModel : Observable
         var message = Format.ToMessage(dto, chat.IsGroup);
         message.AnimateIn = true;
         Append(chat, message);
+        UpdateRuns(chat);
         RequestMedia(chat, [message]);
         if (chat == _selectedChat) MessageArrived?.Invoke(message);
     }
 
-    /// <summary>Adds a message, inserting a "Today"/"Yesterday"/date divider when the day changes.</summary>
+    /// <summary>
+    /// Adds a message, inserting a "Today"/"Yesterday"/date divider when the day changes.
+    /// The runs are left to the caller: grouping the conversation walks all of it, and a page of
+    /// a hundred messages would have done that a hundred times over before painting one bubble.
+    /// </summary>
     private static void Append(Chat chat, Message message)
     {
         var last = chat.Messages.LastOrDefault(m => m.Kind != MessageKind.DateDivider);
         if (last is null || last.Timestamp.Date != message.Timestamp.Date)
             chat.Messages.Add(new Message { Kind = MessageKind.DateDivider, Text = Format.DayLabel(message.Timestamp), Timestamp = message.Timestamp });
         chat.Messages.Add(message);
-        UpdateRuns(chat);
     }
 
     /// <summary>
@@ -906,6 +911,7 @@ public sealed partial class MainViewModel : Observable
         message.AnimateIn = true;
         RemoveUnreadDivider(chat);   // you've read up to here
         Append(chat, message);
+        UpdateRuns(chat);
         CancelReply();
         if (link is not null)
         {
@@ -951,6 +957,7 @@ public sealed partial class MainViewModel : Observable
             Delivery = _core is null ? Delivery.Sent : Delivery.Pending,
         };
         if (chat.MessagesLoaded) Append(chat, message);
+        UpdateRuns(chat);
         _core?.SendText(chat.Id, message.Text, null, message.Id);
         if (chat.Unread > 0) _core?.MarkRead(chat.Id);
         chat.Unread = 0;
@@ -1012,6 +1019,7 @@ public sealed partial class MainViewModel : Observable
         message.AnimateIn = true;
         RemoveUnreadDivider(chat);
         Append(chat, message);
+        UpdateRuns(chat);
         _core?.SendMedia(chat.Id, path, "voice", "", mime, 0, 0, seconds, null, message.Id, waveform);
 
         chat.Preview = Format.QuotePreview(message);
@@ -1038,6 +1046,7 @@ public sealed partial class MainViewModel : Observable
         message.IsUploading = _core is not null;
         message.AnimateIn = true;
         Append(chat, message);
+        UpdateRuns(chat);
         var (path, width, height, mime) = (file.Path, file.Width, file.Height, file.Mime);
         var kind = file.Kind;
         if (_core is not null)
