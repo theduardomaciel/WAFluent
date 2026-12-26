@@ -402,6 +402,20 @@ public sealed partial class MainViewModel : Observable
 
     public bool HasSelection => _selectedChat is not null;
 
+    private Chat? _infoPerson;
+
+    /// <summary>
+    /// Who Contact info is about: the open chat, or someone picked out of a group's messages.
+    /// </summary>
+    public Chat? InfoChat => _infoPerson ?? _selectedChat;
+
+    /// <summary>Shows someone from a group in Contact info (null puts the open chat back).</summary>
+    public void ShowPerson(Chat? person)
+    {
+        _infoPerson = person;
+        Raise(nameof(InfoChat));
+    }
+
     /// <summary>The message box shows: a chat is open, and it isn't a channel (those are read-only).</summary>
     public bool CanCompose => _selectedChat is { IsChannel: false };
 
@@ -774,7 +788,7 @@ public sealed partial class MainViewModel : Observable
 
     /// <summary>
     /// Runs of bubbles from the same person (broken by someone else, a notice or a new day).
-    /// Classic: the first bubble of a run gets the tail; round style: the last one.
+    /// The first bubble of a run gets the tail: the point off its top corner.
     /// </summary>
     public static void UpdateRuns(Chat chat)
     {
@@ -787,9 +801,7 @@ public sealed partial class MainViewModel : Observable
         {
             var m = list[i];
             if (m.Kind == MessageKind.DateDivider) continue;
-            m.HasTail = Helpers.Ui.IMessage
-                ? i + 1 >= list.Count || !SameRun(m, list[i + 1])
-                : i == 0 || !SameRun(list[i - 1], m);
+            m.HasTail = i == 0 || !SameRun(list[i - 1], m);
         }
     }
 

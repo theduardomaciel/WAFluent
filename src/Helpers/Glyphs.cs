@@ -52,6 +52,7 @@ public static class Glyphs
     public static readonly string Phone2 = G(0xE717);
     public static readonly string VideoCall = G(0xE714);
     public static readonly string Media = G(0xE8B9);
+    public static readonly string Message = G(0xE8BD);
     public static readonly string Lock = G(0xE72E);
     public static readonly string Export = G(0xE896);
     public static readonly string Search = G(0xE721);

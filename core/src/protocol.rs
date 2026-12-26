@@ -335,6 +335,9 @@ pub struct MessageDto {
     /// Groups: the sender's cached profile picture (JPEG path), beside what they said.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    /// Groups: the sender's number as WhatsApp writes it ("+44 20 7946 0123"), when it's known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone: Option<String>,
     /// Unix seconds.
     pub ts: i64,
     /// text | image | video | gif | voice | audio | document | sticker | location | contact | poll |

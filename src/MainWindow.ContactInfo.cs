@@ -11,12 +11,14 @@ using WhatsAppNative.Models;
 namespace WhatsAppNative;
 
 /// <summary>
-/// The right-hand panel: Contact / Group info (click the name or photo in the header) and
-/// New contact (its Add button, or "Add to contacts" in the chat list menu).
+/// The right-hand panel: Contact / Group info (click the name or photo in the header, or who
+/// wrote a group's message) and New contact (its Add button, or "Add to contacts" in the chat
+/// list menu).
 /// </summary>
 public sealed partial class MainWindow
 {
     private Chat? _infoChat;
+    private Chat? _infoPerson;   // Contact info showing someone out of a group, not the open chat
     private bool _newContactFromInfo;
 
     private void Header_Tapped(object sender, TappedRoutedEventArgs e)
@@ -29,6 +31,8 @@ public sealed partial class MainWindow
     private void OpenInfo()
     {
         if (ViewModel.SelectedChat is not { } chat) return;
+        _infoPerson = null;
+        ViewModel.ShowPerson(null);
         Track(chat);
         ContactInfoView.Visibility = Visibility.Visible;
         NewContactView.Visibility = Visibility.Collapsed;
@@ -77,7 +81,57 @@ public sealed partial class MainWindow
     private void CloseInfo()
     {
         InfoPanel.Visibility = Visibility.Collapsed;
+        _infoPerson = null;
+        ViewModel.ShowPerson(null);
         Track(null);
+    }
+
+    // ───────────── Someone out of a group ─────────────
+
+    /// <summary>
+    /// The circle or the name beside a group message: Contact info for whoever wrote it.
+    /// </summary>
+    private void Sender_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (ViewModel.IsSelecting || (sender as FrameworkElement)?.Tag is not Message m || m.Sender.Length == 0) return;
+        e.Handled = true;
+        OpenMemberInfo(m);
+    }
+
+    /// <summary>
+    /// Contact info for someone picked out of a group: their picture, the name (or the number
+    /// they go by, marked "~name"), their number, and the ways to reach them. Their own chat,
+    /// when this PC has one, is what those open.
+    /// </summary>
+    private void OpenMemberInfo(Message message)
+    {
+        if (ViewModel.SelectedChat is null) return;   // no chat, no one to have picked
+        var theirs = ViewModel.ChatById(message.Sender)
+                     ?? (message.SenderPhone.Length > 0 ? ViewModel.FindChatByPhone(message.SenderPhone) : null);
+        _infoPerson = new Chat
+        {
+            Id = theirs?.Id ?? message.Sender,
+            Name = message.SenderName,
+            AvatarPath = message.SenderAvatar ?? theirs?.AvatarPath,
+            PhoneCode = theirs?.PhoneCode ?? "",
+            PhoneNational = theirs is { PhoneNational.Length: > 0 } known ? known.PhoneNational : message.SenderPhone,
+            IsSaved = theirs?.IsSaved ?? false,
+        };
+        ViewModel.ShowPerson(_infoPerson);
+        Track(null);
+        ContactInfoView.Visibility = Visibility.Visible;
+        NewContactView.Visibility = Visibility.Collapsed;
+        GalleryView.Visibility = Visibility.Collapsed;
+        DisappearingView.Visibility = Visibility.Collapsed;
+        ChatStarredView.Visibility = Visibility.Collapsed;
+        SearchView.Visibility = Visibility.Collapsed;
+        MessageInfoView.Visibility = Visibility.Collapsed;
+        InfoCloseIcon.Glyph = "\uE711";
+        InfoTitle.Text = Helpers.Loc.T("text.contactInfo");
+        RebuildInfo();
+        InfoPanel.Visibility = Visibility.Visible;
+        PlaceInfoPanel();
+        ScrollInfoToTop();
     }
 
     private void InfoClose_Click(object sender, RoutedEventArgs e)
@@ -136,6 +190,11 @@ public sealed partial class MainWindow
     private void RebuildInfo()
     {
         if (ViewModel.SelectedChat is not { } chat) return;
+        if (_infoPerson is { } member)
+        {
+            RebuildPersonInfo(member);
+            return;
+        }
         var person = !chat.IsGroup;
 
         InfoActions.Children.Clear();
@@ -182,6 +241,29 @@ public sealed partial class MainWindow
         }
         InfoRows.Children.Add(Row(Glyphs.Delete, Helpers.Loc.T("text.deleteChat"), danger: true, action: () => _ = ConfirmAsync(Helpers.Loc.T("text.deleteChatWith", chat.Name),
             Helpers.Loc.T("text.theChatAndItsMessagesWillBeRemoved"), Helpers.Loc.T("text.deleteChat"), () => ViewModel.ChatAction(chat, "delete"))));
+    }
+
+    /// <summary>
+    /// Contact info for someone out of a group: only the ways to reach them. Their own chat (when
+    /// this PC has one) takes the message, the calls and the number; otherwise the number comes
+    /// off the bubble, and messaging them starts that chat.
+    /// </summary>
+    private void RebuildPersonInfo(Chat person)
+    {
+        InfoActions.Children.Clear();
+        if (ViewModel.ChatById(person.Id) is { } theirs)
+        {
+            InfoActions.Children.Add(ActionButton(Glyphs.Message, Helpers.Loc.T("text.message"), () => ViewModel.OpenChat(theirs.Id)));
+            InfoActions.Children.Add(ActionButton(Glyphs.Phone2, Helpers.Loc.T("text.voice"), () => StartCallWith(person, video: false)));
+            InfoActions.Children.Add(ActionButton(Glyphs.VideoCall, Helpers.Loc.T("text.video"), () => StartCallWith(person, video: true)));
+        }
+        else if (person.PhoneNational.Length > 0)
+        {
+            // No chat here yet: their number starts one.
+            InfoActions.Children.Add(ActionButton(Glyphs.Message, Helpers.Loc.T("text.message"), () => ViewModel.OpenNumber(person.PhoneNational)));
+        }
+        ShowGroupNameView();
+        InfoRows.Children.Clear();
     }
 
     private MenuFlyout NotificationMenu(Chat chat)

@@ -64,8 +64,17 @@ public sealed class Message : Observable
 
     private bool _hasTail = true;
 
-    /// <summary>Gets the tail: the first bubble of a run (classic) or the last (iMessage style).</summary>
-    public bool HasTail { get => _hasTail; set => Set(ref _hasTail, value); }
+    /// <summary>Gets the tail: the first bubble of a run.</summary>
+    public bool HasTail
+    {
+        get => _hasTail;
+        set
+        {
+            if (!Set(ref _hasTail, value)) return;
+            Raise(nameof(ShowSenderName));
+            Raise(nameof(ShowSenderAvatar));
+        }
+    }
 
     // ───── Corners that follow the bubble (iMessage style) ─────
 
@@ -136,6 +145,9 @@ public sealed class Message : Observable
     /// <summary>Who wrote it (their JID), so their picture can be filled in when it arrives.</summary>
     public string Sender { get; init; } = "";
 
+    /// <summary>Groups: the sender's number as WhatsApp writes it, when the app knows it.</summary>
+    public string SenderPhone { get; init; } = "";
+
     private string? _senderAvatar;
     /// <summary>Groups: the sender's picture, beside their name. Without one they get their initial.</summary>
     public string? SenderAvatar
@@ -143,6 +155,12 @@ public sealed class Message : Observable
         get => _senderAvatar;
         set => Set(ref _senderAvatar, value);
     }
+
+    /// <summary>
+    /// The circle beside a group's bubble: only the first of a run carries it, as WhatsApp does,
+    /// so a run of messages from one person reads as one column with a face at its top.
+    /// </summary>
+    public bool ShowSenderAvatar => ShowSender && HasTail;
 
     // ───── Attachments (image, sticker, voice) ─────
 
@@ -309,7 +327,12 @@ public sealed class Message : Observable
     /// <summary>The link at its end, which opens Disappearing messages.</summary>
     public string NoticeLink => IsTimerNotice ? " Change timer." : "";
 
+    /// <summary>An incoming group message: its bubbles sit clear of the sender's circle.</summary>
     public bool ShowSender => !IsOutgoing && SenderName.Length > 0;
+
+    /// <summary>Who wrote it: the first bubble of a run says so, the rest of the run needn't.</summary>
+    public bool ShowSenderName => ShowSender && HasTail;
+
     /// <summary>Something above the content: the sender's name or "Forwarded".</summary>
     public bool HasHeader => ShowSender || IsForwarded;
 
@@ -495,6 +518,17 @@ public sealed class Chat : Observable
 
     /// <summary>"Group · 12 members" under the name in Group info.</summary>
     public string GroupLine => _groupInfo is { } g ? $"Group · {Count(g.Members, "member")}" : "Group";
+
+    /// <summary>Under the name in Contact info: how big the group is, or a person's number.</summary>
+    public string InfoLine
+    {
+        get
+        {
+            if (IsGroup) return GroupLine;
+            var number = $"{PhoneCode} {PhoneNational}".Trim();
+            return number == Name ? "" : number;   // a number nobody has named yet is already the title
+        }
+    }
 
     /// <summary>"12 members · 3 contacts · Created today by Abdullah" on the card a group starts with.</summary>
     public string GroupIntroLine

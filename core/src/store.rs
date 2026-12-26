@@ -1785,8 +1785,11 @@ impl Store {
 
     pub fn to_dto(&self, chat_id: &str, m: StoredMessage) -> MessageDto {
         let sender_name = if m.from_me { String::new() } else { self.person_label(&m.sender, &m.push_name) };
-        // In a group each bubble says whose it is, with their picture beside it.
-        let avatar = (!m.from_me && chat_id.ends_with("@g.us")).then(|| self.picture_of(&m.sender)).flatten();
+        // In a group each bubble says whose it is: their picture beside it, and their number,
+        // which their contact card (a tap on either) shows and messages them by.
+        let from_a_group = !m.from_me && chat_id.ends_with("@g.us");
+        let avatar = from_a_group.then(|| self.picture_of(&m.sender)).flatten();
+        let phone = from_a_group.then(|| self.phone_number(&m.sender).map(|n| format_phone(&n))).flatten();
         let media = self.media_dto(chat_id, &m.id);
         let reply = self.reply_dto(chat_id, &m.id);
         let (reactions, my_reaction) = self.reactions(chat_id, &m.id);
@@ -1801,6 +1804,7 @@ impl Store {
             thumb,
             extra,
             avatar,
+            phone,
             starred,
             edited,
             forwarded,

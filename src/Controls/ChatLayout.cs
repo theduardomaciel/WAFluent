@@ -148,14 +148,14 @@ public sealed partial class ChatLayout : VirtualizingLayout
     }
 
     /// <summary>
-    /// Bubbles in a run sit 2 px apart. Classic: the next one continues the run when it has no
-    /// tail (tails start runs); iMessage style: this one does (tails end runs).
+    /// Bubbles in a run sit 2 px apart: the next one continues the run when it has no tail
+    /// (a tail, the point off the top corner, starts one).
     /// </summary>
     private double Gap(object current, object next)
     {
-        if (current is not Models.Message { Kind: not Models.MessageKind.DateDivider } a
+        if (current is not Models.Message { Kind: not Models.MessageKind.DateDivider }
             || next is not Models.Message { Kind: not Models.MessageKind.DateDivider } b) return Spacing;
-        return (Helpers.Ui.IMessage ? !a.HasTail : !b.HasTail) ? 2 : Spacing;
+        return !b.HasTail ? 2 : Spacing;
     }
 
     private void Remember(int index, double height)

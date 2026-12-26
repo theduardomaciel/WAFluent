@@ -121,8 +121,11 @@ public sealed partial class MainWindow
         var visual = ElementCompositionPreview.GetElementVisual(bubble);
         var compositor = visual.Compositor;
 
-        // Grow out of the bottom corner on its own side.
-        void Pivot() => visual.CenterPoint = new Vector3(outgoing ? (float)bubble.ActualWidth : 0, (float)bubble.ActualHeight, 0);
+        // Grow out of its tail: the top corner on the side it hangs from, or — for yours — the
+        // bottom corner it came up from by the composer.
+        void Pivot() => visual.CenterPoint = outgoing
+            ? new Vector3((float)bubble.ActualWidth, (float)bubble.ActualHeight, 0)
+            : new Vector3(0, 0, 0);
         if (bubble.ActualWidth > 0) Pivot();
         else
         {
@@ -156,13 +159,12 @@ public sealed partial class MainWindow
         visual.StartAnimation("Opacity", fade);
     }
 
-    /// <summary>The typing bubble pops in from its tail (bottom left, or top left for classic) and shrinks back into it.</summary>
+    /// <summary>The typing bubble pops in from its tail, off the top left corner, and shrinks back into it.</summary>
     private void SetupTypingBubbleMotion()
     {
         var visual = ElementCompositionPreview.GetElementVisual(TypingBubble);
         var compositor = visual.Compositor;
-        TypingBubble.SizeChanged += (_, e) =>
-            visual.CenterPoint = new Vector3(0, Helpers.Ui.IMessage ? (float)e.NewSize.Height : 0, 0);
+        TypingBubble.SizeChanged += (_, _) => visual.CenterPoint = new Vector3(0, 0, 0);
 
         var show = compositor.CreateAnimationGroup();
         var pop = compositor.CreateVector3KeyFrameAnimation();

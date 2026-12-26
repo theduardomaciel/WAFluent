@@ -308,6 +308,7 @@ public static class Format
             SenderName = isGroup && !dto.FromMe ? dto.SenderName : "",
             Sender = isGroup && !dto.FromMe ? dto.Sender : "",
             SenderAvatar = dto.Avatar,
+            SenderPhone = isGroup && !dto.FromMe ? dto.Phone ?? "" : "",
             Text = text,
             FileName = fileName,
             FileDetails = fileDetails,

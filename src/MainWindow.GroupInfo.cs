@@ -53,11 +53,12 @@ public sealed partial class MainWindow
     /// <summary>The name as text again, with the pencil for groups.</summary>
     private void ShowGroupNameView()
     {
-        var group = ViewModel.SelectedChat is { IsGroup: true };
+        var group = ViewModel.InfoChat is { IsGroup: true };
         InfoNameEditor.Visibility = Visibility.Collapsed;
         InfoNameView.Visibility = Visibility.Visible;
         InfoNameEdit.Visibility = group ? Visibility.Visible : Visibility.Collapsed;
-        InfoGroupLine.Visibility = group ? Visibility.Visible : Visibility.Collapsed;
+        // Under the name: a group's size, or the person's number.
+        InfoGroupLine.Visibility = string.IsNullOrEmpty(ViewModel.InfoChat?.InfoLine) ? Visibility.Collapsed : Visibility.Visible;
     }
 
     // ───── Description ─────
@@ -118,6 +119,7 @@ public sealed partial class MainWindow
 
     private void InfoAvatar_Tapped(object sender, TappedRoutedEventArgs e)
     {
+        if (_infoPerson is not null) return;   // someone out of a group: their picture isn't ours to change
         if (ViewModel.SelectedChat is not { IsGroup: true } chat) return;
         var menu = new MenuFlyout();
         var take = new MenuFlyoutItem { Text = Helpers.Loc.T("text.takePhoto"), Icon = new FontIcon { Glyph = "\uE722" } };

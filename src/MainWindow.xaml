@@ -199,9 +199,9 @@
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
                         <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
-                                         Letters="True" DisplayName="{x:Bind SenderName}"
-                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
-                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                                         Letters="True" DisplayName="{x:Bind SenderName}" Tag="{x:Bind}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}" Tapped="Sender_Tapped"
+                                         helpers:HandCursor.On="True" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderAvatar), Mode=OneWay}" />
                         <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <!-- 10 px all round; the text's margins below trim the space above the first line's
                                  capitals and under the last baseline, so the words sit optically centred. -->
@@ -215,7 +215,7 @@
                                     </Grid.RowDefinitions>
                                     <!-- Group chats: who wrote it. -->
                                     <StackPanel>
-                                        <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="0,0,0,8" x:Load="{x:Bind ShowSender}">
+                                        <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="0,0,0,8" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                             <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
                                                        TextLineBounds="Tight" Foreground="{ThemeResource ChatAccentTextBrush}"
                                                        TextTrimming="CharacterEllipsis" />
@@ -303,9 +303,9 @@
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
                         <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
-                                         Letters="True" DisplayName="{x:Bind SenderName}"
-                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
-                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                                         Letters="True" DisplayName="{x:Bind SenderName}" Tag="{x:Bind}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}" Tapped="Sender_Tapped"
+                                         helpers:HandCursor.On="True" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderAvatar), Mode=OneWay}" />
                         <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="4">
                                 <StackPanel Width="{x:Bind MediaWidth}">
@@ -406,13 +406,13 @@
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
                         <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
-                                         Letters="True" DisplayName="{x:Bind SenderName}"
-                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
-                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                                         Letters="True" DisplayName="{x:Bind SenderName}" Tag="{x:Bind}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}" Tapped="Sender_Tapped"
+                                         helpers:HandCursor.On="True" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderAvatar), Mode=OneWay}" />
                         <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="8,4,10,4">
                                 <StackPanel>
-                                    <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="0,0,0,2" x:Load="{x:Bind ShowSender}">
+                                    <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="0,0,0,2" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                         <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
                                                    Foreground="{ThemeResource ChatAccentTextBrush}" />
                                     </controls:Redact>
@@ -459,11 +459,11 @@
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
                         <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
-                                         Letters="True" DisplayName="{x:Bind SenderName}"
-                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
-                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                                         Letters="True" DisplayName="{x:Bind SenderName}" Tag="{x:Bind}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}" Tapped="Sender_Tapped"
+                                         helpers:HandCursor.On="True" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderAvatar), Mode=OneWay}" />
                         <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Spacing="2">
-                            <controls:Redact HorizontalAlignment="Left" Visibility="{x:Bind ShowSender}">
+                            <controls:Redact HorizontalAlignment="Left" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                 <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
                                            Foreground="{ThemeResource ChatAccentTextBrush}" />
                             </controls:Redact>
@@ -517,11 +517,11 @@
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
                         <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
-                                         Letters="True" DisplayName="{x:Bind SenderName}"
-                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
-                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                                         Letters="True" DisplayName="{x:Bind SenderName}" Tag="{x:Bind}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}" Tapped="Sender_Tapped"
+                                         helpers:HandCursor.On="True" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderAvatar), Mode=OneWay}" />
                         <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Spacing="2">
-                            <controls:Redact HorizontalAlignment="Left" Visibility="{x:Bind ShowSender}">
+                            <controls:Redact HorizontalAlignment="Left" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                 <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
                                            Foreground="{ThemeResource ChatAccentTextBrush}" />
                             </controls:Redact>
@@ -571,9 +571,9 @@
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
                         <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
-                                         Letters="True" DisplayName="{x:Bind SenderName}"
-                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
-                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                                         Letters="True" DisplayName="{x:Bind SenderName}" Tag="{x:Bind}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}" Tapped="Sender_Tapped"
+                                         helpers:HandCursor.On="True" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderAvatar), Mode=OneWay}" />
                         <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="6">
                                 <StackPanel Width="330" Spacing="4">
@@ -670,13 +670,13 @@
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
                         <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
-                                         Letters="True" DisplayName="{x:Bind SenderName}"
-                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
-                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                                         Letters="True" DisplayName="{x:Bind SenderName}" Tag="{x:Bind}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}" Tapped="Sender_Tapped"
+                                         helpers:HandCursor.On="True" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderAvatar), Mode=OneWay}" />
                         <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="4">
                                 <StackPanel Width="{x:Bind MediaWidth}">
-                                    <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="6,2,6,6" x:Load="{x:Bind ShowSender}">
+                                    <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="6,2,6,6" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                         <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
                                                    Foreground="{ThemeResource ChatAccentTextBrush}" TextTrimming="CharacterEllipsis" />
                                     </controls:Redact>
@@ -786,13 +786,13 @@
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
                         <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
-                                         Letters="True" DisplayName="{x:Bind SenderName}"
-                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
-                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                                         Letters="True" DisplayName="{x:Bind SenderName}" Tag="{x:Bind}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}" Tapped="Sender_Tapped"
+                                         helpers:HandCursor.On="True" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderAvatar), Mode=OneWay}" />
                         <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="4">
                                 <StackPanel Width="300">
-                                    <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="6,2,6,6" x:Load="{x:Bind ShowSender}">
+                                    <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="6,2,6,6" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                         <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
                                                    Foreground="{ThemeResource ChatAccentTextBrush}" TextTrimming="CharacterEllipsis" />
                                     </controls:Redact>
@@ -888,13 +888,13 @@
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
                         <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
-                                         Letters="True" DisplayName="{x:Bind SenderName}"
-                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
-                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                                         Letters="True" DisplayName="{x:Bind SenderName}" Tag="{x:Bind}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}" Tapped="Sender_Tapped"
+                                         helpers:HandCursor.On="True" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderAvatar), Mode=OneWay}" />
                         <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="6">
                                 <StackPanel Width="280">
-                                    <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="4,2,4,6" x:Load="{x:Bind ShowSender}">
+                                    <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="4,2,4,6" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                         <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
                                                    Foreground="{ThemeResource ChatAccentTextBrush}" TextTrimming="CharacterEllipsis" />
                                     </controls:Redact>
@@ -969,9 +969,9 @@
                         <!-- A call: on your side when you made it, with what kind it was and how long (or how it ended). -->
                         <Grid Margin="-28,0,-28,0" Padding="28,1,28,1">
                         <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
-                                         Letters="True" DisplayName="{x:Bind SenderName}"
-                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
-                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                                         Letters="True" DisplayName="{x:Bind SenderName}" Tag="{x:Bind}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}" Tapped="Sender_Tapped"
+                                         helpers:HandCursor.On="True" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderAvatar), Mode=OneWay}" />
                         <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="5">
                                 <StackPanel Width="270">
@@ -1013,13 +1013,13 @@
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
                         <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
-                                         Letters="True" DisplayName="{x:Bind SenderName}"
-                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
-                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                                         Letters="True" DisplayName="{x:Bind SenderName}" Tag="{x:Bind}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}" Tapped="Sender_Tapped"
+                                         helpers:HandCursor.On="True" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderAvatar), Mode=OneWay}" />
                         <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="10">
                                 <StackPanel Width="300" Spacing="10">
-                                    <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="0,0,0,-2" x:Load="{x:Bind ShowSender}">
+                                    <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="0,0,0,-2" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                         <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
                                                    Foreground="{ThemeResource ChatAccentTextBrush}" TextTrimming="CharacterEllipsis" />
                                     </controls:Redact>
@@ -1139,13 +1139,13 @@
                     <DataTemplate x:DataType="models:Message">
                         <Grid Tag="{x:Bind}" Margin="-28,0,-28,0" Padding="28,1,28,1">
                             <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
-                                             Letters="True" DisplayName="{x:Bind SenderName}"
-                                             Source="{x:Bind SenderAvatar, Mode=OneWay}"
-                                             Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                                             Letters="True" DisplayName="{x:Bind SenderName}" Tag="{x:Bind}"
+                                             Source="{x:Bind SenderAvatar, Mode=OneWay}" Tapped="Sender_Tapped"
+                                             helpers:HandCursor.On="True" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderAvatar), Mode=OneWay}" />
                             <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                                 <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="3">
                                     <StackPanel>
-                                        <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="7,3,6,5" x:Load="{x:Bind ShowSender}">
+                                        <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="7,3,6,5" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                             <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
                                                        Foreground="{ThemeResource ChatAccentTextBrush}" TextTrimming="CharacterEllipsis" />
                                         </controls:Redact>
@@ -2634,14 +2634,14 @@
                         <StackPanel Padding="16,8,16,24">
                             <!-- A group's picture is clicked to change it (MainWindow.GroupInfo.cs). -->
                             <controls:Redact VeilRadius="80" HorizontalAlignment="Center" Tapped="InfoAvatar_Tapped"
-                                             helpers:HandCursor.On="{x:Bind ViewModel.SelectedChat.IsGroup, Mode=OneWay, FallbackValue=False}">
-                                <controls:Avatar DisplayName="{x:Bind ViewModel.SelectedChat.Name, Mode=OneWay}"
-                                                 Source="{x:Bind ViewModel.SelectedChat.AvatarPath, Mode=OneWay}" Size="160"
-                                                 IsGroup="{x:Bind ViewModel.SelectedChat.IsGroup, Mode=OneWay, FallbackValue=False}" />
+                                             helpers:HandCursor.On="{x:Bind ViewModel.InfoChat.IsGroup, Mode=OneWay, FallbackValue=False}">
+                                <controls:Avatar DisplayName="{x:Bind ViewModel.InfoChat.Name, Mode=OneWay}"
+                                                 Source="{x:Bind ViewModel.InfoChat.AvatarPath, Mode=OneWay}" Size="160"
+                                                 IsGroup="{x:Bind ViewModel.InfoChat.IsGroup, Mode=OneWay, FallbackValue=False}" />
                             </controls:Redact>
                             <Grid Margin="0,16,0,0">
                                 <controls:Redact x:Name="InfoNameView" HorizontalAlignment="Center" Margin="40,0">
-                                    <TextBlock Text="{x:Bind ViewModel.SelectedChat.Name, Mode=OneWay}" FontSize="24" TextAlignment="Center"
+                                    <TextBlock Text="{x:Bind ViewModel.InfoChat.Name, Mode=OneWay}" FontSize="24" TextAlignment="Center"
                                                TextWrapping="Wrap" />
                                 </controls:Redact>
                                 <!-- Groups: the pencil renames; the box and tick take the name's place. -->
@@ -2662,11 +2662,11 @@
                                     </Button>
                                 </Grid>
                             </Grid>
-                            <TextBlock x:Name="InfoGroupLine" Text="{x:Bind ViewModel.SelectedChat.GroupLine, Mode=OneWay}" HorizontalAlignment="Center"
+                            <TextBlock x:Name="InfoGroupLine" Text="{x:Bind ViewModel.InfoChat.InfoLine, Mode=OneWay}" HorizontalAlignment="Center"
                                        Margin="0,4,0,0" Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             <controls:Redact HorizontalAlignment="Center" Margin="0,4,0,0"
-                                             Visibility="{x:Bind helpers:Ui.NotEmpty(ViewModel.SelectedChat.PushNameLine), Mode=OneWay, FallbackValue=Collapsed}">
-                                <TextBlock Text="{x:Bind ViewModel.SelectedChat.PushNameLine, Mode=OneWay}"
+                                             Visibility="{x:Bind helpers:Ui.NotEmpty(ViewModel.InfoChat.PushNameLine), Mode=OneWay, FallbackValue=Collapsed}">
+                                <TextBlock Text="{x:Bind ViewModel.InfoChat.PushNameLine, Mode=OneWay}"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </controls:Redact>
                             <StackPanel x:Name="InfoActions" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="20" Margin="0,18,0,8" />
