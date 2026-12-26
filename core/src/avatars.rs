@@ -47,6 +47,20 @@ pub fn queue_stale(ctx: &Ctx) {
     }
 }
 
+/// A group's bubbles carry their sender's picture: ask for the ones we haven't seen yet,
+/// for whoever spoke in the messages just shown (the worker skips the ones it already has).
+pub fn queue_senders(ctx: &Ctx, chat_id: &str, senders: impl IntoIterator<Item = String>) {
+    if !chat_id.ends_with("@g.us") {
+        return;
+    }
+    let mut asked = std::collections::HashSet::new();
+    for sender in senders.into_iter().filter(|s| !s.is_empty()) {
+        if asked.insert(sender.clone()) {
+            let _ = ctx.avatars.send(Request { chat_id: sender, force: false });
+        }
+    }
+}
+
 /// Pictures that came back empty for people known by their LID are asked for again, once,
 /// now that their number is tried too.
 pub fn retry_missing_once(ctx: &Ctx) {

@@ -198,7 +198,11 @@
                                 <Ellipse Fill="{ThemeResource ChatAccentBrush}" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
-                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
+                        <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
+                                         Letters="True" DisplayName="{x:Bind SenderName}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
+                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <!-- 10 px all round; the text's margins below trim the space above the first line's
                                  capitals and under the last baseline, so the words sit optically centred. -->
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Fill="{x:Bind IsPost}" Padding="10">
@@ -298,7 +302,11 @@
                                 <Ellipse Fill="{ThemeResource ChatAccentBrush}" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
-                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
+                        <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
+                                         Letters="True" DisplayName="{x:Bind SenderName}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
+                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="4">
                                 <StackPanel Width="{x:Bind MediaWidth}">
                                     <!-- Forwarded: an arrow and the words, in grey italics, like WhatsApp. -->
@@ -397,7 +405,11 @@
                                 <Ellipse Fill="{ThemeResource ChatAccentBrush}" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
-                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
+                        <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
+                                         Letters="True" DisplayName="{x:Bind SenderName}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
+                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="8,4,10,4">
                                 <StackPanel>
                                     <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="0,0,0,2" x:Load="{x:Bind ShowSender}">
@@ -446,7 +458,11 @@
                                 <Ellipse Fill="{ThemeResource ChatAccentBrush}" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
-                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Spacing="2">
+                        <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
+                                         Letters="True" DisplayName="{x:Bind SenderName}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
+                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Spacing="2">
                             <controls:Redact HorizontalAlignment="Left" Visibility="{x:Bind ShowSender}">
                                 <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
                                            Foreground="{ThemeResource ChatAccentTextBrush}" />
@@ -500,7 +516,11 @@
                                 <Ellipse Fill="{ThemeResource ChatAccentBrush}" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
-                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Spacing="2">
+                        <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
+                                         Letters="True" DisplayName="{x:Bind SenderName}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
+                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Spacing="2">
                             <controls:Redact HorizontalAlignment="Left" Visibility="{x:Bind ShowSender}">
                                 <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
                                            Foreground="{ThemeResource ChatAccentTextBrush}" />
@@ -550,7 +570,11 @@
                                 <Ellipse Fill="{ThemeResource ChatAccentBrush}" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
-                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
+                        <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
+                                         Letters="True" DisplayName="{x:Bind SenderName}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
+                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="6">
                                 <StackPanel Width="330" Spacing="4">
                                     <!-- Forwarded: an arrow and the words, in grey italics, like WhatsApp. -->
@@ -645,7 +669,11 @@
                                 <Ellipse Fill="{ThemeResource ChatAccentBrush}" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
-                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
+                        <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
+                                         Letters="True" DisplayName="{x:Bind SenderName}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
+                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="4">
                                 <StackPanel Width="{x:Bind MediaWidth}">
                                     <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="6,2,6,6" x:Load="{x:Bind ShowSender}">
@@ -757,7 +785,11 @@
                                 <Ellipse Fill="{ThemeResource ChatAccentBrush}" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
-                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
+                        <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
+                                         Letters="True" DisplayName="{x:Bind SenderName}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
+                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="4">
                                 <StackPanel Width="300">
                                     <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="6,2,6,6" x:Load="{x:Bind ShowSender}">
@@ -855,7 +887,11 @@
                                 <Ellipse Fill="{ThemeResource ChatAccentBrush}" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
-                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
+                        <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
+                                         Letters="True" DisplayName="{x:Bind SenderName}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
+                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="6">
                                 <StackPanel Width="280">
                                     <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="4,2,4,6" x:Load="{x:Bind ShowSender}">
@@ -932,7 +968,11 @@
                     <DataTemplate x:DataType="models:Message">
                         <!-- A call: on your side when you made it, with what kind it was and how long (or how it ended). -->
                         <Grid Margin="-28,0,-28,0" Padding="28,1,28,1">
-                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
+                        <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
+                                         Letters="True" DisplayName="{x:Bind SenderName}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
+                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="5">
                                 <StackPanel Width="270">
                                     <!-- Clicking it makes the same kind of call again. -->
@@ -972,7 +1012,11 @@
                                 <Ellipse Fill="{ThemeResource ChatAccentBrush}" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                                 <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
                             </Grid>
-                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
+                        <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
+                                         Letters="True" DisplayName="{x:Bind SenderName}"
+                                         Source="{x:Bind SenderAvatar, Mode=OneWay}"
+                                         Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="10">
                                 <StackPanel Width="300" Spacing="10">
                                     <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="0,0,0,-2" x:Load="{x:Bind ShowSender}">
@@ -1094,7 +1138,11 @@
                 <helpers:MessageTemplateSelector.Album>
                     <DataTemplate x:DataType="models:Message">
                         <Grid Tag="{x:Bind}" Margin="-28,0,-28,0" Padding="28,1,28,1">
-                            <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
+                            <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
+                                             Letters="True" DisplayName="{x:Bind SenderName}"
+                                             Source="{x:Bind SenderAvatar, Mode=OneWay}"
+                                             Visibility="{x:Bind helpers:Ui.Visible(ShowSender)}" />
+                            <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                                 <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="3">
                                     <StackPanel>
                                         <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="7,3,6,5" x:Load="{x:Bind ShowSender}">

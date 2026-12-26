@@ -306,6 +306,8 @@ public static class Format
             Time = Clock(when),
             Delivery = dto.FromMe ? ToDelivery(dto.Status) : Delivery.None,
             SenderName = isGroup && !dto.FromMe ? dto.SenderName : "",
+            Sender = isGroup && !dto.FromMe ? dto.Sender : "",
+            SenderAvatar = dto.Avatar,
             Text = text,
             FileName = fileName,
             FileDetails = fileDetails,

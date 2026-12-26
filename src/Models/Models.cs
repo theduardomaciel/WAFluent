@@ -133,6 +133,17 @@ public sealed class Message : Observable
     /// <summary>Shown above incoming messages in groups.</summary>
     public string SenderName { get; init; } = "";
 
+    /// <summary>Who wrote it (their JID), so their picture can be filled in when it arrives.</summary>
+    public string Sender { get; init; } = "";
+
+    private string? _senderAvatar;
+    /// <summary>Groups: the sender's picture, beside their name. Without one they get their initial.</summary>
+    public string? SenderAvatar
+    {
+        get => _senderAvatar;
+        set => Set(ref _senderAvatar, value);
+    }
+
     // ───── Attachments (image, sticker, voice) ─────
 
     /// <summary>The message has a downloadable attachment.</summary>

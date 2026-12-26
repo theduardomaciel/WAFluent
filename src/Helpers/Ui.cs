@@ -68,6 +68,9 @@ public static class Ui
     /// <summary>A channel's post sits in the middle of the pane.</summary>
     public static HorizontalAlignment Align(bool isOutgoing, bool isPost) => isPost ? HorizontalAlignment.Center : Align(isOutgoing);
 
+    /// <summary>A group bubble sits clear of the sender's picture, shown beside it (28 px and a 8 px gap).</summary>
+    public static Thickness SenderInset(bool showSender) => showSender ? new Thickness(36, 0, 0, 0) : new Thickness(0);
+
     /// <summary>A channel's posts are one column, all the same width (a message is as wide as what's in it).</summary>
     /// (The widest a bubble gets, so a post's bubble starts where its column does.)
     public static double PostWidth(bool isPost) => isPost ? 520 : double.NaN;

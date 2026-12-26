@@ -332,6 +332,9 @@ pub struct MessageDto {
     pub from_me: bool,
     pub sender: String,
     pub sender_name: String,
+    /// Groups: the sender's cached profile picture (JPEG path), beside what they said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
     /// Unix seconds.
     pub ts: i64,
     /// text | image | video | gif | voice | audio | document | sticker | location | contact | poll |

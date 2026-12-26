@@ -144,7 +144,8 @@ public sealed partial class MainViewModel
             var updated = Format.ToMessage(dto, chat.IsGroup);
             updated.MediaPath ??= before.MediaPath;
             var at = chat.Messages.IndexOf(album);
-            chat.Messages[at] = new Message { Id = album.Id, Kind = MessageKind.Album, IsOutgoing = album.IsOutgoing, SenderName = album.SenderName, Forwarded = album.Forwarded,
+            chat.Messages[at] = new Message { Id = album.Id, Kind = MessageKind.Album, IsOutgoing = album.IsOutgoing, SenderName = album.SenderName,
+                Sender = album.Sender, SenderAvatar = album.SenderAvatar, Forwarded = album.Forwarded,
                 Time = album.Time, Timestamp = album.Timestamp, UnixTs = album.UnixTs, Delivery = album.Delivery,
                 AlbumItems = items.Select(x => x == before ? updated : x).ToList() };
             UpdateRuns(chat);
@@ -452,6 +453,8 @@ public sealed partial class MainViewModel
             UnixTs = m.UnixTs,
             Delivery = isOutgoing ? (outgoing is null ? m.Delivery : Delivery.Sent) : Delivery.None,
             SenderName = outgoing is null ? m.SenderName : "",
+            Sender = outgoing is null ? m.Sender : "",
+            SenderAvatar = outgoing is null ? m.SenderAvatar : null,
             HasMedia = !isDeleted && m.HasMedia,
             MediaPath = isDeleted ? null : m.MediaPath,
             MediaWidth = m.MediaWidth,

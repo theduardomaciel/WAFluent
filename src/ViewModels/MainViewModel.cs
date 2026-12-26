@@ -240,7 +240,7 @@ public sealed partial class MainViewModel : Observable
     {
         if (m.IsOutgoing) return (_selfAvatarPath, Helpers.Loc.T("text.you"));
         if (_selectedChat is not { } chat) return (null, m.SenderName);
-        return chat.IsGroup ? (null, m.SenderName) : (chat.AvatarPath, chat.Name);
+        return chat.IsGroup ? (m.SenderAvatar, m.SenderName) : (chat.AvatarPath, chat.Name);
     }
 
     private async void OnAvatar(string chatId, string? path)
@@ -253,6 +253,17 @@ public sealed partial class MainViewModel : Observable
             return;
         }
         if (_byId.TryGetValue(chatId, out var chat)) chat.AvatarPath = path;
+        else
+        {
+            // A group member's picture: the bubbles they wrote in the chats on screen.
+            foreach (var other in _byId.Values)
+            {
+                foreach (var m in other.Messages)
+                {
+                    if (m.Sender == chatId) m.SenderAvatar = path;
+                }
+            }
+        }
     }
 
     // ───────────── Connection state (live mode) ─────────────
@@ -747,6 +758,8 @@ public sealed partial class MainViewModel : Observable
                 Kind = MessageKind.Album,
                 IsOutgoing = lastItem.IsOutgoing,
                 SenderName = items[0].SenderName,
+                Sender = items[0].Sender,
+                SenderAvatar = items[0].SenderAvatar,
                 Forwarded = items[0].Forwarded,
                 Time = lastItem.Time,
                 Timestamp = lastItem.Timestamp,

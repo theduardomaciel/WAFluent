@@ -1462,6 +1462,14 @@ impl Store {
             .flatten()
     }
 
+    /// Someone's cached picture, under whichever of their addresses it was stored.
+    pub fn picture_of(&self, jid: &str) -> Option<String> {
+        [Some(jid.to_string()), Some(self.canonical(jid)), self.other_address(jid)]
+            .into_iter()
+            .flatten()
+            .find_map(|addr| self.avatar(&addr).map(|(_, path, _)| path).filter(|path| !path.is_empty()))
+    }
+
     /// LID chats recorded as having no picture count as never checked again.
     pub fn forget_missing_lid_avatars(&self) {
         let _ = self.db.execute("DELETE FROM avatars WHERE path = '' AND jid LIKE '%@lid'", []);
@@ -1777,6 +1785,8 @@ impl Store {
 
     pub fn to_dto(&self, chat_id: &str, m: StoredMessage) -> MessageDto {
         let sender_name = if m.from_me { String::new() } else { self.person_label(&m.sender, &m.push_name) };
+        // In a group each bubble says whose it is, with their picture beside it.
+        let avatar = (!m.from_me && chat_id.ends_with("@g.us")).then(|| self.picture_of(&m.sender)).flatten();
         let media = self.media_dto(chat_id, &m.id);
         let reply = self.reply_dto(chat_id, &m.id);
         let (reactions, my_reaction) = self.reactions(chat_id, &m.id);
@@ -1790,6 +1800,7 @@ impl Store {
         MessageDto {
             thumb,
             extra,
+            avatar,
             starred,
             edited,
             forwarded,
@@ -2583,6 +2594,25 @@ mod tests {
         s.upsert_chat(&chat(unknown, "+55\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}33", false));
         s.insert_message(unknown, &message("C", unknown, 3));
         assert_eq!(s.chat(unknown).map(|c| c.name), Some("+55\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}33".to_string()));
+    }
+
+    /// A group bubble carries its sender's picture, under whichever address it was cached;
+    /// a 1:1 chat has one picture in its header and none beside the bubbles.
+    #[test]
+    fn a_group_message_carries_its_senders_picture() {
+        let s = store();
+        let group = "120363070161649448@g.us";
+        s.ensure_chat(group, true);
+        // Known here by their LID, pictured under their number.
+        s.add_alias("100000000000008@lid", "5511999990008@s.whatsapp.net");
+        s.set_avatar("5511999990008@s.whatsapp.net", "pic", "/pictures/maya.jpg", 1);
+        s.insert_message(group, &message("A", "100000000000008@lid", 1));
+        assert_eq!(s.messages(group, 10)[0].avatar.as_deref(), Some("/pictures/maya.jpg"));
+
+        let jid = "5511999990009@s.whatsapp.net";
+        s.set_avatar(jid, "pic", "/pictures/maya.jpg", 1);
+        s.insert_message(jid, &message("B", "", 2));
+        assert_eq!(s.messages(jid, 10)[0].avatar, None);
     }
 
     /// Someone in a group you haven't saved is marked "~Name" where they speak and in the

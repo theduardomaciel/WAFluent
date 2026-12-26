@@ -632,11 +632,13 @@ async fn on_command(ctx: &Ctx, client: &Arc<Client>, cmd: Command) {
             if channels::is_channel(&chat_id) {
                 // What's kept at once (when there is any), then the channel's newest posts from WhatsApp.
                 if !messages.is_empty() {
+                    queue_sender_pictures(ctx, &chat_id, &messages);
                     ctx.send(Out::Messages { chat_id: chat_id.clone(), messages });
                 }
                 channels::posts(ctx, client, chat_id, false);
                 return;
             }
+            queue_sender_pictures(ctx, &chat_id, &messages);
             ctx.send(Out::Messages { chat_id, messages });
         }
         Command::LoadOlderUntil { chat_id, before_ts, before_id, until_ts } => {
@@ -645,6 +647,7 @@ async fn on_command(ctx: &Ctx, client: &Arc<Client>, cmd: Command) {
                 let count = db.count_between(&chat_id, before_ts, &before_id, until_ts);
                 db.messages_before(&chat_id, before_ts, &before_id, (count + 15).min(5000))
             };
+            queue_sender_pictures(ctx, &chat_id, &messages);
             ctx.send(Out::OlderMessages { chat_id, messages, complete: false });
         }
         Command::MessageInfo { chat_id, message_id } => {
@@ -1893,10 +1896,19 @@ fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
         (db.to_dto(&chat_id, stored), chat)
     };
 
-    ctx.send(Out::Message { chat_id, message: dto });
+    let sender = dto.sender.clone();
+    ctx.send(Out::Message { chat_id: chat_id.clone(), message: dto });
     if let Some(chat) = chat {
         ctx.send(Out::Chat { chat });
     }
+    // Groups: the bubble says whose it is, with their picture; ask for it if we don't have it.
+    avatars::queue_senders(ctx, &chat_id, [sender]);
+}
+
+/// A group shows whose each bubble is, with their picture: asks for the pictures of whoever
+/// spoke in the messages just served (the worker skips the ones it already has).
+fn queue_sender_pictures(ctx: &Ctx, chat_id: &str, messages: &[crate::protocol::MessageDto]) {
+    avatars::queue_senders(ctx, chat_id, messages.iter().filter(|m| !m.from_me).map(|m| m.sender.clone()));
 }
 
 /// Serves older messages from the store, or asks the phone for them when the
@@ -1904,6 +1916,7 @@ fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
 async fn load_older(ctx: &Ctx, client: &Arc<Client>, chat_id: String, before_ts: i64, before_id: String, limit: u32) {
     let local = ctx.db().messages_before(&chat_id, before_ts, &before_id, limit);
     if !local.is_empty() {
+        queue_sender_pictures(ctx, &chat_id, &local);
         ctx.send(Out::OlderMessages { chat_id, messages: local, complete: false });
         return;
     }

@@ -59,6 +59,13 @@ public sealed partial class VoicePlayer : UserControl
     private void OnMessagePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(Models.Message.Delivery) && Message is { } m) Ticks.Delivery = m.Delivery;
+        // The sender's picture usually arrives after the message: show it when it does.
+        if (e.PropertyName == nameof(Models.Message.SenderAvatar) && Message is { } pictured)
+        {
+            var (path, name) = PictureFor?.Invoke(pictured) ?? (null, "");
+            Picture.DisplayName = name;
+            Picture.Source = path;
+        }
         Refresh();
     }
 

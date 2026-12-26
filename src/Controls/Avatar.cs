@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
+using System.Text;
 using Windows.UI;
 
 namespace WhatsAppNative.Controls;
@@ -12,7 +13,8 @@ namespace WhatsAppNative.Controls;
 /// <summary>
 /// Circular avatar, optionally inside a green "unseen status" ring. Without a photo, people
 /// get WhatsApp's default picture (a head-and-shoulders figure on a tinted circle, hue picked
-/// from the name) and groups get their initials.
+/// from the name) and groups get their initials — as does anyone with <see cref="Letters"/>,
+/// which the bubble beside a group message sets.
 /// </summary>
 public sealed partial class Avatar : UserControl
 {
@@ -47,6 +49,10 @@ public sealed partial class Avatar : UserControl
     public static readonly DependencyProperty IsGroupProperty = DependencyProperty.Register(
         nameof(IsGroup), typeof(bool), typeof(Avatar), new PropertyMetadata(false, (d, _) => ((Avatar)d).Update()));
 
+    /// <summary>Initials rather than the person figure when there's no photo (a group member's bubble).</summary>
+    public static readonly DependencyProperty LettersProperty = DependencyProperty.Register(
+        nameof(Letters), typeof(bool), typeof(Avatar), new PropertyMetadata(false, (d, _) => ((Avatar)d).Update()));
+
     public static readonly DependencyProperty ShowRingProperty = DependencyProperty.Register(
         nameof(ShowRing), typeof(bool), typeof(Avatar), new PropertyMetadata(false, (d, _) => ((Avatar)d).Update()));
 
@@ -58,6 +64,7 @@ public sealed partial class Avatar : UserControl
     public double Size { get => (double)GetValue(SizeProperty); set => SetValue(SizeProperty, value); }
     public bool ShowRing { get => (bool)GetValue(ShowRingProperty); set => SetValue(ShowRingProperty, value); }
     public bool IsGroup { get => (bool)GetValue(IsGroupProperty); set => SetValue(IsGroupProperty, value); }
+    public bool Letters { get => (bool)GetValue(LettersProperty); set => SetValue(LettersProperty, value); }
     public string? Source { get => (string?)GetValue(SourceProperty); set => SetValue(SourceProperty, value); }
 
     private readonly Ellipse _photo = new() { Visibility = Visibility.Collapsed };
@@ -97,7 +104,7 @@ public sealed partial class Avatar : UserControl
         _ring.Visibility = ShowRing ? Visibility.Visible : Visibility.Collapsed;
         _circle.Width = _circle.Height = _photo.Width = _photo.Height = _figureBox.Width = _figureBox.Height = Inner;
         var name = DisplayName ?? "";
-        if (IsGroup)
+        if (IsGroup || Letters)
         {
             _initials.FontSize = Math.Round(Inner * 0.36);
             _initials.Text = Initials(name);
@@ -158,15 +165,25 @@ public sealed partial class Avatar : UserControl
         return Color.FromArgb(255, (byte)Math.Round((r + m) * 255), (byte)Math.Round((g + m) * 255), (byte)Math.Round((b + m) * 255));
     }
 
+    /// <summary>
+    /// First and last initials. Marks a name may begin with are skipped: a "~" (someone who
+    /// isn't in your contacts) and an emoji, which used to be cut in half. A name with no
+    /// letters in it (a number) has none: the circle is left plain.
+    /// </summary>
     private static string Initials(string name)
     {
-        var parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        return parts.Length switch
+        static string Lead(string word)
         {
-            0 => "",
-            1 => parts[0][..1].ToUpperInvariant(),
-            _ => (parts[0][..1] + parts[^1][..1]).ToUpperInvariant(),
-        };
+            foreach (var rune in word.EnumerateRunes())
+            {
+                if (Rune.IsLetter(rune)) return Rune.ToUpperInvariant(rune).ToString();
+            }
+            return "";
+        }
+
+        var parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var first = parts.Length > 0 ? Lead(parts[0]) : "";
+        return parts.Length > 1 ? first + Lead(parts[^1]) : first;
     }
 
     // string.GetHashCode is randomised per process; colours must stay the same between runs.

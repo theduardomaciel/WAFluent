@@ -23,6 +23,14 @@ public static class SampleData
     private static Message Out(string text, string time, Delivery d = Delivery.Read) =>
         new() { Id = NewId(), Text = text, Time = time, IsOutgoing = true, Delivery = d };
 
+    /// <summary>What someone else said in a group: their name, and whose it is for their picture.</summary>
+    private static Message Said(string name, string text, string time) =>
+        new()
+        {
+            Id = NewId(), Text = text, Time = time, SenderName = name,
+            Sender = $"{new string(name.Where(char.IsLetter).ToArray()).ToLowerInvariant()}@s.whatsapp.net",
+        };
+
     private static Message Poll(string question, string time, params (string Name, string[] Voters)[] options)
     {
         var poll = new Message { Id = NewId(), Kind = MessageKind.Poll, Time = time, Text = question };
@@ -108,13 +116,14 @@ public static class SampleData
                               HasMedia = true, MediaPath = Picture2, MediaWidth = 300, MediaHeight = 200 }),
 
         new Chat { Name = "Baking Club", IsGroup = true, Status = "Rebecca, Chris, Maya, You", PreviewSender = "Rebecca:", Preview = "@Chris R?", Time = "14:43", Unread = 1, HasMention = true }
-            .With(Day("Today"), In("Who's bringing the sourdough starter?", "14:40"), In("@Chris R?", "14:43")),
+            .With(Day("Today"), Said("Rebecca", "Who's bringing the sourdough starter?", "14:40"),
+                  Said("Rebecca", "@Chris R?", "14:43")),
 
         new Chat { Name = "Stasa Benko", Status = "last seen today at 13:56", Preview = "Aww no problem.", Time = "13:56", Unread = 2, HasStatus = true }
             .With(Day("Today"), Out("Sorry, can't make it tonight 😞", "13:50"), In("Aww", "13:55"), In("Aww no problem.", "13:56")),
 
         new Chat { Name = "Family Foodies", IsGroup = true, Status = "Mom, Dad, Sam, You", Preview = "Dinner last night", PreviewGlyph = Glyphs.Photo, Time = "11:21", LastDelivery = Delivery.Read }
-            .With(Day("Today"), In("Who made the lasagna??", "11:02"), Out("📷 Dinner last night", "11:21"),
+            .With(Day("Today"), Said("Dad", "Who made the lasagna??", "11:02"), Out("📷 Dinner last night", "11:21"),
                   // Photos sent together: one album bubble (2×2 with "+1").
                   AlbumPhoto(@"C:\Windows\Web\Screen\img100.jpg"), AlbumPhoto(@"C:\Windows\Web\Screen\img101.jpg"),
                   AlbumPhoto(@"C:\Windows\Web\Screen\img102.jpg"), AlbumPhoto(@"C:\Windows\Web\Screen\img103.jpg"),
