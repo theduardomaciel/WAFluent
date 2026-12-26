@@ -1441,6 +1441,12 @@
                             <ToggleSwitch x:Name="HandCursorSwitch" Header="Hand pointer" OffContent="Off" OnContent="On" Toggled="HandCursor_Toggled" />
                             <ToggleSwitch x:Name="NotificationsSwitch" Header="Notifications" OffContent="Off" OnContent="On" Toggled="Notifications_Toggled" />
                             <ToggleSwitch x:Name="HdMediaSwitch" Header="Send photos and videos in HD by default" OffContent="Off" OnContent="On" Toggled="HdMedia_Toggled" />
+                            <TextBlock Text="Download attachments" FontWeight="SemiBold" Margin="0,10,0,0" />
+                            <ComboBox x:Name="DownloadPhotosBox" Header="Photos" MinWidth="300" SelectionChanged="Downloads_Changed" />
+                            <ComboBox x:Name="DownloadVideosBox" Header="Videos" MinWidth="300" SelectionChanged="Downloads_Changed" />
+                            <ComboBox x:Name="DownloadAudioBox" Header="Voice messages" MinWidth="300" SelectionChanged="Downloads_Changed" />
+                            <ComboBox x:Name="DownloadDocumentsBox" Header="Documents" MinWidth="300" SelectionChanged="Downloads_Changed" />
+                            <ToggleSwitch x:Name="PauseDownloadsSwitch" Header="Pause automatic downloads on a metered connection" OffContent="Off" OnContent="On" Toggled="PauseDownloads_Toggled" />
                             <ToggleSwitch x:Name="SystemAccentSwitch" Header="Use Windows accent colour" OffContent="Off" OnContent="On" Toggled="SystemAccent_Toggled" />
                         </StackPanel>
                     </ScrollViewer>

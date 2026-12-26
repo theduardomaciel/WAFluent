@@ -54,6 +54,19 @@ public sealed class UiSettings
     /// <summary>Photos and videos go in HD by default (when they're bigger than standard).</summary>
     public bool HdMedia { get; set; }
 
+    /// <summary>
+    /// When an attachment of that kind is saved to this PC: "always" (as it arrives), "open" (when
+    /// you open the chat) or "never" (only when you ask). Photos and voice messages come as
+    /// WhatsApp's own app does it; history from the phone is always fetched when you open a chat.
+    /// </summary>
+    public string DownloadPhotos { get; set; } = "always";
+    public string DownloadVideos { get; set; } = "open";
+    public string DownloadAudio { get; set; } = "always";
+    public string DownloadDocuments { get; set; } = "open";
+
+    /// <summary>Hold automatic downloads on a connection Windows charges for (a phone hotspot).</summary>
+    public bool PauseDownloadsOnMetered { get; set; } = true;
+
     /// <summary>Windows notifications for new messages (not for muted chats).</summary>
     public bool Notifications { get; set; } = true;
 

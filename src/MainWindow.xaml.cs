@@ -50,6 +50,7 @@ public sealed partial class MainWindow : Window
         SetupTray();
         SetupBubbleMotion();
         SetupStickers();
+        SetupDownloads();
         SystemAccentSwitch.IsOn = _ui.UseSystemAccent;
         Helpers.AppColors.Changed += RefreshTheme;
         ApplyDeveloperMode();
@@ -1051,7 +1052,7 @@ public sealed partial class MainWindow : Window
             if (!CoreClient.IsAvailable)
                 ViewModel.ReportError($"The WhatsApp connection ({CoreClient.ExecutablePath}) is missing. Rebuild WAFluent. Your login and chats are safe.");
             else
-                try { _core.Start(); }
+                try { _core.Start(); SendDownloads(); }
                 catch (Exception e) { ViewModel.ReportError($"Couldn't start the WhatsApp connection: {e.Message}"); }
         }
     }
