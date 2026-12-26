@@ -46,6 +46,15 @@ public sealed record ChannelDto(string Id, string Name, string Description, long
 
 public sealed record StarredDto(string ChatId, string ChatName, MessageDto Message);
 
+/// <summary>A chat's page of messages, read in one pass (protocol.rs, `Out::Messages`).</summary>
+public sealed record MessagesEvent(string ChatId, List<MessageDto>? Messages);
+
+/// <summary>Messages older than the ones shown, and whether the phone has nothing older (`Out::OlderMessages`).</summary>
+public sealed record OlderMessagesEvent(string ChatId, List<MessageDto>? Messages, bool Complete);
+
+/// <summary>The chat list, read in one pass (protocol.rs, `Out::Chats`).</summary>
+public sealed record ChatsEvent(ChatDto[]? Chats);
+
 public sealed record MessageDto(
     string Id, bool FromMe, string Sender, string SenderName, long Ts, string Kind, string Text,
     string? FileName, int Status, MediaDto? Media, ReplyDto? Reply, string[]? Reactions, string? MyReaction, bool Starred, bool Edited,
@@ -481,8 +490,35 @@ public sealed class CoreClient : IDisposable
     private volatile bool _loggedOut;
     private DateTime _freshStartAt;
 
+    /// <summary>The tag and kind serde writes first on the line for the events worth skipping the document for.</summary>
+    private const string MessagesTag = "{\"type\":\"messages\",";
+    private const string OlderMessagesTag = "{\"type\":\"olderMessages\",";
+    private const string ChatsTag = "{\"type\":\"chats\",";
+
     private void Dispatch(string line)
     {
+        // A page of a chat is a few hundred KB, and reading it twice — parse the line into a
+        // document, then deserialize the bubbles back out of it — costs as much again as the page
+        // is worth. Serde writes the tag first (`#[serde(tag = "type")]`, protocol.rs), so the kind
+        // of event is the first thing on the line and these three are read straight into their DTOs.
+        if (line.StartsWith(MessagesTag, StringComparison.Ordinal)
+            && JsonSerializer.Deserialize<MessagesEvent>(line, Json) is { } page)
+        {
+            Post(() => MessagesReceived?.Invoke(page.ChatId, page.Messages ?? []));
+            return;
+        }
+        if (line.StartsWith(OlderMessagesTag, StringComparison.Ordinal)
+            && JsonSerializer.Deserialize<OlderMessagesEvent>(line, Json) is { } olderPage)
+        {
+            Post(() => OlderMessagesReceived?.Invoke(olderPage.ChatId, olderPage.Messages ?? [], olderPage.Complete));
+            return;
+        }
+        if (line.StartsWith(ChatsTag, StringComparison.Ordinal)
+            && JsonSerializer.Deserialize<ChatsEvent>(line, Json) is { } chatList)
+        {
+            Post(() => ChatsReceived?.Invoke(chatList.Chats ?? []));
+            return;
+        }
         using var doc = JsonDocument.Parse(line);
         var root = doc.RootElement;
         switch (root.GetProperty("type").GetString())
