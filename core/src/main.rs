@@ -979,7 +979,7 @@ async fn group_members(ctx: &Ctx, client: &Arc<Client>, chat_id: String) {
             .map(|p| {
                 let id = p.jid.to_non_ad_string();
                 let pn = p.phone_number.as_ref().map(|j| j.to_non_ad_string());
-                let name = db.person_name(pn.as_deref().unwrap_or(&id), "");
+                let name = db.person_label(pn.as_deref().unwrap_or(&id), "");
                 crate::protocol::MemberDto {
                     chat_id: db.canonical(pn.as_deref().unwrap_or(&id)),
                     phone: pn.as_ref().map(|j| j.split('@').next().unwrap_or("").to_string()).unwrap_or_default(),
@@ -1715,7 +1715,7 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
                 let chat_id = ctx.db().canonical(&update.group_jid.to_non_ad_string());
                 let who = match &update.participant {
                     Some(p) if ctx.db().is_me(&p.to_non_ad_string()) => "You".to_string(),
-                    Some(p) => ctx.db().person_name(&p.to_non_ad_string(), update.notify.as_deref().unwrap_or("")),
+                    Some(p) => ctx.db().person_label(&p.to_non_ad_string(), update.notify.as_deref().unwrap_or("")),
                     None => "Someone".to_string(),
                 };
                 ephemeral_changed(ctx, &chat_id, expiration, &who, update.timestamp.timestamp());
@@ -1805,13 +1805,13 @@ fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
     }
     if let Some(seconds) = extract::ephemeral_setting(message) {
         let chat_id = ctx.db().canonical(&raw_chat);
-        let who = if source.is_from_me { "You".to_string() } else { ctx.db().person_name(&source.sender.to_non_ad_string(), &info.push_name) };
+        let who = if source.is_from_me { "You".to_string() } else { ctx.db().person_label(&source.sender.to_non_ad_string(), &info.push_name) };
         ephemeral_changed(ctx, &chat_id, seconds, &who, info.timestamp.timestamp());
         return;
     }
     if let Some(control) = extract::control(message) {
         let chat_id = ctx.db().canonical(&raw_chat);
-        let who = if source.is_from_me { "You".to_string() } else { ctx.db().person_name(&source.sender.to_non_ad_string(), &info.push_name) };
+        let who = if source.is_from_me { "You".to_string() } else { ctx.db().person_label(&source.sender.to_non_ad_string(), &info.push_name) };
         apply_control(ctx, &chat_id, control, &who);
         return;
     }

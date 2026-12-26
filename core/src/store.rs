@@ -764,15 +764,7 @@ impl Store {
 
     /// The name someone gave themselves, if we've seen it.
     pub fn push_name_of(&self, jid: &str) -> Option<String> {
-        self.db
-            .query_row(
-                "SELECT push_name FROM names WHERE push_name != '' AND (jid = ?1 OR jid IN (SELECT alt FROM aliases WHERE chat_id = ?1)) LIMIT 1",
-                [jid],
-                |r| r.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten()
+        self.name_row(jid).map(|(_, push)| push).filter(|push| !push.is_empty())
     }
 
     /// Every message of a chat, oldest first, for export: (ts, from_me, sender name, text line).
@@ -805,7 +797,7 @@ impl Store {
                 } else if m.sender.is_empty() {
                     self.person_name(chat_id, "")
                 } else {
-                    self.person_name(&m.sender, &m.push_name)
+                    self.person_label(&m.sender, &m.push_name)
                 };
                 let text = match m.kind.as_str() {
                     "text" => m.text.clone(),
@@ -839,13 +831,7 @@ impl Store {
     }
 
     fn has_full_name(&self, jid: &str) -> bool {
-        self.db
-            .query_row(
-                "SELECT 1 FROM names WHERE full_name != '' AND (jid = ?1 OR jid IN (SELECT alt FROM aliases WHERE chat_id = ?1))",
-                [jid],
-                |_| Ok(()),
-            )
-            .is_ok()
+        !self.full_name_of(jid).is_empty()
     }
 
     /// The phone-number JID for a chat (its own id, an alias, or the LID map).
@@ -1557,11 +1543,29 @@ impl Store {
                 let _ = pinned_msg;
                 let pinned_messages = self.pins(&id);
                 let last_sender = match (&sender, is_group && !from_me) {
-                    (Some(s), true) => Some(short_name(&self.person_name(s, push_name.as_deref().unwrap_or("")))),
+                    (Some(s), true) => Some(short_name(&self.person_label(s, push_name.as_deref().unwrap_or("")))),
                     _ => None,
                 };
+                // A group keeps the subject WhatsApp sent. A 1:1 chat is named after the
+                // person: your address-book name, which is the copy that follows a rename on
+                // your phone, then the name they chose or their number.
+                let name = if is_group {
+                    name
+                } else {
+                    let address = self.full_name_of(&id);
+                    let known = self.person_name(&id, "");
+                    if !address.is_empty() {
+                        address
+                    } else if name.is_empty() || is_masked_number(&name) {
+                        // A masked number ("+55∙∙∙∙∙∙∙∙18") names nobody: show their own name
+                        // or their number instead, keeping the mask only over a bare id.
+                        if known == pretty_jid(&id) { name } else { known }
+                    } else {
+                        name
+                    }
+                };
                 ChatDto {
-                    name: if name.is_empty() { self.person_name(&id, "") } else { name },
+                    name,
                     preview: preview(&kind, &plain_mentions(&self.render_mentions(text.as_deref().unwrap_or(""))), file_name.as_deref().unwrap_or("")),
                     preview_kind: kind,
                     muted: mute_end == -1 || mute_end > now,
@@ -1772,7 +1776,7 @@ impl Store {
     }
 
     pub fn to_dto(&self, chat_id: &str, m: StoredMessage) -> MessageDto {
-        let sender_name = if m.from_me { String::new() } else { self.person_name(&m.sender, &m.push_name) };
+        let sender_name = if m.from_me { String::new() } else { self.person_label(&m.sender, &m.push_name) };
         let media = self.media_dto(chat_id, &m.id);
         let reply = self.reply_dto(chat_id, &m.id);
         let (reactions, my_reaction) = self.reactions(chat_id, &m.id);
@@ -1991,7 +1995,7 @@ impl Store {
         let mut mine = Vec::new();
         for (voter, options) in rows {
             let chosen: Vec<String> = serde_json::from_str(&options).unwrap_or_default();
-            let name = if voter == "me" || self.is_me(&voter) { "You".to_string() } else { self.person_name(&voter, "") };
+            let name = if voter == "me" || self.is_me(&voter) { "You".to_string() } else { self.person_label(&voter, "") };
             if voter == "me" || self.is_me(&voter) {
                 mine = chosen.clone();
             }
@@ -2172,7 +2176,7 @@ impl Store {
         } else if sender.is_empty() {
             self.person_name(chat_id, "")
         } else {
-            self.person_name(&sender, &push)
+            self.person_label(&sender, &push)
         };
         let thumb = matches!(kind.as_str(), "image" | "video" | "gif" | "sticker" | "document" | "location")
             .then(|| self.extra(chat_id, &quoted_id).0)
@@ -2203,8 +2207,6 @@ impl Store {
             .flatten()
     }
 
-    /// Best available name: your address book, then the phone number ("+44 20 7946 0123"),
-    /// then the name they gave themselves (only when WhatsApp hides the number).
     /// One person's receipt: kept when it moves forward (delivered, then read).
     pub fn set_receipt(&self, chat_id: &str, message_id: &str, user: &str, status: u8, ts: i64) {
         let _ = self.db.execute(
@@ -2228,7 +2230,7 @@ impl Store {
         rows.into_iter()
             .map(|(user, status, ts, delivered_ts): (String, u8, i64, i64)| crate::protocol::ReceiptDto {
                 delivered_ts,
-                name: self.person_name(&user, ""),
+                name: self.person_label(&user, ""),
                 chat_id: self.canonical(&user),
                 user,
                 status,
@@ -2293,29 +2295,62 @@ impl Store {
         out
     }
 
-    pub fn person_name(&self, jid: &str, fallback_push: &str) -> String {
-        let found: Option<(String, String)> = self
-            .db
+    /// Your address-book name and the name they gave themselves, when either is known.
+    ///
+    /// One person answers to several addresses — a phone number and a LID — and a name is
+    /// stored under whichever of them was to hand, so every form of the person is looked up,
+    /// following the aliases in both directions. Your address book wins.
+    fn name_row(&self, jid: &str) -> Option<(String, String)> {
+        self.db
             .query_row(
                 "SELECT full_name, push_name FROM names
-                 WHERE jid = ?1 OR jid IN (SELECT alt FROM aliases WHERE chat_id = ?1)
+                 WHERE jid = ?1
+                    OR jid IN (SELECT alt FROM aliases WHERE chat_id = ?1)
+                    OR jid IN (SELECT chat_id FROM aliases WHERE alt = ?1)
                  ORDER BY (full_name != '') DESC, (push_name != '') DESC LIMIT 1",
                 [jid],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .ok()
-            .flatten();
-        if let Some((full, _)) = found.as_ref().filter(|(full, _)| !full.is_empty()) {
-            return full.clone();
+            .flatten()
+    }
+
+    /// Your address-book name for them, empty when you haven't saved them.
+    fn full_name_of(&self, jid: &str) -> String {
+        self.name_row(jid).map(|(full, _)| full).unwrap_or_default()
+    }
+
+    /// What to call someone: your address book, then the name they gave themselves, then
+    /// their number — and whether the answer is the name they chose, not one of yours.
+    fn named(&self, jid: &str, fallback_push: &str) -> (String, bool) {
+        let (full, push) = self.name_row(jid).unwrap_or_default();
+        if !full.is_empty() {
+            return (full, false);
         }
-        if let Some(number) = self.phone_number(jid) {
-            return format_phone(&number);
+        let push = if push.is_empty() { fallback_push } else { push.as_str() };
+        if !push.is_empty() {
+            return (push.to_string(), true);
         }
-        match found {
-            Some((_, push)) if !push.is_empty() => push,
-            _ if !fallback_push.is_empty() => fallback_push.to_string(),
-            _ => pretty_jid(jid),
+        let shown = match self.phone_number(jid) {
+            Some(number) => format_phone(&number),
+            None => pretty_jid(jid),
+        };
+        (shown, false)
+    }
+
+    /// The name to show for someone in a title: your address book, then the name they gave
+    /// themselves (WhatsApp shows that one over a number it knows), then their number.
+    pub fn person_name(&self, jid: &str, fallback_push: &str) -> String {
+        self.named(jid, fallback_push).0
+    }
+
+    /// The name to show beside what they said: the same, but a name they chose is marked
+    /// "~name", as WhatsApp marks someone who isn't in your address book.
+    pub fn person_label(&self, jid: &str, fallback_push: &str) -> String {
+        match self.named(jid, fallback_push) {
+            (name, true) => format!("~{name}"),
+            (name, false) => name,
         }
     }
 
@@ -2399,6 +2434,16 @@ fn pretty_jid(jid: &str) -> String {
     if server == "s.whatsapp.net" { format!("+{user}") } else { user.to_string() }
 }
 
+/// U+2219 BULLET OPERATOR, the mark WhatsApp puts over the digits of a number it won't show.
+const HIDDEN_DIGIT: char = '\u{2219}';
+
+/// WhatsApp hides the digits of a number it won't show and sends the mask as a name
+/// ("+55∙∙∙∙∙∙∙∙18"): it names nobody, so a name of yours can take its place.
+fn is_masked_number(name: &str) -> bool {
+    name.contains(HIDDEN_DIGIT)
+        && name.chars().all(|c| c.is_ascii_digit() || c == '+' || c == ' ' || c == HIDDEN_DIGIT)
+}
+
 /// Chat-list preview line for a message.
 pub fn preview(kind: &str, text: &str, file_name: &str) -> String {
     let label = match kind {
@@ -2454,4 +2499,105 @@ fn base64(data: &[u8]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> Store {
+        Store::open(std::path::Path::new(":memory:")).expect("an in-memory store")
+    }
+
+    fn message(id: &str, sender: &str, ts: i64) -> StoredMessage {
+        StoredMessage {
+            id: id.to_string(),
+            from_me: false,
+            sender: sender.to_string(),
+            push_name: String::new(),
+            ts,
+            kind: "text".to_string(),
+            text: "hello".to_string(),
+            file_name: String::new(),
+            status: 0,
+        }
+    }
+
+    fn chat<'a>(id: &'a str, name: &'a str, is_group: bool) -> ChatMeta<'a> {
+        ChatMeta { id, name, is_group, unread: 0, pinned: 0, archived: false, mute_end: 0 }
+    }
+
+    /// One person has two addresses (a number and a LID) and a name is kept under whichever
+    /// was to hand, so a name is found from either.
+    #[test]
+    fn a_name_is_found_through_either_address() {
+        let s = store();
+        s.add_alias("100000000000001@lid", "5511999990001@s.whatsapp.net");
+        s.set_push_name("100000000000001@lid", "Maya");
+        assert_eq!(s.person_name("5511999990001@s.whatsapp.net", ""), "Maya");
+
+        s.add_alias("5511999990002@s.whatsapp.net", "100000000000002@lid");
+        s.set_push_name("5511999990002@s.whatsapp.net", "Jonas");
+        assert_eq!(s.person_name("100000000000002@lid", ""), "Jonas");
+    }
+
+    /// Your address book wins over both their own name and their number, and a contact's
+    /// name is never marked.
+    #[test]
+    fn a_saved_name_wins_and_is_not_marked() {
+        let s = store();
+        let jid = "5511999990003@s.whatsapp.net";
+        s.upsert_chat(&chat(jid, "", false));
+        s.set_push_name(jid, "maya.xx");
+        assert_eq!(s.person_label(jid, ""), "~maya.xx");
+
+        s.set_full_name(jid, "Maya - Work");
+        assert_eq!(s.person_name(jid, ""), "Maya - Work");
+        assert_eq!(s.person_label(jid, ""), "Maya - Work");
+        assert!(s.is_saved(jid));
+    }
+
+    /// "+55∙∙∙∙∙∙∙∙18" is WhatsApp hiding a number, not a name: the saved name shows instead.
+    #[test]
+    fn a_masked_number_never_names_a_chat() {
+        let s = store();
+        assert!(is_masked_number("+55\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}18"));
+        assert!(!is_masked_number("+5511999990004"));
+
+        // A contact: your address-book name, not the mask WhatsApp sent.
+        let jid = "100000000000004@lid";
+        s.upsert_chat(&chat(jid, "+55\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}18", false));
+        s.insert_message(jid, &message("A", jid, 1));
+        s.set_full_name(jid, "Lucas - IASD");
+        assert_eq!(s.chats()[0].name, "Lucas - IASD");
+
+        // Someone you haven't saved: the name they chose.
+        let stranger = "100000000000006@lid";
+        s.upsert_chat(&chat(stranger, "+55\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}22", false));
+        s.set_push_name(stranger, "Maya");
+        s.insert_message(stranger, &message("B", stranger, 2));
+        assert_eq!(s.chat(stranger).map(|c| c.name), Some("Maya".to_string()));
+
+        // Nobody we know anything about: the number stays hidden, as WhatsApp shows it.
+        let unknown = "100000000000007@lid";
+        s.upsert_chat(&chat(unknown, "+55\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}33", false));
+        s.insert_message(unknown, &message("C", unknown, 3));
+        assert_eq!(s.chat(unknown).map(|c| c.name), Some("+55\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}33".to_string()));
+    }
+
+    /// Someone in a group you haven't saved is marked "~Name" where they speak and in the
+    /// chat list, instead of showing their number.
+    #[test]
+    fn a_group_member_you_havent_saved_is_marked() {
+        let s = store();
+        let group = "120363070161649448@g.us";
+        s.ensure_chat(group, true);
+        s.add_alias("100000000000005@lid", "5511999990005@s.whatsapp.net");
+        s.set_push_name("5511999990005@s.whatsapp.net", "Maya Alves");
+        s.insert_message(group, &message("B", "100000000000005@lid", 2));
+
+        let chats = s.chats();
+        assert_eq!(chats[0].last_sender.as_deref(), Some("~Maya"));
+        assert_eq!(s.messages(group, 10)[0].sender_name, "~Maya Alves");
+    }
 }

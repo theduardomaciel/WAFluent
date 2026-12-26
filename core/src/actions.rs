@@ -275,7 +275,7 @@ pub async fn add_group_members(ctx: &Ctx, client: &Arc<Client>, chat_id: String,
     let Ok(jid) = chat_id.parse::<Jid>() else { return };
     let (jids, names): (Vec<Jid>, Vec<String>) = {
         let db = ctx.db();
-        members.iter().filter_map(|m| Some((m.parse::<Jid>().ok()?, db.person_name(m, "")))).unzip()
+        members.iter().filter_map(|m| Some((m.parse::<Jid>().ok()?, db.person_label(m, "")))).unzip()
     };
     if jids.is_empty() {
         return;
