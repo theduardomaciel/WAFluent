@@ -449,7 +449,10 @@ public sealed partial class MainViewModel : Observable
         if (_core is not null && chat.Id.Length > 0)
         {
             chat.OlderRetries = 0;
-            if (!chat.MessagesLoaded) _core.LoadMessages(chat.Id);
+            // A windowful first, with the rest of the page right behind it (OnMessages) — unless
+            // there are unread messages, whose band is placed by counting them back from the end
+            // of what is loaded, so that page comes whole.
+            if (!chat.MessagesLoaded) _core.LoadMessages(chat.Id, chat.UnreadMark > 0 ? Page : FirstPage);
             else if (IsShort(chat)) LoadOlder(chat);   // the phone didn't answer last time: ask again
             if (chat.Unread > 0 || chat.MarkedUnread) _core.MarkRead(chat.Id);
             if (!chat.IsGroup) _core.WatchPresence(chat.Id);   // online / last seen / typing
@@ -562,11 +565,16 @@ public sealed partial class MainViewModel : Observable
 
     // ───────────── Messages ─────────────
 
+    /// <summary>What a chat opens with: a windowful, with room to spare.</summary>
+    private const int FirstPage = 40;
+
+    /// <summary>What it holds once the rest of the page has arrived behind the first few.</summary>
+    private const int Page = 300;
+
     private void OnMessages(string chatId, IReadOnlyList<MessageDto> messages)
     {
         if (!_byId.TryGetValue(chatId, out var chat)) return;
-        chat.Messages.Clear();
-        foreach (var dto in messages) Append(chat, Format.ToMessage(dto, chat.IsGroup));
+        chat.Messages.ReplaceAll(WithDays(messages.Select(dto => Format.ToMessage(dto, chat.IsGroup))));
         UpdateRuns(chat);   // once for the page, not once per message
         chat.MessagesLoaded = true;
         if (chat == _selectedChat) PlaceUnreadDivider(chat);
@@ -577,13 +585,35 @@ public sealed partial class MainViewModel : Observable
 
         // A newly linked device only gets a message or two for most chats; fetch more right away.
         if (messages.Count < 25) LoadOlder(chat);
+
+        // The first page was only a windowful: the rest of it comes right behind, while the view
+        // still holds the end of the conversation (MainWindow.HoldBottom), so the chat is read from
+        // its last message while it fills upward. (A chat opened on its unread band loaded its whole
+        // page at once: the band is placed by counting those unread back from the end.)
+        else if (messages.Count >= FirstPage && chat.Messages.Count < Page)
+            LoadOlder(chat, Page - chat.Messages.Count);
+    }
+
+    /// <summary>A page's bubbles with a day divider at each new day, in the order they go in.</summary>
+    private static List<Message> WithDays(IEnumerable<Message> messages)
+    {
+        var rows = new List<Message>();
+        Message? previous = null;
+        foreach (var message in messages)
+        {
+            if (previous is null || previous.Timestamp.Date != message.Timestamp.Date)
+                rows.Add(new Message { Kind = MessageKind.DateDivider, Text = Format.DayLabel(message.Timestamp), Timestamp = message.Timestamp });
+            rows.Add(message);
+            previous = message;
+        }
+        return rows;
     }
 
     /// <summary>
     /// Asks the core for messages older than the oldest one shown. The core answers from its
     /// store, or asks the phone (which can take a few seconds, or never come if it's offline).
     /// </summary>
-    public async void LoadOlder(Chat? chat)
+    public async void LoadOlder(Chat? chat, int limit = 100)
     {
         if (_core is null || chat is null || !chat.MessagesLoaded || chat.LoadingOlder || chat.HistoryComplete) return;
         var oldest = chat.Messages.FirstOrDefault(m => m.Kind != MessageKind.DateDivider);
@@ -591,7 +621,7 @@ public sealed partial class MainViewModel : Observable
 
         if (DateTime.Now < chat.RetryOlderAfter) return;   // the phone didn't answer a moment ago
         chat.LoadingOlder = true;
-        _core.LoadOlder(chat.Id, oldest.UnixTs, oldest.Id);
+        _core.LoadOlder(chat.Id, oldest.UnixTs, oldest.Id, limit);
 
         await Task.Delay(TimeSpan.FromSeconds(30));   // the core gives the phone 25 s
         if (chat.LoadingOlder && chat.Messages.FirstOrDefault(m => m.Kind != MessageKind.DateDivider) == oldest)
@@ -727,10 +757,7 @@ public sealed partial class MainViewModel : Observable
     /// </summary>
     private static void Append(Chat chat, Message message)
     {
-        var last = chat.Messages.LastOrDefault(m => m.Kind != MessageKind.DateDivider);
-        if (last is null || last.Timestamp.Date != message.Timestamp.Date)
-            chat.Messages.Add(new Message { Kind = MessageKind.DateDivider, Text = Format.DayLabel(message.Timestamp), Timestamp = message.Timestamp });
-        chat.Messages.Add(message);
+        foreach (var row in WithDays([message])) chat.Messages.Add(row);
     }
 
     /// <summary>

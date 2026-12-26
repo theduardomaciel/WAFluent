@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 
@@ -568,7 +567,8 @@ public sealed class Chat : Observable
     /// <summary>Waiting for older messages (spinner at the top of the conversation).</summary>
     public bool LoadingOlder { get => _loadingOlder; set => Set(ref _loadingOlder, value); }
 
-    public ObservableCollection<Message> Messages { get; } = new();
+    /// <summary>The conversation's rows: a page goes in at once, with one notification.</summary>
+    public RangeCollection<Message> Messages { get; } = new();
 
     public required string Name { get => _name; set => Set(ref _name, value); }
     public string Preview { get => _preview; set => Set(ref _preview, value); }
