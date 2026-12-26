@@ -30,6 +30,18 @@
     <Content Include="Assets\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!--
+    The GIPHY key (Services/Giphy.cs), built in when src\giphy.key exists: a one-line file kept out
+    of git. This is due to go, and only waits for a way to give the key to the app without shipping
+    it: one key in every copy is a shared identifier, it travels in the request URL, and every copy's
+    requests count against the same allowance. Removing this ItemGroup is not enough on its own —
+    Giphy.Key() falls back to Giphy.BuiltInKey, which would then simply be empty. Written down so it
+    is looked at again rather than forgotten.
+  -->
+  <ItemGroup Condition="Exists('giphy.key')">
+    <EmbeddedResource Include="giphy.key" LogicalName="giphy.key" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Concentus" Version="2.2.2" />
     <PackageReference Include="Concentus.Oggfile" Version="1.0.7" />

@@ -7,10 +7,13 @@ namespace WhatsAppNative.Services;
 
 /// <summary>
 /// GIF search for the sticker panel, through GIPHY (Tenor's public API closed in June 2026).
-/// No key is built into the app: yours comes from ui.json (Settings) or from a giphy.key you put in
-/// %LOCALAPPDATA%\WAFluent or next to the app, and without one GIF search stays empty. A picked GIF
-/// is fetched as MP4, the way WhatsApp sends GIFs, with a small JPEG preview for the chat bubble.
-/// Results are cached briefly.
+/// A key comes from wherever it is found first: ui.json (Settings), a giphy.key you put in
+/// %LOCALAPPDATA%\WAFluent or next to the app, and — for now — one built in from src\giphy.key.
+/// That last one is due to go: one key in every copy is a shared identifier, it travels in the
+/// request URL, and every copy's requests count against the same allowance. It stays only until
+/// there is a way to give the key to the app without shipping it, and is written down here and in
+/// WhatsAppNative.csproj so it is looked at again. A picked GIF is fetched as MP4, the way WhatsApp
+/// sends GIFs, with a small JPEG preview for the chat bubble. Results are cached briefly.
 /// </summary>
 public static class Giphy
 {
@@ -22,13 +25,25 @@ public static class Giphy
 
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
 
+    /// <summary>
+    /// The key built into this copy of the app (empty when built without src\giphy.key). Shipping one
+    /// is the thing to undo: see the class comment above.
+    /// </summary>
+    public static readonly string BuiltInKey = ReadBuiltInKey();
+
     private static readonly Dictionary<string, (DateTime At, IReadOnlyList<Gif> Gifs)> Cache = [];
     private static readonly TimeSpan CacheFor = TimeSpan.FromMinutes(15);
 
+    private static string ReadBuiltInKey()
+    {
+        using var stream = typeof(Giphy).Assembly.GetManifestResourceStream("giphy.key");
+        return stream is null ? "" : new StreamReader(stream).ReadToEnd().Trim();
+    }
+
     /// <summary>
-    /// The key in use, if there is one: a giphy.key file (the data folder first, then next to the
-    /// app) holding the key on one line. Read each time, so dropping the file in works without a
-    /// restart and removing it takes effect the same way.
+    /// The key to use when you have not set one: a giphy.key file (the data folder first, then next to
+    /// the app) holding the key on one line, read each time so dropping the file in works without a
+    /// restart; failing that, the built-in one.
     /// </summary>
     public static string Key()
     {
@@ -40,7 +55,7 @@ public static class Giphy
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
-        return "";
+        return BuiltInKey;
     }
 
     private static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WAFluent", "gifs");
