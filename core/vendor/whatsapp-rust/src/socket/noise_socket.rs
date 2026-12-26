@@ -461,11 +461,11 @@ impl NoiseSocket {
 
     pub fn decrypt_frame(&self, mut ciphertext: BytesMut) -> Result<BytesMut> {
         // Checked increment: error instead of wrapping the read counter (AES-GCM
-        // nonce reuse). fetch_update returns the pre-increment counter to use, or
+        // nonce reuse). try_update returns the pre-increment counter to use, or
         // Err when it would overflow u32. Mirrors the write side.
         let counter = self
             .read_counter
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |c| c.checked_add(1))
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |c| c.checked_add(1))
             .map_err(|_| SocketError::Cipher(NoiseError::CounterExhausted))?;
         self.read_key
             .decrypt_in_place_with_counter(counter, &mut ciphertext)
