@@ -78,6 +78,12 @@ public static class Ui
     /// <summary>A link's card is at most this wide in a message; in a channel's post it's as wide as the post.</summary>
     public static double LinkCardWidth(bool isPost) => isPost ? double.PositiveInfinity : 420;
 
+    /// <summary>
+    /// A message that carries a link's card is as wide as the card: the words above it wrap to it,
+    /// where the bubble would otherwise stretch to its longest line and leave the card short.
+    /// </summary>
+    public static double LinkMessageWidth(bool hasLink, bool isPost) => hasLink ? LinkCardWidth(isPost) : double.PositiveInfinity;
+
     /// <summary>There's something in it (for x:Load: a part of a bubble exists only when it has something to show).</summary>
     public static bool Has(string? text) => !string.IsNullOrEmpty(text);
 

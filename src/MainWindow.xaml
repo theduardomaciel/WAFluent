@@ -206,7 +206,7 @@
                             <!-- 10 px all round; the text's margins below trim the space above the first line's
                                  capitals and under the last baseline, so the words sit optically centred. -->
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Fill="{x:Bind IsPost}" Padding="10">
-                                <Grid>
+                                <Grid MaxWidth="{x:Bind helpers:Ui.LinkMessageWidth(HasLink, IsPost)}">
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
