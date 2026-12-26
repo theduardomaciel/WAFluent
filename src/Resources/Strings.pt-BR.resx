@@ -613,11 +613,11 @@
   <data name="text.gifSearchIsntReachableRightNow" xml:space="preserve">
     <value>Não é possível acessar a pesquisa de GIFs agora.</value>
   </data>
+  <data name="text.gifSearchIsntSetUp" xml:space="preserve">
+    <value>A pesquisa de GIFs não está configurada nesta cópia do aplicativo.</value>
+  </data>
   <data name="text.gifsFor" xml:space="preserve">
     <value>GIFs para “{0}”</value>
-  </data>
-  <data name="text.gifsYouSendOrReceive" xml:space="preserve">
-    <value>Os GIFs que você envia ou recebe aparecem aqui.</value>
   </data>
   <data name="text.goToDate" xml:space="preserve">
     <value>Ir para a data</value>
@@ -1110,9 +1110,6 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   </data>
   <data name="text.recentChats" xml:space="preserve">
     <value>Conversas recentes</value>
-  </data>
-  <data name="text.recentGifs" xml:space="preserve">
-    <value>GIFs recentes</value>
   </data>
   <data name="text.recentStickers" xml:space="preserve">
     <value>Figurinhas recentes</value>

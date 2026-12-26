@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 pub enum Event {
     /// You: your WhatsApp name and number (for "You" in the contact picker).
     Me { name: String, phone: String },
-    /// The sticker panel's contents: recent stickers and GIFs.
-    Stickers { favorites: Vec<StickerDto>, stickers: Vec<StickerDto>, gifs: Vec<StickerDto> },
+    /// The sticker panel's contents: the favourites, then the stickers you sent.
+    Stickers { favorites: Vec<StickerDto>, stickers: Vec<StickerDto> },
     /// A favourite sticker was added or removed on the phone (the open panel reloads).
     FavoritesChanged,
     /// Someone in the chat is typing ("typing"), recording a voice note ("recording") or
@@ -646,7 +646,7 @@ pub struct StorageChat {
     pub count: u32,
 }
 
-/// A sticker or GIF for the panel: the message it came in (to download and resend it).
+/// A sticker for the panel: the message it came in (to download and resend it).
 #[derive(Serialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct StickerDto {
@@ -657,9 +657,6 @@ pub struct StickerDto {
     /// Downloaded file, when it is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// The sender's small preview (GIFs), base64.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub thumb: Option<String>,
 }
 
 /// A contact to share: a name and a number.

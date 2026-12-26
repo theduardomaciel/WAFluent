@@ -9,20 +9,23 @@ using WhatsAppNative.Services;
 namespace WhatsAppNative.Controls;
 
 /// <summary>
-/// The sticker button's panel, like WhatsApp's: your favourite and recent stickers, or your
-/// recent GIFs, in grids, a GIF | Stickers switch at the bottom (emoji have their own
-/// keyboard). Favourites are the ones starred on your phone (synced); recents are every
-/// sticker and GIF sent or received in your chats, newest first. Click one to send it.
-/// With a GIPHY key (Settings â€º GIF search) the GIF side also searches, trending first.
+/// The sticker button's panel, like WhatsApp's: the stickers you starred and the ones you sent,
+/// in grids, with a GIF | Stickers switch at the bottom (emoji have their own keyboard).
+/// Favourites are the ones starred on your phone (synced); Recents are the stickers you sent,
+/// newest first, as WhatsApp's are — what other people send stays in their chats. Click one to
+/// send it. The GIF side is GIPHY's trending and search, fetched when it is first shown, so a
+/// chat's GIFs cost this panel nothing.
 /// </summary>
 public sealed partial class StickerPanel : Grid
 {
     private const double Cell = 92;
     private const int Columns = 4;
-    /// <summary>Titles line up with the first tile: the centred grid's gap plus the tile's 3 px margin.</summary>
-    private const double Inset = (420 - Columns * Cell) / 2 + 3;
+    /// <summary>Room beside the grid: the panel is the grid and this much on each side.</summary>
+    private const double Gutter = 8;
+    /// <summary>Titles line up with the first tile: the gutter plus the tile's 3 px margin.</summary>
+    private const double Inset = Gutter + 3;
 
-    /// <summary>A sticker or GIF was picked (sent by the window, then the panel closes).</summary>
+    /// <summary>A sticker was picked (sent by the window, then the panel closes).</summary>
     public event Action<StickerDto>? Picked;
 
     /// <summary>A GIF from search was picked (the window downloads and sends it).</summary>
@@ -44,13 +47,13 @@ public sealed partial class StickerPanel : Grid
     };
     private readonly Button _gifTab, _stickerTab;
     private readonly Dictionary<(string, string), Grid> _cells = new();
-    private IReadOnlyList<StickerDto> _favorites = [], _stickers = [], _gifs = [];
+    private IReadOnlyList<StickerDto> _favorites = [], _stickers = [];
     private bool _showGifs;
 
     private readonly TextBox _search = new()
     {
         PlaceholderText = Loc.T("text.searchGiphy"),
-        Margin = new Thickness(12, 12, 12, 2),
+        Margin = new Thickness(Gutter, 12, Gutter, 2),
         Visibility = Visibility.Collapsed,
     };
     private readonly ScrollViewer _scroller = new();
@@ -62,7 +65,7 @@ public sealed partial class StickerPanel : Grid
 
     public StickerPanel()
     {
-        Width = 420;
+        Width = Columns * Cell + Gutter * 2;
         Height = 440;
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -97,11 +100,10 @@ public sealed partial class StickerPanel : Grid
     }
 
     /// <summary>New contents from the core; shows the stickers first.</summary>
-    public void SetItems(IReadOnlyList<StickerDto> favorites, IReadOnlyList<StickerDto> stickers, IReadOnlyList<StickerDto> gifs)
+    public void SetItems(IReadOnlyList<StickerDto> favorites, IReadOnlyList<StickerDto> stickers)
     {
         _favorites = favorites;
         _stickers = stickers;
-        _gifs = gifs;
         Show(_showGifs);
     }
 
@@ -141,7 +143,6 @@ public sealed partial class StickerPanel : Grid
         var empty = false;
         if (gifs)
         {
-            if (!searchable || query.Length == 0) Section(Loc.T("text.recentGifs"), _gifs, gif: true);
             if (searchable)
             {
                 if (query != _loadedQuery || GiphyKey != _loadedKey) _ = SearchAsync(query);
@@ -149,18 +150,17 @@ public sealed partial class StickerPanel : Grid
             }
             else
             {
-                empty = _gifs.Count == 0;
-
+                empty = true;
             }
         }
         else
         {
-            Section(Loc.T("text.favourites"), _favorites, gif: false);
-            Section(Loc.T("text.recentStickers"), _stickers, gif: false);
+            Section(Loc.T("text.favourites"), _favorites);
+            Section(Loc.T("text.recentStickers"), _stickers);
             empty = _favorites.Count + _stickers.Count == 0;
         }
         _empty.Text = gifs
-            ? Loc.T("text.gifsYouSendOrReceive")
+            ? Loc.T("text.gifSearchIsntSetUp")
             : Loc.T("text.stickersYouStarOnYour");
         _empty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         if (scrollTop) _scroller.ChangeView(null, 0, null, disableAnimation: true);
@@ -218,7 +218,7 @@ public sealed partial class StickerPanel : Grid
         }
         if (_results is null)
         {
-            _sections.Children.Add(new ProgressRing { Width = 26, Height = 26, IsActive = true, Margin = new Thickness(0, 30, 0, 0) });
+            _sections.Children.Add(Skeleton());
             return;
         }
         if (_results.Count == 0)
@@ -256,6 +256,33 @@ public sealed partial class StickerPanel : Grid
         return button;
     }
 
+    /// <summary>The room GIPHY's first answer will fill, while it is being asked.</summary>
+    private static VariableSizedWrapGrid Skeleton()
+    {
+        var grid = new VariableSizedWrapGrid
+        {
+            Orientation = Orientation.Horizontal,
+            ItemWidth = Cell,
+            ItemHeight = Cell,
+            Width = Columns * Cell,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 0, 0, 4),
+        };
+        var tile = Themed.Brush("SubtleFillColorSecondaryBrush");
+        for (var i = 0; i < Columns * 2; i++)
+        {
+            grid.Children.Add(new Border
+            {
+                Width = Cell - 6,
+                Height = Cell - 6,
+                Margin = new Thickness(3),
+                CornerRadius = new CornerRadius(10),
+                Background = tile,
+            });
+        }
+        return grid;
+    }
+
     private void Hint(string text) => _sections.Children.Add(new TextBlock
     {
         Text = text,
@@ -266,7 +293,7 @@ public sealed partial class StickerPanel : Grid
     });
 
     /// <summary>A titled grid; nothing when there are no items.</summary>
-    private void Section(string title, IReadOnlyList<StickerDto> items, bool gif)
+    private void Section(string title, IReadOnlyList<StickerDto> items)
     {
         if (items.Count == 0) return;
         _sections.Children.Add(new TextBlock
@@ -285,21 +312,14 @@ public sealed partial class StickerPanel : Grid
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, 0, 0, 4),
         };
-        foreach (var item in items) grid.Children.Add(ItemButton(item, gif));
+        foreach (var item in items) grid.Children.Add(ItemButton(item));
         _sections.Children.Add(grid);
     }
 
-    private Button ItemButton(StickerDto item, bool gif)
+    private Button ItemButton(StickerDto item)
     {
         var cell = new Grid { Width = Cell - 12, Height = Cell - 12 };
-        if (gif)
-        {
-            if (Ui.Thumb(item.Thumb) is { } thumb)
-                cell.Children.Add(new Border { CornerRadius = new CornerRadius(8), Background = new ImageBrush { ImageSource = thumb, Stretch = Stretch.UniformToFill } });
-            else
-                cell.Children.Add(new Border { CornerRadius = new CornerRadius(8), Background = Themed.Brush("FileCardBrush") });
-        }
-        else if (item.Path is { } path)
+        if (item.Path is { } path)
         {
             cell.Children.Add(new Image { Source = new BitmapImage(new Uri(path)) { DecodePixelWidth = 180 }, Stretch = Stretch.Uniform });
         }
@@ -321,7 +341,7 @@ public sealed partial class StickerPanel : Grid
             BorderThickness = new Thickness(0),
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
         };
-        ToolTipService.SetToolTip(button, gif ? Loc.T("text.sendGif") : Loc.T("text.sendSticker"));
+        ToolTipService.SetToolTip(button, Loc.T("text.sendSticker"));
         button.Click += (_, _) => Picked?.Invoke(item);
         return button;
     }

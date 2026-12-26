@@ -99,7 +99,12 @@ pub async fn fetch_now(ctx: &Ctx, client: &Arc<Client>, chat_id: &str, message_i
 async fn fetch(ctx: &Ctx, client: &Arc<Client>, req: &Request) -> Result<String, String> {
     let (mut media, cached) = ctx.db().media(&req.chat_id, &req.message_id).ok_or("no attachment")?;
     if cached == GONE && !req.force {
-        return Err("no longer on your phone".into());
+        // A favourite's link is gone for good (app state, and no message to ask the phone
+        // about); the copy that came in a chat is the way back.
+        return match recover_favorite(ctx, client, req, &media).await {
+            Some(path) => Ok(path),
+            None => Err("no longer on your phone".into()),
+        };
     }
     if !cached.is_empty() && cached != GONE && Path::new(&cached).exists() {
         return Ok(cached);
@@ -121,6 +126,9 @@ async fn fetch(ctx: &Ctx, client: &Arc<Client>, req: &Request) -> Result<String,
                             continue;
                         }
                         Err(Reupload::Gone) => {
+                            if let Some(path) = recover_favorite(ctx, client, req, &media).await {
+                                return Ok(path);
+                            }
                             ctx.db().set_media_path(&req.chat_id, &req.message_id, GONE);
                             return Err("no longer on your phone".into());
                         }
@@ -137,18 +145,42 @@ async fn fetch(ctx: &Ctx, client: &Arc<Client>, req: &Request) -> Result<String,
         }
     };
 
-    let dir = ctx.data_dir.join("media").join(file_safe(&req.chat_id));
+    save(ctx, &req.chat_id, &req.message_id, &media, &bytes)
+}
+
+/// Keeps the decrypted file where the app stores attachments, and records it on the message.
+fn save(ctx: &Ctx, chat_id: &str, message_id: &str, media: &Media, bytes: &[u8]) -> Result<String, String> {
+    let dir = ctx.data_dir.join("media").join(file_safe(chat_id));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(format!("{}.{}", file_safe(&req.message_id), extension(&media.mimetype, media.media_type)));
-    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{}.{}", file_safe(message_id), extension(&media.mimetype, media.media_type)));
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
     if media.file_sha256.is_empty() {
         use sha2::Digest;
-        ctx.db().set_file_sha256(&req.chat_id, &req.message_id, &sha2::Sha256::digest(&bytes));
+        ctx.db().set_file_sha256(chat_id, message_id, &sha2::Sha256::digest(bytes));
     }
-
     let path = path.to_string_lossy().into_owned();
-    ctx.db().set_media_path(&req.chat_id, &req.message_id, &path);
+    ctx.db().set_media_path(chat_id, message_id, &path);
     Ok(path)
+}
+
+/// A favourite sticker's own CDN link belongs to the app state: it expires, and there is no
+/// message for the phone to upload again from, so it is marked gone for good. The same sticker
+/// usually came in a chat, though, and that message can be asked for: its file is kept as the
+/// favourite's own, so the panel has something to show and to send.
+async fn recover_favorite(ctx: &Ctx, client: &Arc<Client>, req: &Request, media: &Media) -> Option<String> {
+    if req.chat_id != crate::store::FAVORITES || media.file_enc_sha256.is_empty() {
+        return None;
+    }
+    let (chat, message, path) = ctx.db().sticker_copy(&media.file_enc_sha256)?;
+    let bytes = if !path.is_empty() && Path::new(&path).exists() {
+        std::fs::read(&path).ok()?
+    } else {
+        let copy = Request { chat_id: chat.clone(), message_id: message.clone(), force: false };
+        std::fs::read(Box::pin(fetch(ctx, client, &copy)).await.ok()?).ok()?
+    };
+    let saved = save(ctx, &req.chat_id, &req.message_id, media, &bytes).ok()?;
+    info!("favourite sticker {}/{} recovered from its copy in {chat}", req.chat_id, req.message_id);
+    Some(saved)
 }
 
 async fn download(client: &Client, media: &Media) -> whatsapp_rust::anyhow::Result<Vec<u8>> {

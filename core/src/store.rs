@@ -1907,7 +1907,6 @@ impl Store {
                         width: r.get(1)?,
                         height: r.get(2)?,
                         path: (!path.is_empty() && std::path::Path::new(&path).exists()).then_some(path),
-                        thumb: None,
                     })
                 })?
                 .collect()
@@ -1923,34 +1922,53 @@ impl Store {
         );
     }
 
-    /// Stickers (`kind` "sticker") or GIFs ("gif") from every chat, newest first, each file once.
-    pub fn recent_media(&self, kind: &str, limit: usize) -> Vec<crate::protocol::StickerDto> {
+    /// Stickers you sent, newest first, each file once. WhatsApp's Recents are the ones you
+    /// used: the stickers other people send stay out, or they'd push yours off the panel.
+    pub fn recent_stickers(&self, limit: usize) -> Vec<crate::protocol::StickerDto> {
         let rows: Vec<(String, String, u32, u32, String, Vec<u8>)> = self
             .db
             .prepare(
                 "SELECT m.chat_id, m.id, x.width, x.height, x.path, x.file_sha256
                  FROM messages m JOIN media x ON x.chat_id = m.chat_id AND x.message_id = m.id
-                 WHERE m.kind = ?1 AND x.direct_path != ''
-                 ORDER BY m.ts DESC LIMIT 600",
+                 WHERE m.kind = 'sticker' AND m.from_me = 1 AND x.direct_path != ''
+                 ORDER BY m.ts DESC, m.rowid DESC LIMIT 2000",
             )
-            .and_then(|mut stmt| stmt.query_map([kind], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect())
+            .and_then(|mut stmt| stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect())
             .unwrap_or_default();
         let mut seen = std::collections::HashSet::new();
         rows.into_iter()
-            .filter(|row| seen.insert(row.5.clone()))
+            // One tile per sticker: the same file sent again moves to the top rather than
+            // repeating. Without a hash there's nothing to tell them apart by, so they stay.
+            .filter(|row| row.5.is_empty() || seen.insert(row.5.clone()))
             .take(limit)
-            .map(|(chat_id, message_id, width, height, path, _)| {
-                let thumb = if kind == "gif" { self.extra(&chat_id, &message_id).0 } else { None };
-                crate::protocol::StickerDto {
-                    path: (!path.is_empty() && std::path::Path::new(&path).exists()).then_some(path),
-                    thumb,
-                    chat_id,
-                    message_id,
-                    width,
-                    height,
-                }
+            .map(|(chat_id, message_id, width, height, path, _)| crate::protocol::StickerDto {
+                path: (!path.is_empty() && std::path::Path::new(&path).exists()).then_some(path),
+                chat_id,
+                message_id,
+                width,
+                height,
             })
             .collect()
+    }
+
+    /// The same sticker as it came in a chat (the newest copy), for a favourite whose own app
+    /// state link has expired: that message is one the phone can upload again.
+    /// A copy already on disk first, then any other.
+    pub fn sticker_copy(&self, file_enc_sha256: &[u8]) -> Option<(String, String, String)> {
+        let rows: Vec<(String, String, String)> = self
+            .db
+            .prepare(
+                "SELECT m.chat_id, m.id, x.path
+                 FROM messages m JOIN media x ON x.chat_id = m.chat_id AND x.message_id = m.id
+                 WHERE m.kind = 'sticker' AND x.file_enc_sha256 = ?1 AND x.direct_path != ''
+                 ORDER BY m.ts DESC LIMIT 20",
+            )
+            .and_then(|mut stmt| stmt.query_map([file_enc_sha256], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
+            .unwrap_or_default();
+        rows.iter()
+            .find(|(_, _, path)| !path.is_empty() && path != crate::media::GONE && std::path::Path::new(path).exists())
+            .cloned()
+            .or_else(|| rows.into_iter().find(|(_, _, path)| path != crate::media::GONE))
     }
 
     // ───────────── Polls ─────────────
@@ -2540,6 +2558,81 @@ mod tests {
 
     fn chat<'a>(id: &'a str, name: &'a str, is_group: bool) -> ChatMeta<'a> {
         ChatMeta { id, name, is_group, unread: 0, pinned: 0, archived: false, mute_end: 0 }
+    }
+
+    /// A sticker message with its attachment, as it comes in or goes out.
+    fn sticker(s: &Store, chat_id: &str, id: &str, from_me: bool, ts: i64, enc: &str) {
+        let mut m = message(id, "5511999990001@s.whatsapp.net", ts);
+        m.kind = "sticker".into();
+        m.from_me = from_me;
+        s.insert_message(chat_id, &m);
+        s.insert_media(
+            chat_id,
+            id,
+            &Media {
+                media_type: "sticker",
+                direct_path: format!("/cdn/{id}"),
+                file_sha256: enc.as_bytes().to_vec(),
+                file_enc_sha256: enc.as_bytes().to_vec(),
+                mimetype: "image/webp".into(),
+                ..Default::default()
+            },
+        );
+    }
+
+    /// The panel's Recents are the stickers you sent, newest first, each file once: the ones
+    /// other people send must not push yours out.
+    #[test]
+    fn recents_are_the_stickers_you_sent() {
+        let s = store();
+        let chat_id = "5511999990002@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        sticker(&s, chat_id, "A", true, 100, "mine-1");
+        sticker(&s, chat_id, "B", false, 200, "theirs");
+        sticker(&s, chat_id, "C", true, 300, "mine-2");
+        sticker(&s, chat_id, "D", true, 400, "mine-1");   // sent again: one tile, newest place
+
+        let recents: Vec<String> = s.recent_stickers(10).into_iter().map(|s| s.message_id).collect();
+        assert_eq!(recents, ["D", "C"]);   // A is the same file as D: one tile, at its newest place
+    }
+
+    /// A sticker whose file hash the phone didn't send can't be compared with anything, so it
+    /// is listed as it is instead of hiding every other one.
+    #[test]
+    fn a_sticker_without_a_hash_is_not_swallowed() {
+        let s = store();
+        let chat_id = "5511999990004@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        sticker(&s, chat_id, "A", true, 100, "");
+        sticker(&s, chat_id, "B", true, 200, "");
+
+        let recents: Vec<String> = s.recent_stickers(10).into_iter().map(|s| s.message_id).collect();
+        assert_eq!(recents, ["B", "A"]);
+    }
+
+    /// A favourite's app-state link expires for good; the copy that came in a chat is what it
+    /// can be fetched through, since that one has a message behind it.
+    #[test]
+    fn a_favourite_finds_its_copy_from_a_chat() {
+        let s = store();
+        let chat_id = "5511999990003@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        sticker(&s, chat_id, "A", false, 100, "the-same-sticker");
+        s.set_favorite(
+            "hash",
+            &Media {
+                media_type: "sticker",
+                direct_path: "/cdn/expired".into(),
+                media_key: b"key".to_vec(),
+                file_enc_sha256: b"the-same-sticker".to_vec(),
+                mimetype: "image/webp".into(),
+                ..Default::default()
+            },
+        );
+
+        let (chat, message_id, _) = s.sticker_copy(b"the-same-sticker").expect("the copy in the chat");
+        assert_eq!((chat.as_str(), message_id.as_str()), (chat_id, "A"));
+        assert!(s.sticker_copy(b"nobody-has-this").is_none());
     }
 
     /// One person has two addresses (a number and a LID) and a name is kept under whichever

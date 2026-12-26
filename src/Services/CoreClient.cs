@@ -51,8 +51,8 @@ public sealed record MessageDto(
     string? FileName, int Status, MediaDto? Media, ReplyDto? Reply, string[]? Reactions, string? MyReaction, bool Starred, bool Edited,
     string? Thumb = null, System.Text.Json.JsonElement? Extra = null, int Forwarded = 0, string? Avatar = null, string? Phone = null);
 
-/// <summary>A sticker or GIF for the sticker panel: the message it came in.</summary>
-public sealed record StickerDto(string ChatId, string MessageId, int Width, int Height, string? Path, string? Thumb);
+/// <summary>A sticker for the sticker panel: the message it came in.</summary>
+public sealed record StickerDto(string ChatId, string MessageId, int Width, int Height, string? Path);
 
 /// <summary>What one kind of saved attachment takes ("image", "video", "audio", "document", "sticker").</summary>
 public sealed record StorageKindDto(string Kind, long Bytes, int Count);
@@ -145,7 +145,7 @@ public sealed class CoreClient : IDisposable
     public event Action<string>? CallVideoState;
     public event Action<string, string>? Me;                                 // your name, number
     public event Action? FavoritesChanged;                                   // starred/unstarred on the phone
-    public event Action<IReadOnlyList<StickerDto>, IReadOnlyList<StickerDto>, IReadOnlyList<StickerDto>>? Stickers;   // favourites, recent stickers, GIFs
+    public event Action<IReadOnlyList<StickerDto>, IReadOnlyList<StickerDto>>? Stickers;   // favourites, recent stickers
     public event Action<string, string, string>? Typing;                     // chat, who (groups), typing | recording | paused
     public event Action<string, bool, long?>? Presence;                      // chat, online, last seen (Unix s)
     public event Action<bool, string>? Notice;                               // ok, text for a toast   // chat, message ids, 2 delivered / 3 read
@@ -641,8 +641,7 @@ public sealed class CoreClient : IDisposable
             case "stickers":
                 var favorites = root.GetProperty("favorites").Deserialize<List<StickerDto>>(Json) ?? [];
                 var stickers = root.GetProperty("stickers").Deserialize<List<StickerDto>>(Json) ?? [];
-                var gifs = root.GetProperty("gifs").Deserialize<List<StickerDto>>(Json) ?? [];
-                Post(() => Stickers?.Invoke(favorites, stickers, gifs));
+                Post(() => Stickers?.Invoke(favorites, stickers));
                 break;
             case "me":
                 var myName = root.GetProperty("name").GetString() ?? "";

@@ -679,11 +679,11 @@ async fn on_command(ctx: &Ctx, client: &Arc<Client>, cmd: Command) {
         }
         Command::OpenNumber { phone } => open_number(ctx, client, &phone).await,
         Command::LoadStickers => {
-            let (favorites, stickers, gifs) = {
+            let (favorites, stickers) = {
                 let db = ctx.db();
-                (db.favorites(), db.recent_media("sticker", 120), db.recent_media("gif", 60))
+                (db.favorites(), db.recent_stickers(120))
             };
-            ctx.send(Out::Stickers { favorites, stickers, gifs });
+            ctx.send(Out::Stickers { favorites, stickers });
         }
         Command::SendMedia { chat_id, path, kind, caption, mime, width, height, seconds, thumb, temp_id, waveform } => {
             let (ctx, client) = (ctx.clone(), Arc::clone(client));
@@ -1350,7 +1350,13 @@ fn favorite_sticker(ctx: &Ctx, m: whatsapp_rust::wafluent_hooks::StickerMutation
     });
     info!("favourite sticker {} (full sync: {})", if media.is_some() { "added" } else { "removed" }, m.full_sync);
     match media {
-        Some(media) => ctx.db().set_favorite(&key, &media),
+        Some(media) => {
+            ctx.db().set_favorite(&key, &media);
+            // Fetched now, while its link is good: the panel is usually opened days later, and
+            // an app-state link that has expired is one the phone can't be asked to upload
+            // again (there's no message behind it).
+            let _ = ctx.media.send(media::Request { chat_id: store::FAVORITES.into(), message_id: key, force: false });
+        }
         None => ctx.db().remove_favorite(&key),
     }
     ctx.send(Out::FavoritesChanged);

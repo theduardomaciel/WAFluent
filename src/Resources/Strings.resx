@@ -614,11 +614,11 @@
   <data name="text.gifSearchIsntReachableRightNow" xml:space="preserve">
     <value>GIF search isn't reachable right now.</value>
   </data>
+  <data name="text.gifSearchIsntSetUp" xml:space="preserve">
+    <value>GIF search isn't set up in this copy of the app.</value>
+  </data>
   <data name="text.gifsFor" xml:space="preserve">
     <value>GIFs for “{0}”</value>
-  </data>
-  <data name="text.gifsYouSendOrReceive" xml:space="preserve">
-    <value>GIFs you send or receive show up here.</value>
   </data>
   <data name="text.goToDate" xml:space="preserve">
     <value>Go to date</value>
@@ -1111,9 +1111,6 @@ Calls you make or get on your phone and on this PC show here.</value>
   </data>
   <data name="text.recentChats" xml:space="preserve">
     <value>Recent chats</value>
-  </data>
-  <data name="text.recentGifs" xml:space="preserve">
-    <value>Recent GIFs</value>
   </data>
   <data name="text.recentStickers" xml:space="preserve">
     <value>Recent stickers</value>
