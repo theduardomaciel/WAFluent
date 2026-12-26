@@ -1,5 +1,6 @@
 ﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Data;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using WhatsAppNative.Helpers;
@@ -339,9 +340,20 @@ public sealed partial class StickerPanel : Grid
         tab.Background = on ? Themed.Brush("SubtleFillColorSecondaryBrush") : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
 
     /// <summary>A sticker: a rounded square with its corner peeled.</summary>
-    public static UIElement StickerGlyph(double size = 16)
+    /// <param name="host">
+    /// The control the glyph is drawn in, when there is one: its Foreground is then the glyph's
+    /// colour, exactly as it is for the FontIcons beside it (pointer-over included), instead of a
+    /// brush looked up by hand, which answered for Windows' theme rather than the window's.
+    /// </param>
+    public static UIElement StickerGlyph(double size = 16, Control? host = null)
     {
         var glyph = StickerPath(size);
+        if (host is not null)
+        {
+            BindingOperations.SetBinding(glyph, Microsoft.UI.Xaml.Shapes.Path.StrokeProperty,
+                new Binding { Path = new PropertyPath("Foreground"), Source = host });
+            return glyph;
+        }
         // Re-colour once shown and on theme changes: created before the light theme applies.
         glyph.Loaded += (_, _) => glyph.Stroke = Themed.Brush("TextFillColorPrimaryBrush");
         glyph.ActualThemeChanged += (_, _) => glyph.Stroke = Themed.Brush("TextFillColorPrimaryBrush");

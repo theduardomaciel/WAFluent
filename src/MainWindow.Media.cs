@@ -23,7 +23,7 @@ public sealed partial class MainWindow
 
     private void SetupStickers()
     {
-        StickerButton.Content = Controls.StickerPanel.StickerGlyph();
+        StickerButton.Content = Controls.StickerPanel.StickerGlyph(host: StickerButton);
         if (_core is null) return;
         _core.Stickers += (favorites, stickers, gifs) => _stickerPanel?.SetItems(favorites, stickers, gifs);
         _core.MediaReceived += (chatId, messageId, path) => _stickerPanel?.MediaArrived(chatId, messageId, path);
