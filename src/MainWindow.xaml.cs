@@ -82,8 +82,6 @@ public sealed partial class MainWindow : Window
         ViewModel.MessageArrived += m =>
         {
             // Follow new messages only when you're already at the bottom, not while reading older ones.
-            var whom = m.IsOutgoing ? "mine" : "theirs";
-            TraceScroll($"arrived {whom}, short of the end by {MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset:0}");
             if (m.IsOutgoing || MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset < 160) ScrollToBottom();
             else if (!m.IsOutgoing) { _missedWhileUp++; UpdateJumpDown(); }   // count it on the jump button
         };
@@ -1185,8 +1183,6 @@ public sealed partial class MainWindow : Window
     private void ScrollToStart()
     {
         var chat = ViewModel.SelectedChat;
-        TraceScroll($"start of {chat?.Name}: {chat?.Messages.Count} rows, band {ViewModel.UnreadDividerIndex},"
-                    + $" at {MessagesScroller.VerticalOffset:0} of {MessagesScroller.ScrollableHeight:0}");
         if (!ReferenceEquals(chat, _startedChat))
         {
             (_startedChat, _scrolledThisChat) = (chat, false);
@@ -1197,7 +1193,6 @@ public sealed partial class MainWindow : Window
             // The chat you're already reading was handed over again (its messages came back a second
             // time), and you're a good way up it: it stays where you left it, instead of going back to
             // the end under your scroll. A settle's few pixels don't count — the end is still wanted.
-            TraceScroll("the same chat again: left where you put it");
             return;
         }
         // A scroll begun in the chat you left doesn't carry into this one. The wheel's glide is
@@ -1312,32 +1307,6 @@ public sealed partial class MainWindow : Window
 
     private DateTime _ignoreScrollUntil;
 
-#if DEBUG
-    private static readonly bool _scrollTrace = Environment.GetEnvironmentVariable("WAFLUENT_SCROLL_TRACE") != "0";
-#else
-    private static readonly bool _scrollTrace = Environment.GetEnvironmentVariable("WAFLUENT_SCROLL_TRACE") == "1";
-#endif
-
-    private static readonly string _scrollTracePath = Path.Combine(Path.GetTempPath(), "wafluent-scroll.txt");
-
-    /// <summary>
-    /// The conversation's view, move by move, and every ask to move it, into
-    /// %TEMP%\wafluent-scroll.txt — on in a Debug build, or with WAFLUENT_SCROLL_TRACE=1: enough to
-    /// tell which of them takes the scroll back down after a chat opens.
-    /// </summary>
-    private void TraceScroll(string what)
-    {
-        if (!_scrollTrace) return;
-        try
-        {
-            File.AppendAllText(_scrollTracePath, $"{DateTime.Now:HH:mm:ss.fff} {what}" + Environment.NewLine);
-        }
-        catch (Exception)
-        {
-            // Tracing must never break the app.
-        }
-    }
-
     /// <summary>
     /// The view has been taken off the end: a gesture (a trackpad's two fingers, a touch pan), a key,
     /// or a scroll animated to an older message. The end stops being held there — otherwise every row
@@ -1349,7 +1318,6 @@ public sealed partial class MainWindow : Window
     {
         _scrolledThisChat = true;
         if (_holdBottomUntil == default) return;
-        TraceScroll("yours");
         _holdBottomUntil = default;
     }
 
@@ -1364,8 +1332,6 @@ public sealed partial class MainWindow : Window
     private void MessagesScroller_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
     {
         UpdateJumpDown();
-        TraceScroll($"view {MessagesScroller.VerticalOffset:0} of {MessagesScroller.ScrollableHeight:0}"
-                    + $" (viewport {MessagesScroller.ViewportHeight:0}, intermediate {e.IsIntermediate})");
         // Away from the end by more than a settle's few pixels, and moving of its own accord: yours.
         if (e.IsIntermediate && DateTime.Now >= _landingUntil
             && MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset > 24) Taken();
@@ -1395,7 +1361,6 @@ public sealed partial class MainWindow : Window
         void Settle()
         {
             if (DateTime.Now > _holdBottomUntil) return;
-            TraceScroll($"height changed, short of the end by {MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset:0}");
             Pin();
             // The scroll view can't always be moved in the pass it is measuring in: ask again.
             if (MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset > 1)
@@ -1405,7 +1370,6 @@ public sealed partial class MainWindow : Window
         {
             if (DateTime.Now > _holdBottomUntil) return;   // released since it was asked for
             if (MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset <= 1) return;
-            TraceScroll($"pin {MessagesScroller.VerticalOffset:0} to {MessagesScroller.ScrollableHeight:0}");
             _ignoreScrollUntil = DateTime.Now.AddMilliseconds(800);
             MessagesScroller.ChangeView(null, MessagesScroller.ScrollableHeight, null, disableAnimation: true);
         }
@@ -1422,7 +1386,6 @@ public sealed partial class MainWindow : Window
     private void ScrollToBottom()
     {
         HoldBottom();
-        TraceScroll("to the end");
         _landingUntil = DateTime.Now.AddMilliseconds(250);
         _ignoreScrollUntil = DateTime.Now.AddMilliseconds(800);
         // The end is reached now, in this turn, so the frame that first draws the conversation is
