@@ -7,10 +7,10 @@ namespace WhatsAppNative.Services;
 
 /// <summary>
 /// GIF search for the sticker panel, through GIPHY (Tenor's public API closed in June 2026).
-/// The app's key is built in from src\giphy.key (not in git); ui.json's GiphyKey overrides
-/// it. A picked GIF is fetched as MP4, the way WhatsApp sends GIFs, with a small JPEG
-/// preview for the chat bubble. Results are cached briefly: every copy of the app shares
-/// the key's request allowance.
+/// No key is built into the app: yours comes from ui.json (Settings) or from a giphy.key you put in
+/// %LOCALAPPDATA%\WAFluent or next to the app, and without one GIF search stays empty. A picked GIF
+/// is fetched as MP4, the way WhatsApp sends GIFs, with a small JPEG preview for the chat bubble.
+/// Results are cached briefly.
 /// </summary>
 public static class Giphy
 {
@@ -21,16 +21,26 @@ public static class Giphy
     public sealed class KeyRefusedException() : Exception("GIF search isn't available right now.");
 
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
-    /// <summary>The key built into this copy of the app (empty when built without src\giphy.key).</summary>
-    public static readonly string BuiltInKey = ReadBuiltInKey();
 
     private static readonly Dictionary<string, (DateTime At, IReadOnlyList<Gif> Gifs)> Cache = [];
     private static readonly TimeSpan CacheFor = TimeSpan.FromMinutes(15);
 
-    private static string ReadBuiltInKey()
+    /// <summary>
+    /// The key in use, if there is one: a giphy.key file (the data folder first, then next to the
+    /// app) holding the key on one line. Read each time, so dropping the file in works without a
+    /// restart and removing it takes effect the same way.
+    /// </summary>
+    public static string Key()
     {
-        using var stream = typeof(Giphy).Assembly.GetManifestResourceStream("giphy.key");
-        return stream is null ? "" : new StreamReader(stream).ReadToEnd().Trim();
+        foreach (var path in new[] { Path.Combine(CoreClient.DataDirectory, "giphy.key"), Path.Combine(AppContext.BaseDirectory, "giphy.key") })
+        {
+            try
+            {
+                if (File.Exists(path) && File.ReadAllText(path).Trim() is { Length: > 0 } key) return key;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        return "";
     }
 
     private static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WAFluent", "gifs");

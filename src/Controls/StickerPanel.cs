@@ -165,12 +165,6 @@ public sealed partial class StickerPanel : Grid
         if (scrollTop) _scroller.ChangeView(null, 0, null, disableAnimation: true);
     }
 
-    /// <summary>Starts loading trending GIFs before the GIF side is opened.</summary>
-    public void Prefetch()
-    {
-        if (GiphyKey.Length > 0 && _search.Text.Trim().Length == 0 && (_loadedQuery != "" || _loadedKey != GiphyKey)) _ = SearchAsync("");
-    }
-
     // â”€â”€â”€â”€â”€ GIF search â”€â”€â”€â”€â”€
 
     private async Task SearchAsync(string query)

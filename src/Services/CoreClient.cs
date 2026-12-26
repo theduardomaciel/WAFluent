@@ -384,7 +384,11 @@ public sealed class CoreClient : IDisposable
     /// <summary>Your microphone in a call: 960 samples (60 ms at 16 kHz), 16-bit.</summary>
     public void SendCallAudio(byte[] pcm) => Send(new { cmd = "callAudio", data = Convert.ToBase64String(pcm) });
 
-    public void Logout() => Send(new { cmd = "logout" });
+    public void Logout()
+    {
+        _userLoggedOut = true;   // your own logout also takes the logs
+        Send(new { cmd = "logout" });
+    }
 
     private void Send(object command)
     {
@@ -417,12 +421,10 @@ public sealed class CoreClient : IDisposable
             try
             {
                 _process?.WaitForExit(5000);
-                foreach (var name in new[] { "whatsapp.db", "whatsapp.db-shm", "whatsapp.db-wal" })
-                    for (var attempt = 0; attempt < 10; attempt++)
-                    {
-                        try { File.Delete(Path.Combine(DataDirectory, name)); break; }
-                        catch (IOException) { await Task.Delay(200); }   // the core is still letting go of it
-                    }
+                await Forget(Forgotten);
+                if (_userLoggedOut) await Forget(Logs);
+                _userLoggedOut = false;
+                Helpers.TempCache.Clear();   // the pictures it showed in %TEMP%
                 Start();
                 return;
             }
@@ -432,7 +434,48 @@ public sealed class CoreClient : IDisposable
             }
         }
         Post(() => StatusChanged?.Invoke("error", "The WhatsApp connection stopped unexpectedly."));
+
+        // Each name in the data folder, waiting out the core letting go of it.
+        static async Task Forget(string[] names)
+        {
+            foreach (var name in names)
+            {
+                var path = Path.Combine(DataDirectory, name);
+                for (var attempt = 0; attempt < 10; attempt++)
+                {
+                    try
+                    {
+                        if (Directory.Exists(path)) Directory.Delete(path, recursive: true);   // the caches
+                        else File.Delete(path);                                                 // the stores and logs
+                        break;
+                    }
+                    catch (IOException) { await Task.Delay(200); }   // the core is still letting go of it
+                    catch (UnauthorizedAccessException) { break; }
+                }
+            }
+        }
     }
+
+    /// <summary>
+    /// What a logout takes with it, asked for or not: the session, the chat store, and the caches the
+    /// messages filled (attachments, pictures, map tiles). ui.json stays — window, theme and choices —
+    /// and the window drops the favourite chats from it.
+    /// </summary>
+    private static readonly string[] Forgotten =
+    [
+        "whatsapp.db", "whatsapp.db-shm", "whatsapp.db-wal",
+        "wafluent.db", "wafluent.db-shm", "wafluent.db-wal",
+        "media", "avatars", "maps", "tiles",
+    ];
+
+    /// <summary>
+    /// The logs name chats, so your own logout takes them too. A logout nobody asked for keeps them:
+    /// they are the only account of why it happened.
+    /// </summary>
+    private static readonly string[] Logs = ["app.log", "crash.log", "core.log", "core.previous.log"];
+
+    /// <summary>You pressed Log out (as opposed to the phone unlinking this PC).</summary>
+    private volatile bool _userLoggedOut;
 
     /// <summary>The core said it was logged out (it ends itself next).</summary>
     private volatile bool _loggedOut;
