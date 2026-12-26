@@ -33,13 +33,13 @@ public sealed partial class MainWindow
         }
         catch (UnauthorizedAccessException)
         {
-            ShowToast(false, "Microphone access is off: Settings › Privacy › Microphone › Let desktop apps access your microphone.");
+            ShowToast(false, Helpers.Loc.T("text.microphoneAccessIsOff"));
             return;
         }
         catch (Exception ex)
         {
             Helpers.AppLog.Write("starting a voice recording failed", ex);
-            ShowToast(false, "No microphone was found.");
+            ShowToast(false, Helpers.Loc.T("text.noMicrophoneWasFound"));
             return;
         }
         _recorder = recorder;
@@ -79,11 +79,11 @@ public sealed partial class MainWindow
             };
             menu.Items.Add(item);
         }
-        Add("", "Default microphone");
+        Add("", Helpers.Loc.T("text.defaultMicrophone"));
         if (devices.Count > 0) menu.Items.Add(new MenuFlyoutSeparator());
         foreach (var (id, name) in devices) Add(id, name);
         if (devices.Count == 0)
-            menu.Items.Add(new MenuFlyoutItem { Text = "No microphones found", IsEnabled = false });
+            menu.Items.Add(new MenuFlyoutItem { Text = Helpers.Loc.T("text.noMicrophonesFound"), IsEnabled = false });
         menu.ShowAt(MicDeviceButton);
     }
 
@@ -119,7 +119,7 @@ public sealed partial class MainWindow
         r.TogglePause();
         SendRecordingPresence(!r.IsPaused);
         RecordingPauseIcon.Glyph = r.IsPaused ? "\uE720" : "\uE769";   // mic to carry on, pause to stop for a moment
-        ToolTipService.SetToolTip(RecordingPause, r.IsPaused ? "Resume" : "Pause");
+        ToolTipService.SetToolTip(RecordingPause, r.IsPaused ? Helpers.Loc.T("text.resume") : Helpers.Loc.T("text.pause"));
     }
 
     /// <summary>"recording audio…" in the chat you're recording for (even after you've switched away).</summary>
@@ -152,7 +152,7 @@ public sealed partial class MainWindow
         {
             if (await recorder.FinishAsync() is not var (path, seconds, waveform))
             {
-                ShowToast(false, "Too short to send.");
+                ShowToast(false, Helpers.Loc.T("text.tooShortToSend"));
                 return;
             }
             ViewModel.SendVoice(path, seconds, waveform);
@@ -161,7 +161,7 @@ public sealed partial class MainWindow
         catch (Exception ex)
         {
             Helpers.AppLog.Write("encoding a voice note failed", ex);
-            ShowToast(false, "The voice message couldn't be saved.");
+            ShowToast(false, Helpers.Loc.T("text.theVoiceMessageCouldntBeSaved"));
         }
     }
 }

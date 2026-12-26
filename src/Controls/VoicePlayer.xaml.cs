@@ -100,7 +100,7 @@ public sealed partial class VoicePlayer : UserControl
         PlayIcon.Visibility = !m.MediaFailed && !m.IsMediaLoading && !playing ? Visibility.Visible : Visibility.Collapsed;
         PauseIcon.Visibility = playing ? Visibility.Visible : Visibility.Collapsed;
         WarningIcon.Visibility = m.MediaFailed ? Visibility.Visible : Visibility.Collapsed;
-        ToolTipService.SetToolTip(PlayButton, m.MediaFailed ? "Couldn't download this voice message" : null);
+        ToolTipService.SetToolTip(PlayButton, m.MediaFailed ? Helpers.Loc.T("text.couldntDownloadThisVoiceMessage") : null);
 
         var duration = isCurrent ? AudioPlayback.Duration : TimeSpan.FromSeconds(m.Seconds);
         var position = isCurrent ? AudioPlayback.Position : TimeSpan.Zero;

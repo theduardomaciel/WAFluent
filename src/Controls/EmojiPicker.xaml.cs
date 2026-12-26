@@ -63,7 +63,7 @@ public sealed partial class EmojiPicker : UserControl
 
     private void BuildTabs()
     {
-        AddTab(new FontIcon { Glyph = "\uE81C", FontSize = 16 }, RecentTab, "Recent");
+        AddTab(new FontIcon { Glyph = "\uE81C", FontSize = 16 }, RecentTab, Helpers.Loc.T("text.recent"));
         for (var i = 0; i < TabFaces.Length; i++)
             AddTab(new TextBlock { Text = TabFaces[i], FontSize = 19, FontFamily = EmojiFont }, i, EmojiData.TabNames[i]);
 
@@ -90,7 +90,7 @@ public sealed partial class EmojiPicker : UserControl
         var entries = tab == RecentTab
             ? (Settings?.RecentEmoji ?? []).Select(EmojiData.Find).OfType<EmojiEntry>().ToList()
             : EmojiData.InTab(tab).ToList();
-        SectionTitle.Text = tab == RecentTab ? "Recent" : EmojiData.TabNames[tab];
+        SectionTitle.Text = tab == RecentTab ? Helpers.Loc.T("text.recent") : EmojiData.TabNames[tab];
         Show(entries, tab == RecentTab ? Settings?.RecentEmoji : null);
         MarkTab(tab);
     }
@@ -122,7 +122,7 @@ public sealed partial class EmojiPicker : UserControl
             Glyph = exact is not null ? exact[i] : PreferredTone(e),
         }).ToList();
         EmptyText.Visibility = entries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        EmptyText.Text = _tab == RecentTab && SearchBox.Text.Length == 0 ? "Emoji you use show up here" : "No emoji found";
+        EmptyText.Text = _tab == RecentTab && SearchBox.Text.Length == 0 ? Helpers.Loc.T("text.emojiYouUseShowUpHere") : Helpers.Loc.T("text.noEmojiFound");
         Scroller.ChangeView(null, 0, null, disableAnimation: true);
     }
 
@@ -142,7 +142,7 @@ public sealed partial class EmojiPicker : UserControl
         HideTones();
         _tab = int.MaxValue;   // "search results"
         MarkTab(null);
-        SectionTitle.Text = "Search results";
+        SectionTitle.Text = Helpers.Loc.T("text.searchResults");
         Show(EmojiData.Search(query), null);
     }
 

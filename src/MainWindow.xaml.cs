@@ -1059,10 +1059,10 @@ public sealed partial class MainWindow : Window
         if (_core is not null)
         {
             if (!CoreClient.IsAvailable)
-                ViewModel.ReportError($"The WhatsApp connection ({CoreClient.ExecutablePath}) is missing. Rebuild WAFluent. Your login and chats are safe.");
+                ViewModel.ReportError(Helpers.Loc.T("text.theWhatsappConnectionIsMissing", CoreClient.ExecutablePath));
             else
                 try { _core.Start(); SendDownloads(); }
-                catch (Exception e) { ViewModel.ReportError($"Couldn't start the WhatsApp connection: {e.Message}"); }
+                catch (Exception e) { ViewModel.ReportError(Helpers.Loc.T("text.couldntStartTheWhatsappConnection", e.Message)); }
         }
     }
 
@@ -1071,10 +1071,10 @@ public sealed partial class MainWindow : Window
         var dialog = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,
-            Title = "Log out?",
-            Content = "WAFluent will be unlinked from your phone and the chats saved on this PC will be removed.",
-            PrimaryButtonText = "Log out",
-            CloseButtonText = "Cancel",
+            Title = Helpers.Loc.T("text.logOutQuestion"),
+            Content = Helpers.Loc.T("text.wAFluentWillBeUnlinked"),
+            PrimaryButtonText = Helpers.Loc.T("text.logOut"),
+            CloseButtonText = Helpers.Loc.T("text.cancel"),
             DefaultButton = ContentDialogButton.None,
         };
         DangerButtons(dialog);
@@ -1105,8 +1105,14 @@ public sealed partial class MainWindow : Window
 
         ListTitle.Text = section switch
         {
-            "Starred" => "Starred messages",
-            "Archived" => "Archived",
+            "Starred" => Helpers.Loc.T("rail.starred"),
+            "Archived" => Helpers.Loc.T("text.archived"),
+            "Chats" => Helpers.Loc.T("rail.chats"),
+            "Calls" => Helpers.Loc.T("rail.calls"),
+            "Status" => Helpers.Loc.T("rail.status"),
+            "Channels" => Helpers.Loc.T("rail.channels"),
+            "Settings" => Helpers.Loc.T("rail.settings"),
+            "Profile" => Helpers.Loc.T("rail.profile"),
             _ => section,
         };
         ViewModel.ShowArchived = section == "Archived";
@@ -1128,7 +1134,7 @@ public sealed partial class MainWindow : Window
         {
             ProfileAvatar.DisplayName = ViewModel.SelfName;
             ProfileAvatar.Source = ViewModel.SelfAvatarPath;
-            ProfileName.Text = ViewModel.SelfName.Length > 0 ? ViewModel.SelfName : "You";
+            ProfileName.Text = ViewModel.SelfName.Length > 0 ? ViewModel.SelfName : Helpers.Loc.T("text.you");
             ProfilePhone.Text = ViewModel.SelfPhone.Length > 0 ? "+" + ViewModel.SelfPhone.TrimStart('+') : "";
             LogoutButton.Visibility = ViewModel.IsLive ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -1149,9 +1155,9 @@ public sealed partial class MainWindow : Window
         SectionPlaceholder.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         (SectionPlaceholderIcon.Glyph, SectionPlaceholderText.Text) = section switch
         {
-            "Starred" => (Glyphs.Star, "No starred messages"),
-            "Archived" => (Glyphs.Archive, "No archived chats"),
-            "Profile" => (Glyphs.Contact, "Your profile appears here once linked"),
+            "Starred" => (Glyphs.Star, Helpers.Loc.T("text.noStarredMessages")),
+            "Archived" => (Glyphs.Archive, Helpers.Loc.T("text.noArchivedChats")),
+            "Profile" => (Glyphs.Contact, Helpers.Loc.T("text.yourProfileAppearsHereOnceLinked")),
             _ => ("", ""),
         };
     }

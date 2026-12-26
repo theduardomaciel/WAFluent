@@ -59,8 +59,8 @@ public sealed partial class MainWindow
         };
         EnsureContacts();
         BuildNumberPad(CallNumberPad, CallNumberBox);
-        CallsTiles.Children.Add(ActionButton("\uE71B", "New call link", NewCallLink));
-        CallsTiles.Children.Add(ActionButton("\uE75F", "Call a number", () => ShowCallsPage(CallsPage.Number)));
+        CallsTiles.Children.Add(ActionButton("\uE71B", Helpers.Loc.T("text.newCallLink"), NewCallLink));
+        CallsTiles.Children.Add(ActionButton("\uE75F", Helpers.Loc.T("text.callANumber"), () => ShowCallsPage(CallsPage.Number)));
     }
 
     /// <summary>The rail's Calls was picked (or left).</summary>
@@ -130,7 +130,7 @@ public sealed partial class MainWindow
         var searching = CallsSearch.Text.Trim().Length > 0;
         CallsRecentTitle.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         CallsEmpty.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        CallsEmpty.Text = searching ? "No calls found." : "No recent calls.\nCalls you make or get on your phone and on this PC show here.";
+        CallsEmpty.Text = searching ? Helpers.Loc.T("text.noCallsFound") : Helpers.Loc.T("text.noRecentCalls");
         if (_callInfo is not null) ShowCallInfo(_callInfo);   // its list of calls may have changed
     }
 
@@ -148,7 +148,7 @@ public sealed partial class MainWindow
         if (sender is not FrameworkElement { Tag: CallRow row } element) return;
         e.Handled = true;
         var menu = new MenuFlyout();
-        var remove = new MenuFlyoutItem { Text = "Remove from call log", Icon = new FontIcon { Glyph = "\uE74D" } };
+        var remove = new MenuFlyoutItem { Text = Helpers.Loc.T("text.removeFromCallLog"), Icon = new FontIcon { Glyph = "\uE74D" } };
         remove.Click += (_, _) => ViewModel.DeleteCalls(row.Calls);
         menu.Items.Add(remove);
         if (e.TryGetPosition(element, out var point)) menu.ShowAt(element, point);
@@ -196,8 +196,8 @@ public sealed partial class MainWindow
                 Content = new FontIcon { Glyph = "\uE711", FontSize = 11 },
                 VerticalAlignment = VerticalAlignment.Center,
             };
-            ToolTipService.SetToolTip(drop, "Remove from Favourites");
-            AutomationProperties.SetName(drop, $"Remove {chat.Name} from Favourites");
+            ToolTipService.SetToolTip(drop, Helpers.Loc.T("text.removeFromFavourites"));
+            AutomationProperties.SetName(drop, Helpers.Loc.T("text.removeNameFromFavourites", chat.Name));
             drop.Click += (_, _) => remove();
             Grid.SetColumn(drop, 2);
             grid.Children.Add(drop);
@@ -222,7 +222,7 @@ public sealed partial class MainWindow
         disc.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse { Fill = Themed.Brush("ChatAccentBrush") });
         disc.Children.Add(new FontIcon { Glyph = "\uE8FA", FontSize = 20, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x0B, 0x14, 0x1A)) });
         content.Children.Add(disc);
-        content.Children.Add(new TextBlock { Text = "Add favourite", FontSize = 15, VerticalAlignment = VerticalAlignment.Center });
+        content.Children.Add(new TextBlock { Text = Helpers.Loc.T("text.addFavourite"), FontSize = 15, VerticalAlignment = VerticalAlignment.Center });
         var row = new Button
         {
             Content = content,
@@ -263,7 +263,7 @@ public sealed partial class MainWindow
         if (FavouritesRows.Children.Count == 0)
             FavouritesRows.Children.Add(new TextBlock
             {
-                Text = "No favourites yet. Add people or groups with +.",
+                Text = Helpers.Loc.T("text.noFavouritesYet"),
                 Margin = new Thickness(12, 40, 12, 0),
                 TextWrapping = TextWrapping.Wrap,
                 TextAlignment = TextAlignment.Center,
@@ -284,10 +284,10 @@ public sealed partial class MainWindow
         _callsPage = page;
         CallsSubTitle.Text = page switch
         {
-            CallsPage.Number => "Phone number",
-            CallsPage.NewCall => "New call",
-            CallsPage.AddFavourites => "Add to Favourites",
-            _ => "Favourites",
+            CallsPage.Number => Helpers.Loc.T("text.phoneNumber"),
+            CallsPage.NewCall => Helpers.Loc.T("text.newCall"),
+            CallsPage.AddFavourites => Helpers.Loc.T("text.addToFavourites"),
+            _ => Helpers.Loc.T("text.favourites"),
         };
         var picking = page is CallsPage.NewCall or CallsPage.AddFavourites;
         CallsNumberPage.Visibility = page == CallsPage.Number ? Visibility.Visible : Visibility.Collapsed;
@@ -350,7 +350,7 @@ public sealed partial class MainWindow
                 Name = c.Name,
                 Phone = ContactPhone(c),
                 ChatId = c.Id,
-                Subtitle = c.IsGroup ? "Group" : c.PhoneCode.Length > 0 ? $"{c.PhoneCode} {c.PhoneNational}" : "",
+                Subtitle = c.IsGroup ? Helpers.Loc.T("text.group") : c.PhoneCode.Length > 0 ? $"{c.PhoneCode} {c.PhoneNational}" : "",
                 AvatarPath = c.AvatarPath,
                 Chat = c,
             })
@@ -360,7 +360,7 @@ public sealed partial class MainWindow
                                     || (digits.Length > 2 && r.Phone.Contains(digits))).ToList();
         CallsPickList.ItemsSource = shown;
         CallsPickEmpty.Visibility = shown.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        CallsPickEmpty.Text = query.Length > 0 ? "Nobody found." : _callsPage == CallsPage.AddFavourites ? "Everyone is a favourite already." : "No saved contacts yet.";
+        CallsPickEmpty.Text = query.Length > 0 ? Helpers.Loc.T("text.nobodyFound") : _callsPage == CallsPage.AddFavourites ? Helpers.Loc.T("text.everyoneIsAFavouriteAlready") : Helpers.Loc.T("text.noSavedContactsYet");
         CallsPickDone.Visibility = Visibility.Collapsed;
     }
 
@@ -382,14 +382,14 @@ public sealed partial class MainWindow
     {
         var picked = CallsPickList.SelectedItems.Count;
         CallsPickDone.Visibility = picked > 0 && _callsPage == CallsPage.AddFavourites ? Visibility.Visible : Visibility.Collapsed;
-        CallsPickDone.Content = picked > 1 ? $"Add {picked} to Favourites" : "Add to Favourites";
+        CallsPickDone.Content = picked > 1 ? Helpers.Loc.T("text.addToFavouritesCount", picked) : Helpers.Loc.T("text.addToFavourites");
     }
 
     private void CallsPickDone_Click(object sender, RoutedEventArgs e)
     {
         var picked = CallsPickList.SelectedItems.OfType<ContactRow>().Select(r => r.Chat).OfType<Chat>().ToList();
         foreach (var chat in picked.Where(c => !c.IsFavourite)) ViewModel.ToggleFavourite(chat);
-        if (picked.Count > 0) ShowToast(true, "Added to Favourites list");
+        if (picked.Count > 0) ShowToast(true, Helpers.Loc.T("text.addedToFavouritesList"));
         if (_addingFromFavourites) ShowCallsPage(CallsPage.Favourites);
         else CloseCallsPage();
     }
@@ -408,7 +408,7 @@ public sealed partial class MainWindow
     {
         if (!ViewModel.IsLive)
         {
-            ShowToast(false, "Calling a number needs your phone linked.");
+            ShowToast(false, Helpers.Loc.T("text.callingANumberNeedsYour"));
             return;
         }
         _numberCall = (video, DateTime.Now.AddSeconds(20));
@@ -440,9 +440,9 @@ public sealed partial class MainWindow
 
         CallInfoActions.Children.Clear();
         if (target.Chat is not null || target.ChatId.Length > 0)
-            CallInfoActions.Children.Add(ActionButton("", "Message", () => MessageTarget(target)));
-        CallInfoActions.Children.Add(ActionButton(Glyphs.Phone, "Voice", () => CallTargetNow(target, video: false)));
-        CallInfoActions.Children.Add(ActionButton(Glyphs.VideoCall, "Video", () => CallTargetNow(target, video: true)));
+            CallInfoActions.Children.Add(ActionButton("", Helpers.Loc.T("text.message"), () => MessageTarget(target)));
+        CallInfoActions.Children.Add(ActionButton(Glyphs.Phone, Helpers.Loc.T("text.voice"), () => CallTargetNow(target, video: false)));
+        CallInfoActions.Children.Add(ActionButton(Glyphs.VideoCall, Helpers.Loc.T("text.video"), () => CallTargetNow(target, video: true)));
 
         // Their calls, newest first, under each day.
         CallInfoEntries.Children.Clear();
@@ -478,13 +478,13 @@ public sealed partial class MainWindow
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.Children.Add(new FontIcon { Glyph = call.Video ? Glyphs.VideoCall : Glyphs.Phone, FontSize = 16, VerticalAlignment = VerticalAlignment.Center, Foreground = Ui.CallBrush(missed) });
         var text = new StackPanel { Spacing = 1 };
-        text.Children.Add(new TextBlock { Text = $"{CallRow.Kind(call)} {(call.Video ? "video" : "voice")} call", Foreground = missed ? Ui.CallBrush(true) : Themed.Brush("TextFillColorPrimaryBrush") });
+        text.Children.Add(new TextBlock { Text = Helpers.Loc.T("text.callLine", CallRow.Kind(call), Helpers.Loc.T(call.Video ? "text.video" : "text.voice")), Foreground = missed ? Ui.CallBrush(true) : Themed.Brush("TextFillColorPrimaryBrush") });
         text.Children.Add(new TextBlock { Text = Format.Clock(when), FontSize = 12, Foreground = Themed.Brush("TextFillColorSecondaryBrush") });
         Grid.SetColumn(text, 1);
         row.Children.Add(text);
         var detail = call.Duration > 0 ? Format.Duration(TimeSpan.FromSeconds(call.Duration))
             : call.Result == "connected" ? ""
-            : call.Incoming ? "" : "Not answered";
+            : call.Incoming ? "" : Helpers.Loc.T("text.notAnswered");
         var trailing = new TextBlock { Text = detail, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Foreground = Themed.Brush("TextFillColorSecondaryBrush") };
         Grid.SetColumn(trailing, 2);
         row.Children.Add(trailing);
@@ -513,14 +513,14 @@ public sealed partial class MainWindow
         // A call that had several people outside a group: there's no one chat to ring again.
         if (target.IsGroup && target.Chat is not { IsGroup: true })
         {
-            ShowToast(false, "That call had several people. Start one from a group chat to ring them together.");
+            ShowToast(false, Helpers.Loc.T("text.thatCallHadSeveralPeople"));
             return;
         }
         // Someone called before there's a chat with them: just enough of one for the call window.
         var chat = target.Chat ?? ViewModel.ChatById(target.ChatId) ?? new Chat { Id = target.ChatId, Name = target.Name, AvatarPath = target.Avatar };
         if (chat.Id.Length == 0 && ViewModel.IsLive)
         {
-            ShowToast(false, "This person's number isn't known yet.");
+            ShowToast(false, Helpers.Loc.T("text.thisPersonsNumber"));
             return;
         }
         StartCallWith(chat, video);
@@ -539,22 +539,22 @@ public sealed partial class MainWindow
     {
         if (!ViewModel.IsLive && !demo)
         {
-            ShowToast(false, "Call links need your phone linked.");
+            ShowToast(false, Helpers.Loc.T("text.callLinksNeedYourPhoneLinked"));
             return;
         }
         var kind = new ComboBox { MinWidth = 110, VerticalAlignment = VerticalAlignment.Center };
-        kind.Items.Add("Voice");
-        kind.Items.Add("Video");
+        kind.Items.Add(Helpers.Loc.T("text.voice"));
+        kind.Items.Add(Helpers.Loc.T("text.video"));
         kind.SelectedIndex = 0;
-        var link = new TextBox { IsReadOnly = true, PlaceholderText = "Creating the link…", VerticalAlignment = VerticalAlignment.Center };
+        var link = new TextBox { IsReadOnly = true, PlaceholderText = Helpers.Loc.T("text.creatingTheLink"), VerticalAlignment = VerticalAlignment.Center };
         var copy = new Button
         {
             Style = (Style)Application.Current.Resources["IconButtonStyle"],
             Content = new FontIcon { Glyph = "\uE8C8", FontSize = 15 },
             IsEnabled = false,
         };
-        ToolTipService.SetToolTip(copy, "Copy link");
-        AutomationProperties.SetName(copy, "Copy link");
+        ToolTipService.SetToolTip(copy, Helpers.Loc.T("text.copyLink"));
+        AutomationProperties.SetName(copy, Helpers.Loc.T("text.copyLink"));
         var line = new Grid { ColumnSpacing = 8 };
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -569,19 +569,19 @@ public sealed partial class MainWindow
         body.Children.Add(line);
         body.Children.Add(new TextBlock
         {
-            Text = "Anyone with WhatsApp can use this link to join this call. Only share it with people you trust.",
+            Text = Helpers.Loc.T("text.anyoneWithWhatsAppCan"),
             TextWrapping = TextWrapping.Wrap,
             Foreground = Themed.Brush("TextFillColorSecondaryBrush"),
         });
         var dialog = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,
-            Title = "New call link",
+            Title = Helpers.Loc.T("text.newCallLink"),
             Content = body,
-            PrimaryButtonText = "Share",
-            SecondaryButtonText = "Join call",
+            PrimaryButtonText = Helpers.Loc.T("text.share"),
+            SecondaryButtonText = Helpers.Loc.T("text.joinCall"),
             IsSecondaryButtonEnabled = false,
-            CloseButtonText = "Close",
+            CloseButtonText = Helpers.Loc.T("text.close"),
             DefaultButton = ContentDialogButton.Primary,
             IsPrimaryButtonEnabled = false,
             RequestedTheme = Root.ActualTheme,
@@ -605,7 +605,7 @@ public sealed partial class MainWindow
             var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
             data.SetText(link.Text);
             Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
-            ShowToast(true, "Link copied");
+            ShowToast(true, Helpers.Loc.T("text.linkCopied"));
         };
         kind.SelectionChanged += (_, _) => Ask();
         ViewModel.CallLinkReceived += Got;
@@ -614,7 +614,7 @@ public sealed partial class MainWindow
         try { result = await dialog.ShowAsync(); }
         finally { ViewModel.CallLinkReceived -= Got; }
         if (link.Text.Length == 0) return;
-        if (result == ContentDialogResult.Primary) SendTextToChats("Share call link with", link.Text);
+        if (result == ContentDialogResult.Primary) SendTextToChats(Helpers.Loc.T("text.shareCallLinkWith"), link.Text);
         else if (result == ContentDialogResult.Secondary) JoinCallLink(link.Text);
     }
 
@@ -625,7 +625,7 @@ public sealed partial class MainWindow
         _sendText = text;
         _meRow = null;
         ContactsTitle.Text = title;
-        AutomationProperties.SetName(ContactsSend, "Send");
+        AutomationProperties.SetName(ContactsSend, Helpers.Loc.T("text.send"));
         _contacts = ViewModel.ForwardTargets()
             .Select(c => new ContactRow
             {

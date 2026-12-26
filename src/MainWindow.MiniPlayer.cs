@@ -38,7 +38,7 @@ public sealed partial class MainWindow
         {
             _miniMessage = m;
             _miniChat = ViewModel.ChatOf(m) ?? ViewModel.SelectedChat;
-            MiniName.Text = m.IsOutgoing ? "You" : m.SenderName.Length > 0 ? m.SenderName : _miniChat?.Name ?? "Voice message";
+            MiniName.Text = m.IsOutgoing ? "You" : m.SenderName.Length > 0 ? m.SenderName : _miniChat?.Name ?? Helpers.Loc.T("text.voiceMessage");
         }
         MiniPlayer.Visibility = _miniChat is not null && _miniChat != ViewModel.SelectedChat ? Visibility.Visible : Visibility.Collapsed;
         if (MiniPlayer.Visibility != Visibility.Visible) return;

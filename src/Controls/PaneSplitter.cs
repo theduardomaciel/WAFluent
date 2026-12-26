@@ -42,7 +42,7 @@ public sealed partial class PaneSplitter : Grid
         };
         _line.Fill = Helpers.Themed.Brush("AccentFillColorDefaultBrush");
         Children.Add(_line);
-        AutomationProperties.SetName(this, "Resize chat list");
+        AutomationProperties.SetName(this, Helpers.Loc.T("text.resizeChatList"));
 
         PointerEntered += (_, _) =>
         {

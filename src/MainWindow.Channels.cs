@@ -141,7 +141,7 @@ public sealed partial class MainWindow
         ChannelFollowButton.Visibility = channel.Followed ? Visibility.Collapsed : Visibility.Visible;
         ChannelMuteButton.Visibility = ChannelUnfollowItem.Visibility = channel.Followed ? Visibility.Visible : Visibility.Collapsed;
         ChannelMuteIcon.Glyph = channel.Muted ? BellOffGlyph : BellGlyph;
-        ToolTipService.SetToolTip(ChannelMuteButton, channel.Muted ? "Unmute" : "Mute");
+        ToolTipService.SetToolTip(ChannelMuteButton, channel.Muted ? Helpers.Loc.T("text.unmute") : Helpers.Loc.T("text.mute"));
     }
 
     private void ChannelFollow_Click(object sender, RoutedEventArgs e)
@@ -187,7 +187,7 @@ public sealed partial class MainWindow
                 BorderBrush = Themed.Brush(mine ? "ChatAccentBrush" : "ControlStrokeColorDefaultBrush"),
                 Background = mine ? Themed.Brush("SubtleFillColorSecondaryBrush") : new SolidColorBrush(Microsoft.UI.Colors.Transparent),
             };
-            AutomationProperties.SetName(button, mine ? $"Take back {emoji}" : $"React with {emoji}");
+            AutomationProperties.SetName(button, mine ? Helpers.Loc.T("text.takeBack", emoji) : Helpers.Loc.T("text.reactWith", emoji));
             var choice = mine ? post.MyReaction : emoji;
             button.Click += (_, _) =>
             {
@@ -199,7 +199,7 @@ public sealed partial class MainWindow
         }
         var total = post.PostReactions.Sum(r => r.Count);
         var content = new StackPanel { Spacing = 12, Width = 380 };
-        content.Children.Add(new TextBlock { Text = total == 1 ? "1 reaction" : $"{total:N0} reactions", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Themed.Brush("TextFillColorSecondaryBrush") });
+        content.Children.Add(new TextBlock { Text = total == 1 ? Helpers.Loc.T("text.oneReaction") : Helpers.Loc.T("text.reactions", total.ToString("N0")), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Themed.Brush("TextFillColorSecondaryBrush") });
         content.Children.Add(chips);
         flyout.Content = content;
         flyout.ShowAt(pill);
@@ -284,7 +284,7 @@ public sealed partial class MainWindow
         if (ViewModel.ChannelResults is { } results)
         {
             foreach (var channel in results) ChannelRows.Add(CachedChannelRow(channel));
-            if (results.Count == 0) ChannelRows.Add(ChannelNote("No channels found."));
+            if (results.Count == 0) ChannelRows.Add(ChannelNote(Helpers.Loc.T("text.noChannelsFound")));
             return;
         }
         foreach (var channel in ViewModel.Channels) ChannelRows.Add(CachedChannelRow(channel));
@@ -292,7 +292,7 @@ public sealed partial class MainWindow
         {
             ChannelRows.Add(_channelsFindTitle ??= new TextBlock
             {
-                Text = "Find channels to follow",
+                Text = Helpers.Loc.T("text.findChannelsToFollow"),
                 FontSize = 14,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 Margin = new Thickness(14, 18, 0, 6),
@@ -302,7 +302,7 @@ public sealed partial class MainWindow
         }
         else if (ViewModel.Channels.Count == 0)
         {
-            ChannelRows.Add(ChannelNote(ViewModel.IsLive ? "Loading channels…" : "No channels."));
+            ChannelRows.Add(ChannelNote(ViewModel.IsLive ? Helpers.Loc.T("text.loadingChannels") : Helpers.Loc.T("text.noChannels")));
         }
     }
 
@@ -380,14 +380,14 @@ public sealed partial class MainWindow
         {
             var follow = new Button
             {
-                Content = "Follow",
+                Content = Helpers.Loc.T("text.follow"),
                 Padding = new Thickness(16, 5, 16, 6),
                 CornerRadius = new CornerRadius(16),
                 VerticalAlignment = VerticalAlignment.Center,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 Foreground = Themed.Brush("ChatAccentTextBrush"),
             };
-            AutomationProperties.SetName(follow, $"Follow {channel.Name}");
+            AutomationProperties.SetName(follow, Helpers.Loc.T("text.followName", channel.Name));
             follow.Click += (_, _) => ViewModel.ChannelAction(channel, "follow");
             Grid.SetColumn(follow, 2);
             grid.Children.Add(follow);
@@ -404,17 +404,17 @@ public sealed partial class MainWindow
         row.Click += (_, _) => ViewModel.OpenChannel(channel);
         // Right-click: put it away, or stop (or start) following it.
         var menu = new MenuFlyout();
-        var close = new MenuFlyoutItem { Text = "Close channel", Icon = new FontIcon { Glyph = char.ConvertFromUtf32(0xE711) } };
+        var close = new MenuFlyoutItem { Text = Helpers.Loc.T("text.closeChannel"), Icon = new FontIcon { Glyph = char.ConvertFromUtf32(0xE711) } };
         menu.Opening += (_, _) => close.IsEnabled = ViewModel.SelectedChat?.Id == channel.Id;
         close.Click += (_, _) => ViewModel.CloseChannel();
         menu.Items.Add(close);
         if (channel.Followed)
         {
-            var mute = new MenuFlyoutItem { Text = channel.Muted ? "Unmute" : "Mute", Icon = new FontIcon { Glyph = channel.Muted ? BellGlyph : BellOffGlyph } };
+            var mute = new MenuFlyoutItem { Text = channel.Muted ? Helpers.Loc.T("text.unmute") : Helpers.Loc.T("text.mute"), Icon = new FontIcon { Glyph = channel.Muted ? BellGlyph : BellOffGlyph } };
             mute.Click += (_, _) => ViewModel.ChannelAction(channel, channel.Muted ? "unmute" : "mute");
             menu.Items.Add(mute);
         }
-        var toggle = new MenuFlyoutItem { Text = channel.Followed ? "Unfollow" : "Follow", Icon = new FontIcon { Glyph = char.ConvertFromUtf32(channel.Followed ? 0xF3B1 : 0xE710) } };
+        var toggle = new MenuFlyoutItem { Text = channel.Followed ? Helpers.Loc.T("text.unfollow") : Helpers.Loc.T("text.follow"), Icon = new FontIcon { Glyph = char.ConvertFromUtf32(channel.Followed ? 0xF3B1 : 0xE710) } };
         toggle.Click += (_, _) =>
         {
             if (channel.Followed && ViewModel.SelectedChat?.Id == channel.Id) ViewModel.CloseChannel();

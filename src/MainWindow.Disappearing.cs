@@ -25,7 +25,7 @@ public sealed partial class MainWindow
         GalleryView.Visibility = Visibility.Collapsed;
         ChatStarredView.Visibility = Visibility.Collapsed;
         DisappearingView.Visibility = Visibility.Visible;
-        InfoTitle.Text = "Disappearing messages";
+        InfoTitle.Text = Helpers.Loc.T("text.disappearingMessages");
         InfoCloseIcon.Glyph = "\uE72B";   // back to Contact info
         ShowDisappearingChoice();
     }

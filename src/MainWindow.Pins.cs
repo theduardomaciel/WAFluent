@@ -66,9 +66,9 @@ public sealed partial class MainWindow
         e.Handled = true;
         var pin = chat.Pins[chat.PinIndex];
         var menu = new MenuFlyout();
-        var go = new MenuFlyoutItem { Text = "Go to message", Icon = new FontIcon { Glyph = "\uE8A7" } };
+        var go = new MenuFlyoutItem { Text = Helpers.Loc.T("text.goToMessage"), Icon = new FontIcon { Glyph = "\uE8A7" } };
         go.Click += (_, _) => ViewModel.Reveal(pin.Id, pin.Ts);
-        var unpin = new MenuFlyoutItem { Text = "Unpin", Icon = Icon(Glyphs.Unpin) };
+        var unpin = new MenuFlyoutItem { Text = Helpers.Loc.T("text.unpin"), Icon = Icon(Glyphs.Unpin) };
         unpin.Click += (_, _) =>
         {
             var message = ViewModel.SelectedChat?.Messages.FirstOrDefault(m => m.Id == pin.Id)
@@ -85,17 +85,17 @@ public sealed partial class MainWindow
     private async Task ChoosePinAsync(Message m)
     {
         var choices = new RadioButtons { SelectedIndex = 1, Margin = new Thickness(0, 6, 0, 0) };
-        foreach (var text in new[] { "24 hours", "7 days", "30 days" }) choices.Items.Add(text);
+        foreach (var text in new[] { Helpers.Loc.T("text.twentyFourHours"), Helpers.Loc.T("text.sevenDays"), Helpers.Loc.T("text.thirtyDays") }) choices.Items.Add(text);
         var content = new StackPanel { Spacing = 8 };
-        content.Children.Add(new TextBlock { Text = "You can unpin at any time.", TextWrapping = TextWrapping.Wrap });
+        content.Children.Add(new TextBlock { Text = Helpers.Loc.T("text.youCanUnpinAtAnyTime"), TextWrapping = TextWrapping.Wrap });
         content.Children.Add(choices);
         var dialog = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,
-            Title = "Choose how long your pin lasts",
+            Title = Helpers.Loc.T("text.chooseHowLongYourPinLasts"),
             Content = content,
-            PrimaryButtonText = "Pin",
-            CloseButtonText = "Cancel",
+            PrimaryButtonText = Helpers.Loc.T("text.pin"),
+            CloseButtonText = Helpers.Loc.T("text.cancel"),
             DefaultButton = ContentDialogButton.Primary,
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
@@ -105,10 +105,10 @@ public sealed partial class MainWindow
             var replace = new ContentDialog
             {
                 XamlRoot = Content.XamlRoot,
-                Title = "Replace oldest pin?",
-                Content = new TextBlock { Text = "Your new pin will replace the oldest one.", TextWrapping = TextWrapping.Wrap },
-                PrimaryButtonText = "Continue",
-                CloseButtonText = "Cancel",
+                Title = Helpers.Loc.T("text.replaceOldestPin"),
+                Content = new TextBlock { Text = Helpers.Loc.T("text.yourNewPinWillReplaceTheOldestOne"), TextWrapping = TextWrapping.Wrap },
+                PrimaryButtonText = Helpers.Loc.T("text.continue"),
+                CloseButtonText = Helpers.Loc.T("text.cancel"),
                 DefaultButton = ContentDialogButton.Primary,
             };
             if (await replace.ShowAsync() != ContentDialogResult.Primary) return;

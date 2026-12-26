@@ -223,7 +223,7 @@ public sealed partial class MainWindow
         Grid.SetRowSpan(VideoViewer, on ? 2 : 1);
         VideoCloseButton.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
         VideoFullScreenIcon.Glyph = on ? "\uE73F" : "\uE740";
-        ToolTipService.SetToolTip(VideoFullScreenButton, on ? "Exit full screen (F)" : "Full screen (F)");
+        ToolTipService.SetToolTip(VideoFullScreenButton, on ? Helpers.Loc.T("text.exitFullScreenF") : Helpers.Loc.T("text.fullScreenF"));
         DispatcherQueue.TryEnqueue(FitVideo);
     }
 

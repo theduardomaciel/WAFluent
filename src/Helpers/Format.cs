@@ -23,13 +23,13 @@ public static class Format
     /// <summary>A disappearing-messages timer in words: "Off", "24 hours", "7 days", "90 days".</summary>
     public static string EphemeralText(int seconds) => seconds switch
     {
-        <= 0 => "Off",
-        86_400 => "24 hours",
-        604_800 => "7 days",
-        7_776_000 => "90 days",
-        var s when s % 86_400 == 0 => $"{s / 86_400} days",
-        var s when s >= 3_600 => $"{s / 3_600} hours",
-        var s => $"{Math.Max(1, s / 60)} minutes",
+        <= 0 => Loc.T("settings.off"),
+        86_400 => Loc.T("text.twentyFourHours"),
+        604_800 => Loc.T("text.sevenDays"),
+        7_776_000 => Loc.T("text.ninetyDays"),
+        var s when s % 86_400 == 0 => Loc.T("text.days", s / 86_400),
+        var s when s >= 3_600 => Loc.T("text.hours", s / 3_600),
+        var s => Loc.T("text.minutes", Math.Max(1, s / 60)),
     };
 
     /// <summary>Settings › Use 24-hour time: "18:27"; off: "6:27 pm".</summary>
@@ -48,7 +48,7 @@ public static class Format
         if (local == DateTime.MinValue) return "";
         var today = DateTime.Today;
         if (local.Date == today) return Clock(local);
-        if (local.Date == today.AddDays(-1)) return "Yesterday";
+        if (local.Date == today.AddDays(-1)) return Loc.T("text.yesterday");
         if (local.Date > today.AddDays(-7)) return local.ToString("dddd", CultureInfo.CurrentCulture);
         return Date(local);
     }
@@ -57,18 +57,17 @@ public static class Format
     public static string LastSeen(DateTime local)
     {
         if (local == DateTime.MinValue) return "";
-        var day = local.Date == DateTime.Today ? "today"
-                : local.Date == DateTime.Today.AddDays(-1) ? "yesterday"
-                : Date(local);
-        return $"last seen {day} at {Clock(local)}";
+        if (local.Date == DateTime.Today) return Loc.T("text.lastSeenToday", Clock(local));
+        if (local.Date == DateTime.Today.AddDays(-1)) return Loc.T("text.lastSeenYesterday", Clock(local));
+        return Loc.T("text.lastSeenAt", Date(local), Clock(local));
     }
 
     /// <summary>Divider between days in a conversation.</summary>
     public static string DayLabel(DateTime local)
     {
         var today = DateTime.Today;
-        if (local.Date == today) return "Today";
-        if (local.Date == today.AddDays(-1)) return "Yesterday";
+        if (local.Date == today) return Loc.T("text.today");
+        if (local.Date == today.AddDays(-1)) return Loc.T("text.yesterday");
         if (local.Date > today.AddDays(-7)) return local.ToString("dddd", CultureInfo.CurrentCulture);
         return Date(local);
     }
@@ -107,11 +106,11 @@ public static class Format
 
     private static string QuotePreviewRaw(Message m) => m.Kind switch
     {
-        MessageKind.Image => m.HasText ? m.Text : "Photo",
-        MessageKind.Sticker => "Sticker",
-        MessageKind.Voice => m.IsVoiceNote ? $"Voice message ({Duration(TimeSpan.FromSeconds(m.Seconds))})" : "Audio",
+        MessageKind.Image => m.HasText ? m.Text : Loc.T("text.photo"),
+        MessageKind.Sticker => Loc.T("text.sticker"),
+        MessageKind.Voice => m.IsVoiceNote ? Loc.T("text.voiceMessageDuration", Duration(TimeSpan.FromSeconds(m.Seconds))) : Loc.T("text.audio"),
         MessageKind.File => m.FileName,
-        MessageKind.Video => m.HasText ? m.Text : m.IsGif ? "GIF" : m.IsVideoNote ? "Video message" : "Video",
+        MessageKind.Video => m.HasText ? m.Text : m.IsGif ? "GIF" : m.IsVideoNote ? Loc.T("text.videoMessage") : Loc.T("text.video"),
         MessageKind.Location => m.PlaceTitle,
         MessageKind.Contact => m.ContactTitle,
         MessageKind.Poll => m.Text,
@@ -244,11 +243,11 @@ public static class Format
         {
             "connected" when duration > 0 => CallLength(duration),
             "connected" => "",
-            "missed" => "Not answered",
-            "rejected" => "Declined",
-            "elsewhere" => "Answered on another device",
-            "failed" => "Couldn't connect",
-            _ => "No answer",
+            "missed" => Loc.T("text.notAnswered"),
+            "rejected" => Loc.T("text.declined"),
+            "elsewhere" => Loc.T("text.answeredOnAnotherDevice"),
+            "failed" => Loc.T("text.couldntConnect"),
+            _ => Loc.T("text.noAnswer"),
         };
         return (video, result == "missed", detail);
     }
@@ -372,20 +371,20 @@ public static class Format
         var label = dto.Kind switch
         {
             "text" => dto.Text,
-            "image" => Label("📷", "Photo", dto.Text),
-            "video" => Label("🎥", "Video", dto.Text),
+            "image" => Label("📷", Loc.T("text.photo"), dto.Text),
+            "video" => Label("🎥", Loc.T("text.video"), dto.Text),
             "gif" => Label("🎞️", "GIF", dto.Text),
-            "voice" => "🎤 Voice message",
-            "audio" => "🎵 Audio",
-            "sticker" => "💟 Sticker",
-            "location" => Label("📍", "Location", dto.Text),
-            "contact" => Label("👤", "Contact", dto.Text),
-            "poll" => Label("📊", "Poll", dto.Text),
+            "voice" => $"🎤 {Loc.T("text.voiceMessage")}",
+            "audio" => $"🎵 {Loc.T("text.audio")}",
+            "sticker" => $"💟 {Loc.T("text.sticker")}",
+            "location" => Label("📍", Loc.T("text.location"), dto.Text),
+            "contact" => Label("👤", Loc.T("text.contact"), dto.Text),
+            "poll" => Label("📊", Loc.T("text.poll"), dto.Text),
             // WhatsApp never gives a view-once photo, video or voice message to a linked device: its own
             // desktop app says the same in its place.
-            "viewonce" => $"① You {(dto.FromMe ? "sent" : "received")} a view once {dto.Text}. For added privacy, you can only open it on your phone.",
-            "deleted" => dto.FromMe ? "You deleted this message" : "This message was deleted",
-            _ => dto.Text.Length > 0 ? dto.Text : "Unsupported message",
+            "viewonce" => Loc.T(dto.FromMe ? "text.youSentAViewOnce" : "text.youReceivedAViewOnce", dto.Text),
+            "deleted" => Loc.T(dto.FromMe ? "text.youDeletedThisMessage" : "text.thisMessageWasDeleted"),
+            _ => dto.Text.Length > 0 ? dto.Text : Loc.T("text.unsupportedMessage"),
         };
         return Make(MessageKind.Text, label);
     }

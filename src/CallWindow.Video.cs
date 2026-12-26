@@ -34,7 +34,7 @@ public sealed partial class CallWindow
         RemoteVideo.SetMediaPlayer(_remote.Player);
         PreviewImage.Source = _previewSource;
         VideoName.Text = CallerName.Text;
-        VideoRequestText.Text = $"{(Controls.Redact.Enabled ? "They" : CallerName.Text)} asked to switch to a video call";
+        VideoRequestText.Text = Helpers.Loc.T("text.askedToSwitchToAVideo", Controls.Redact.Enabled ? Helpers.Loc.T("text.they") : CallerName.Text);
         _vm.CallVideo += OnVideo;
         _vm.CallVideoState += OnVideoState;
         CameraToggle.IsEnabled = video;
@@ -94,8 +94,8 @@ public sealed partial class CallWindow
             {
                 if (ex is not UnauthorizedAccessException) AppLog.Write("opening the camera for a call failed", ex);
                 VideoNotice(ex is UnauthorizedAccessException
-                    ? "Camera access is off in Windows' privacy settings."
-                    : "The camera couldn't be opened. Another app may be using it.");
+                    ? Helpers.Loc.T("text.cameraAccessIsOff")
+                    : Helpers.Loc.T("text.theCameraCouldntBeOpened"));
                 await CameraOffAsync();
                 return;
             }
@@ -241,7 +241,7 @@ public sealed partial class CallWindow
                 _cameraTold = false;
                 ShowRemote(false);
                 _ = CameraOffAsync();
-                if (state != "ended") VideoNotice(state == "declined" ? "They didn't switch to video." : "Video couldn't be started.");
+                if (state != "ended") VideoNotice(state == "declined" ? Helpers.Loc.T("text.theyDidntSwitchToVideo") : Helpers.Loc.T("text.videoCouldntBeStarted"));
                 break;
         }
     }
@@ -294,8 +294,8 @@ public sealed partial class CallWindow
         if (cameras.Count == 0) return;
         var chosen = cameras.Any(c => c.Id == _ui.CameraId) ? _ui.CameraId : "";
         menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(new MenuFlyoutItem { Text = "Camera", IsEnabled = false });
-        foreach (var (id, name) in cameras.Prepend((Id: "", Name: "Windows' default")))
+        menu.Items.Add(new MenuFlyoutItem { Text = Helpers.Loc.T("text.camera"), IsEnabled = false });
+        foreach (var (id, name) in cameras.Prepend((Id: "", Name: Helpers.Loc.T("text.windowsDefault"))))
         {
             var item = new RadioMenuFlyoutItem { Text = name, GroupName = "camera", IsChecked = id == chosen };
             item.Click += async (_, _) =>

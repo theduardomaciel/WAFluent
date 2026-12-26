@@ -59,44 +59,44 @@ public sealed partial class MainWindow
         var person = !chat.IsGroup;
 
         if (person && !chat.IsSaved)
-            menu.Items.Add(Item("Add to contacts", Glyphs.AddContact, () => OpenNewContact(chat)));
+            menu.Items.Add(Item(Helpers.Loc.T("text.addToContacts"), Glyphs.AddContact, () => OpenNewContact(chat)));
         menu.Items.Add(chat.IsArchived
-            ? Item("Unarchive chat", Glyphs.Archive, () => ViewModel.ChatAction(chat, "unarchive"))
-            : Item("Archive chat", Glyphs.Archive, () => ViewModel.ChatAction(chat, "archive")));
+            ? Item(Helpers.Loc.T("text.unarchiveChat"), Glyphs.Archive, () => ViewModel.ChatAction(chat, "unarchive"))
+            : Item(Helpers.Loc.T("text.archiveChat"), Glyphs.Archive, () => ViewModel.ChatAction(chat, "archive")));
 
         menu.Items.Add(MuteMenu(chat));
 
         if (chat.IsPinned)
-            menu.Items.Add(Item("Unpin chat", Glyphs.Unpin, () => ViewModel.SetPinned(chat, false)));
+            menu.Items.Add(Item(Helpers.Loc.T("text.unpinChat"), Glyphs.Unpin, () => ViewModel.SetPinned(chat, false)));
         else
         {
             var full = ViewModel.PinnedCount >= MaxPinned;
-            menu.Items.Add(Item(full ? $"Pin chat (up to {MaxPinned})" : "Pin chat", Glyphs.Pin, () => ViewModel.SetPinned(chat, true), enabled: !full));
+            menu.Items.Add(Item(full ? Helpers.Loc.T("text.pinChatUpTo", MaxPinned) : Helpers.Loc.T("text.pinChat"), Glyphs.Pin, () => ViewModel.SetPinned(chat, true), enabled: !full));
         }
 
         menu.Items.Add(chat.HasUnread
-            ? Item("Mark as read", Glyphs.MarkRead, () => ViewModel.ChatAction(chat, "markRead"))
-            : Item("Mark as unread", Glyphs.MarkUnread, () => ViewModel.ChatAction(chat, "markUnread")));
+            ? Item(Helpers.Loc.T("text.markAsRead"), Glyphs.MarkRead, () => ViewModel.ChatAction(chat, "markRead"))
+            : Item(Helpers.Loc.T("text.markAsUnread"), Glyphs.MarkUnread, () => ViewModel.ChatAction(chat, "markUnread")));
         menu.Items.Add(chat.IsFavourite
-            ? Item("Remove from favourites", Glyphs.HeartFill, () => ViewModel.ToggleFavourite(chat))
-            : Item("Add to favourites", Glyphs.Heart, () => ViewModel.ToggleFavourite(chat)));
+            ? Item(Helpers.Loc.T("text.removeFromFavourites"), Glyphs.HeartFill, () => ViewModel.ToggleFavourite(chat))
+            : Item(Helpers.Loc.T("text.addToFavourites"), Glyphs.Heart, () => ViewModel.ToggleFavourite(chat)));
         if (chat == ViewModel.SelectedChat)
-            menu.Items.Add(Item("Close chat", Glyphs.CloseCircle, () => { ViewModel.CloseChat(); ChatList.SelectedItem = null; }));
+            menu.Items.Add(Item(Helpers.Loc.T("text.closeChat"), Glyphs.CloseCircle, () => { ViewModel.CloseChat(); ChatList.SelectedItem = null; }));
 
         menu.Items.Add(new MenuFlyoutSeparator());
         if (person)
             menu.Items.Add(Danger(chat.IsBlocked
-                ? Item("Unblock", Glyphs.Block, () => ViewModel.ChatAction(chat, "unblock"))
-                : Item("Block", Glyphs.Block, () => _ = ConfirmAsync($"Block {chat.Name}?",
-                    "Blocked contacts can't call you or send you messages. They won't be told.", "Block",
+                ? Item(Helpers.Loc.T("text.unblock"), Glyphs.Block, () => ViewModel.ChatAction(chat, "unblock"))
+                : Item(Helpers.Loc.T("text.block"), Glyphs.Block, () => _ = ConfirmAsync(Helpers.Loc.T("text.blockName", chat.Name),
+                    Helpers.Loc.T("text.blockedContactsCantCallYou"), Helpers.Loc.T("text.block"),
                     () => ViewModel.ChatAction(chat, "block")))));
-        var clear = Item("Clear chat", null, () => _ = ConfirmAsync("Clear this chat?",
-            "All messages in this chat will be removed, here and on your phone.", "Clear chat",
+        var clear = Item(Helpers.Loc.T("text.clearChat"), null, () => _ = ConfirmAsync(Helpers.Loc.T("text.clearThisChat"),
+            Helpers.Loc.T("text.allMessagesInThisChatWillBeRemoved"), Helpers.Loc.T("text.clearChat"),
             () => ViewModel.ChatAction(chat, "clear")));
         clear.Icon = Icons.MinusCircle(16);
         menu.Items.Add(Danger(clear));
-        menu.Items.Add(Danger(Item("Delete chat", Glyphs.Delete, () => _ = ConfirmAsync($"Delete chat with {chat.Name}?",
-            "The chat and its messages will be removed, here and on your phone.", "Delete chat",
+        menu.Items.Add(Danger(Item(Helpers.Loc.T("text.deleteChat"), Glyphs.Delete, () => _ = ConfirmAsync(Helpers.Loc.T("text.deleteChatWith", chat.Name),
+            Helpers.Loc.T("text.theChatAndItsMessagesWillBeRemoved"), Helpers.Loc.T("text.deleteChat"),
             () => ViewModel.ChatAction(chat, "delete")))));
 
         if (e.TryGetPosition(item, out var point))
@@ -110,12 +110,12 @@ public sealed partial class MainWindow
     {
         if (chat.IsMuted)
         {
-            return Item("Unmute notifications", Glyphs.Ringer, () => ViewModel.ChatAction(chat, "unmute"));
+            return Item(Helpers.Loc.T("text.unmuteNotifications"), Glyphs.Ringer, () => ViewModel.ChatAction(chat, "unmute"));
         }
-        var mute = new MenuFlyoutSubItem { Text = "Mute notifications", Icon = new FontIcon { Glyph = Glyphs.RingerSilent } };
-        mute.Items.Add(Item("8 hours", null, () => ViewModel.ChatAction(chat, "mute", TimeSpan.FromHours(8))));
-        mute.Items.Add(Item("1 week", null, () => ViewModel.ChatAction(chat, "mute", TimeSpan.FromDays(7))));
-        mute.Items.Add(Item("Always", null, () => ViewModel.ChatAction(chat, "mute")));
+        var mute = new MenuFlyoutSubItem { Text = Helpers.Loc.T("text.muteNotifications"), Icon = new FontIcon { Glyph = Glyphs.RingerSilent } };
+        mute.Items.Add(Item(Helpers.Loc.T("text.eightHours"), null, () => ViewModel.ChatAction(chat, "mute", TimeSpan.FromHours(8))));
+        mute.Items.Add(Item(Helpers.Loc.T("text.oneWeek"), null, () => ViewModel.ChatAction(chat, "mute", TimeSpan.FromDays(7))));
+        mute.Items.Add(Item(Helpers.Loc.T("text.always"), null, () => ViewModel.ChatAction(chat, "mute")));
         return mute;
     }
 
@@ -128,7 +128,7 @@ public sealed partial class MainWindow
             Title = title,
             Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap },
             PrimaryButtonText = action,
-            CloseButtonText = "Cancel",
+            CloseButtonText = Helpers.Loc.T("text.cancel"),
             DefaultButton = ContentDialogButton.None,
         };
         DangerButtons(dialog);
@@ -181,21 +181,21 @@ public sealed partial class MainWindow
     private void BuildFilterChips()
     {
         FilterChips.Children.Clear();
-        foreach (var (filter, text) in new[] { (ChatFilter.All, "All"), (ChatFilter.Unread, "Unread"), (ChatFilter.Favourites, "Favourites") })
+        foreach (var (filter, text) in new[] { (ChatFilter.All, Helpers.Loc.T("text.all")), (ChatFilter.Unread, Helpers.Loc.T("text.unread")), (ChatFilter.Favourites, Helpers.Loc.T("text.favourites")) })
             FilterChips.Children.Add(Chip(text, ViewModel.Filter == filter, _ => SetFilter(filter)));
 
         var groups = ViewModel.Filter == ChatFilter.Groups;
         var more = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        if (groups) more.Children.Add(new TextBlock { Text = "Groups", VerticalAlignment = VerticalAlignment.Center });
+        if (groups) more.Children.Add(new TextBlock { Text = Helpers.Loc.T("text.groups"), VerticalAlignment = VerticalAlignment.Center });
         more.Children.Add(new FontIcon { Glyph = "\uE70D", FontSize = 10, VerticalAlignment = VerticalAlignment.Center });
         FilterChips.Children.Add(Chip(more, groups, chip =>
         {
             var menu = new MenuFlyout();
-            var option = new ToggleMenuFlyoutItem { Text = "Groups", IsChecked = groups, Icon = new FontIcon { Glyph = "\uE716" } };
+            var option = new ToggleMenuFlyoutItem { Text = Helpers.Loc.T("text.groups"), IsChecked = groups, Icon = new FontIcon { Glyph = "\uE716" } };
             option.Click += (_, _) => SetFilter(groups ? ChatFilter.All : ChatFilter.Groups);
             menu.Items.Add(option);
             menu.ShowAt(chip, new FlyoutShowOptions { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft });
-        }, "More filters"));
+        }, Helpers.Loc.T("text.moreFilters")));
     }
 
     private void SetFilter(ChatFilter filter)
@@ -233,7 +233,7 @@ public sealed partial class MainWindow
         if (ViewModel.SelectedChat is not { HasPinnedMessage: true } chat) return;
         var pin = chat.Pins[chat.PinIndex];
         if (pin.Ts > 0) ViewModel.Reveal(pin.Id, pin.Ts);
-        else ShowToast(false, "That message isn't on this PC. It's on your phone.");
+        else ShowToast(false, Helpers.Loc.T("text.thatMessageIsntOnThisPc"));
         chat.PinIndex++;
     }
 
@@ -245,7 +245,7 @@ public sealed partial class MainWindow
     {
         var text = string.Join(Environment.NewLine, ViewModel.SelectedMessages.Where(m => m.HasText).Select(m => m.Text));
         if (text.Length > 0) MediaActions.CopyText(text);
-        ShowToast(true, "Copied");
+        ShowToast(true, Helpers.Loc.T("text.copied"));
         ViewModel.EndSelect();
     }
 

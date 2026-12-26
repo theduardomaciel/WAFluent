@@ -70,7 +70,7 @@ public sealed partial class MainWindow
                 Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
                 AllowFocusOnInteraction = false,   // the reply box keeps the caret
             };
-            AutomationProperties.SetName(button, $"Reply with {emoji}");
+            AutomationProperties.SetName(button, Helpers.Loc.T("text.replyWith", emoji));
             button.Click += (_, _) => SendStatusReply(emoji);
             StatusEmojis.Children.Add(button);
         }
@@ -109,11 +109,11 @@ public sealed partial class MainWindow
         StatusRows.Children.Clear();
 
         var mine = _statusPeople.FirstOrDefault(p => p.Mine);
-        var me = new StatusPerson { Author = "", Name = "My status", AvatarPath = ViewModel.SelfAvatarPath, Items = mine?.Items ?? [] };
-        StatusRows.Children.Add(StatusRow(me, mine is null ? "No updates in the last 24 hours" : StatusPerson.When(mine.LastTs)));
+        var me = new StatusPerson { Author = "", Name = Helpers.Loc.T("text.myStatus"), AvatarPath = ViewModel.SelfAvatarPath, Items = mine?.Items ?? [] };
+        StatusRows.Children.Add(StatusRow(me, mine is null ? Helpers.Loc.T("text.noUpdatesInTheLast") : StatusPerson.When(mine.LastTs)));
 
         var others = _statusPeople.Where(p => !p.Mine).OrderByDescending(p => p.LastTs).ToList();
-        foreach (var (title, people) in new[] { ("Recent", others.Where(p => !p.AllSeen).ToList()), ("Viewed", others.Where(p => p.AllSeen).ToList()) })
+        foreach (var (title, people) in new[] { (Helpers.Loc.T("text.recent"), others.Where(p => !p.AllSeen).ToList()), (Helpers.Loc.T("text.viewed"), others.Where(p => p.AllSeen).ToList()) })
         {
             if (people.Count == 0) continue;
             StatusRows.Children.Add(new TextBlock
@@ -128,7 +128,7 @@ public sealed partial class MainWindow
         if (others.Count == 0)
             StatusRows.Children.Add(new TextBlock
             {
-                Text = "No recent updates from your contacts.",
+                Text = Helpers.Loc.T("text.noRecentUpdatesFrom"),
                 Margin = new Thickness(14, 22, 14, 0),
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = Themed.Brush("TextFillColorSecondaryBrush"),
@@ -239,7 +239,7 @@ public sealed partial class MainWindow
         var bars = now.Items.Count != was.Items.Count || at != _statusIndex;
         (_statusPerson, _statusIndex) = (now, at);
         if (bars) BuildStatusBars(now.Items.Count, at);
-        StatusViewsText.Text = now.Items[at].Views == 1 ? "1 view" : $"{now.Items[at].Views} views";
+        StatusViewsText.Text = now.Items[at].Views == 1 ? Helpers.Loc.T("text.oneView") : Helpers.Loc.T("text.views", now.Items[at].Views);
     }
 
     // ───── The viewer ─────
@@ -292,7 +292,7 @@ public sealed partial class MainWindow
 
         StatusAvatar.DisplayName = person.Mine ? ViewModel.SelfName : person.Name;
         StatusAvatar.Source = person.Mine ? ViewModel.SelfAvatarPath : person.AvatarPath;
-        StatusName.Text = person.Mine ? "You" : person.Name;
+        StatusName.Text = person.Mine ? Helpers.Loc.T("text.you") : person.Name;
         StatusTime.Text = StatusPerson.When(m.Ts);
         BuildStatusBars(person.Items.Count, index);
 
@@ -307,7 +307,7 @@ public sealed partial class MainWindow
         StatusMute.Visibility = m.Kind is "video" or "voice" or "audio" ? Visibility.Visible : Visibility.Collapsed;
         StatusReplyBar.Visibility = person.Mine ? Visibility.Collapsed : Visibility.Visible;
         StatusViews.Visibility = person.Mine ? Visibility.Visible : Visibility.Collapsed;
-        StatusViewsText.Text = status.Views == 1 ? "1 view" : $"{status.Views} views";
+        StatusViewsText.Text = status.Views == 1 ? Helpers.Loc.T("text.oneView") : Helpers.Loc.T("text.views", status.Views);
         StatusPrev.Visibility = index > 0 || _statusOrder.IndexOf(person.Author) > 0 ? Visibility.Visible : Visibility.Collapsed;
         ShowStatusPause();
 
@@ -382,7 +382,7 @@ public sealed partial class MainWindow
             });
         }
         var sound = m.Kind is "voice" or "audio";
-        if (sound) ShowStatusCard("Voice update", Windows.UI.Color.FromArgb(255, 0x1E, 0x6E, 0x4F));
+        if (sound) ShowStatusCard(Helpers.Loc.T("text.voiceUpdate"), Windows.UI.Color.FromArgb(255, 0x1E, 0x6E, 0x4F));
         StatusVideo.Visibility = sound ? Visibility.Collapsed : Visibility.Visible;
         StatusLoading.IsActive = true;
         (_statusPlays, _statusLength) = (true, m.Media?.Seconds > 0 ? m.Media.Seconds : 30);
@@ -499,9 +499,9 @@ public sealed partial class MainWindow
     private void ShowStatusPause()
     {
         StatusPauseIcon.Glyph = _statusPaused ? PlayGlyph : PauseGlyph;
-        ToolTipService.SetToolTip(StatusPause, _statusPaused ? "Play" : "Pause");
+        ToolTipService.SetToolTip(StatusPause, _statusPaused ? Helpers.Loc.T("text.play") : Helpers.Loc.T("text.pause"));
         StatusMuteIcon.Glyph = _statusMuted ? MutedGlyph : SoundGlyph;
-        ToolTipService.SetToolTip(StatusMute, _statusMuted ? "Unmute" : "Mute");
+        ToolTipService.SetToolTip(StatusMute, _statusMuted ? Helpers.Loc.T("text.unmute") : Helpers.Loc.T("text.mute"));
         if (!_statusPlays || _statusPlayer is not { } player) return;
         if (StatusStopped) player.Pause();
         else player.Play();

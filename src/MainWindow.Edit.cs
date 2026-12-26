@@ -44,7 +44,7 @@ public sealed partial class MainWindow
         if (text.Length > 0 && text != m.Text)
         {
             if (CanEdit(m)) ViewModel.Edit(m, text);
-            else ShowToast(false, "Messages can only be edited for 15 minutes after sending.");
+            else ShowToast(false, Helpers.Loc.T("text.messagesCanOnlyBeEdited"));
         }
         CancelEdit();
     }

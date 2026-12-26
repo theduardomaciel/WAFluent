@@ -44,7 +44,7 @@ public sealed partial class MainWindow
         DisappearingView.Visibility = Visibility.Collapsed;
         ChatStarredView.Visibility = Visibility.Collapsed;
         GalleryView.Visibility = Visibility.Visible;
-        InfoTitle.Text = "Media, links and docs";
+        InfoTitle.Text = Helpers.Loc.T("text.mediaLinksAndDocs");
         InfoCloseIcon.Glyph = "\uE72B";   // back to Contact info
         GalleryTabs.Items[0].IsSelected = true;
         ShowGalleryTab();
@@ -77,7 +77,7 @@ public sealed partial class MainWindow
     {
         if (media.Count == 0)
         {
-            GalleryContent.Children.Add(Nothing("\uEB9F", "No media"));
+            GalleryContent.Children.Add(Nothing("\uEB9F", Helpers.Loc.T("text.noMedia")));
             return;
         }
         foreach (var period in media.GroupBy(m => Period(m.Timestamp)))
@@ -140,7 +140,7 @@ public sealed partial class MainWindow
     {
         if (docs.Count == 0)
         {
-            GalleryContent.Children.Add(Nothing("\uE8A5", "No documents"));
+            GalleryContent.Children.Add(Nothing("\uE8A5", Helpers.Loc.T("text.noDocuments")));
             return;
         }
         foreach (var period in docs.GroupBy(m => Period(m.Timestamp)))
@@ -149,7 +149,7 @@ public sealed partial class MainWindow
             foreach (var m in period)
             {
                 var icon = new Image { Source = FileIcons.For(m.FileName), Width = 36, Height = 36 };
-                GalleryContent.Children.Add(GalleryRow(icon, m.FileName.Length > 0 ? m.FileName : "Document", m.FileInfo, m.Timestamp,
+                GalleryContent.Children.Add(GalleryRow(icon, m.FileName.Length > 0 ? m.FileName : Helpers.Loc.T("text.document"), m.FileInfo, m.Timestamp,
                     () => WhenDownloaded(m, MediaActions.OpenExternally)));
             }
         }
@@ -161,7 +161,7 @@ public sealed partial class MainWindow
     {
         if (links.Count == 0)
         {
-            GalleryContent.Children.Add(Nothing("\uE71B", "No links"));
+            GalleryContent.Children.Add(Nothing("\uE71B", Helpers.Loc.T("text.noLinks")));
             return;
         }
         foreach (var period in links.GroupBy(m => Period(m.Timestamp)))
@@ -191,9 +191,9 @@ public sealed partial class MainWindow
     private static string Period(DateTime t)
     {
         var now = DateTime.Now;
-        if (t == default) return "Older";
-        if (t > now.AddDays(-7)) return "Recent";
-        if (t.Year == now.Year && t.Month == now.Month) return "This month";
+        if (t == default) return Helpers.Loc.T("text.older");
+        if (t > now.AddDays(-7)) return Helpers.Loc.T("text.recent");
+        if (t.Year == now.Year && t.Month == now.Month) return Helpers.Loc.T("text.thisMonth");
         return t.Year == now.Year ? t.ToString("MMMM") : t.ToString("MMMM yyyy");
     }
 

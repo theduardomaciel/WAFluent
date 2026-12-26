@@ -23,8 +23,8 @@ public sealed partial class MainWindow
             return;
         }
         e.AcceptedOperation = DataPackageOperation.Copy;
-        e.DragUIOverride.Caption = "Send";
-        DropDetail.Text = MediaComposer.Visibility == Visibility.Visible ? "They'll be added to the preview" : $"Send to {chat.Name}";
+        e.DragUIOverride.Caption = Helpers.Loc.T("text.send");
+        DropDetail.Text = MediaComposer.Visibility == Visibility.Visible ? Helpers.Loc.T("text.theyllBeAddedToThePreview") : Helpers.Loc.T("text.sendTo", chat.Name);
         DropOverlay.Visibility = Visibility.Visible;
     }
 
@@ -78,7 +78,7 @@ public sealed partial class MainWindow
         catch (Exception ex)
         {
             Helpers.AppLog.Write("pasting files failed", ex);
-            ShowToast(false, "That couldn't be pasted.");
+            ShowToast(false, Helpers.Loc.T("text.thatCouldntBePasted"));
         }
     }
 

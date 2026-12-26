@@ -68,6 +68,8 @@ public static class Notifications
                 : "";
             var args = $"action=open&amp;chat={E(Uri.EscapeDataString(chatId))}";
             var reply = $"action=reply&amp;chat={E(Uri.EscapeDataString(chatId))}";
+            var hint = E(Helpers.Loc.T("text.typeAReply"));
+            var send = E(Helpers.Loc.T("text.send"));
             var xml = $@"<toast launch='{args}'>
   <visual><binding template='ToastGeneric'>
     <text hint-maxLines='1'>{E(title)}</text>
@@ -75,8 +77,8 @@ public static class Notifications
     {logo}
   </binding></visual>
   <actions>
-    <input id='reply' type='text' placeHolderContent='Type a reply'/>
-    <action content='Send' arguments='{reply}' hint-inputId='reply' activationType='foreground'/>
+    <input id='reply' type='text' placeHolderContent='{hint}'/>
+    <action content='{send}' arguments='{reply}' hint-inputId='reply' activationType='foreground'/>
   </actions>
   <audio src='ms-winsoundevent:Notification.IM'/>
 </toast>";
@@ -112,15 +114,18 @@ public static class Notifications
                 ? $"<image placement='appLogoOverride' hint-crop='circle' src='{E(new Uri(p).AbsoluteUri)}'/>"
                 : "";
             var id = E(Uri.EscapeDataString(callId));
+            var callLine = E(line ?? (video ? Helpers.Loc.T("text.incomingVideoCall") : Helpers.Loc.T("text.incomingVoiceCall")));
+            var decline = E(Helpers.Loc.T("text.decline"));
+            var accept = E(Helpers.Loc.T("text.accept"));
             var xml = $@"<toast scenario='incomingCall' launch='action=showCall&amp;call={id}'>
   <visual><binding template='ToastGeneric'>
     <text hint-maxLines='1'>{E(title)}</text>
-    <text>{E(line ?? (video ? "Incoming video call" : "Incoming voice call"))}</text>
+    <text>{callLine}</text>
     {logo}
   </binding></visual>
   <actions>
-    <action content='Decline' arguments='action=declineCall&amp;call={id}' activationType='foreground'/>
-    <action content='Accept' arguments='action=acceptCall&amp;call={id}' activationType='foreground'/>
+    <action content='{decline}' arguments='action=declineCall&amp;call={id}' activationType='foreground'/>
+    <action content='{accept}' arguments='action=acceptCall&amp;call={id}' activationType='foreground'/>
   </actions>
   <audio src='ms-winsoundevent:Notification.Looping.Call' loop='true'/>
 </toast>";

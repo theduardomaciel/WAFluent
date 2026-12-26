@@ -58,7 +58,7 @@ public sealed partial class MainWindow
                 Phone = c.Phone,
                 ChatId = c.ChatId,
                 IsBlocked = c.Blocked,
-                Subtitle = c.Blocked ? "Contact is blocked" : c.Phone.Length > 0 ? "+" + c.Phone : "",
+                Subtitle = c.Blocked ? Helpers.Loc.T("text.contactIsBlocked") : c.Phone.Length > 0 ? "+" + c.Phone : "",
                 AvatarPath = c.Avatar,
             }).ToList();
             if (NewChatPane.Visibility == Visibility.Visible) FilterNewChat();
@@ -88,11 +88,11 @@ public sealed partial class MainWindow
         _newChatPage = page;
         NewChatTitle.Text = page switch
         {
-            NewChatPage.Number => "Phone number",
-            NewChatPage.Contact => "New contact",
-            NewChatPage.Members => _addingTo is null ? "Add group members" : "Add members",
-            NewChatPage.Subject => "New group",
-            _ => "New chat",
+            NewChatPage.Number => Helpers.Loc.T("text.phoneNumber"),
+            NewChatPage.Contact => Helpers.Loc.T("text.newContact"),
+            NewChatPage.Members => _addingTo is null ? Helpers.Loc.T("text.addGroupMembers") : Helpers.Loc.T("text.addMembers"),
+            NewChatPage.Subject => Helpers.Loc.T("text.newGroup"),
+            _ => Helpers.Loc.T("text.newChat"),
         };
         var list = page is NewChatPage.Contacts or NewChatPage.Members;
         NewChatListPage.Visibility = list ? Visibility.Visible : Visibility.Collapsed;
@@ -151,7 +151,7 @@ public sealed partial class MainWindow
         NewChatList.ItemsSource = new Microsoft.UI.Xaml.Data.CollectionViewSource { IsSourceGrouped = true, Source = groups }.View;
         NewChatActions.Visibility = !picking && query.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         NewChatEmpty.Visibility = shown.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        NewChatEmpty.Text = query.Length > 0 ? "No contacts found." : picking ? "Everyone has been added." : "No saved contacts yet.";
+        NewChatEmpty.Text = query.Length > 0 ? Helpers.Loc.T("text.noContactsFound") : picking ? Helpers.Loc.T("text.everyoneHasBeenAdded") : Helpers.Loc.T("text.noSavedContactsYet");
     }
 
     private void NewGroup_Click(object sender, RoutedEventArgs e)
@@ -198,14 +198,14 @@ public sealed partial class MainWindow
             var ask = new ContentDialog
             {
                 XamlRoot = Content.XamlRoot,
-                Title = "Add blocked contact",
+                Title = Helpers.Loc.T("text.addBlockedContact"),
                 Content = new TextBlock
                 {
-                    Text = "The contact you have selected is blocked. Would you like to unblock them and add them to the group?",
+                    Text = Helpers.Loc.T("text.theContactYouHaveSelected"),
                     TextWrapping = TextWrapping.Wrap,
                 },
-                PrimaryButtonText = "Yes",
-                CloseButtonText = "No",
+                PrimaryButtonText = Helpers.Loc.T("text.yes"),
+                CloseButtonText = Helpers.Loc.T("text.no"),
                 DefaultButton = ContentDialogButton.Primary,
             };
             if (await ask.ShowAsync() != ContentDialogResult.Primary) return;
@@ -237,7 +237,7 @@ public sealed partial class MainWindow
                 Height = 26,
                 Content = new FontIcon { Glyph = "\uE711", FontSize = 10 },
             };
-            ToolTipService.SetToolTip(drop, $"Remove {member.Name}");
+            ToolTipService.SetToolTip(drop, Helpers.Loc.T("text.removeName", member.Name));
             drop.Click += (_, _) =>
             {
                 _groupMembers.Remove(member);
@@ -249,7 +249,7 @@ public sealed partial class MainWindow
         }
         GroupChipsDivider.Visibility = _groupMembers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         GroupNext.Visibility = _groupMembers.Count > 0 && _newChatPage == NewChatPage.Members ? Visibility.Visible : Visibility.Collapsed;
-        GroupNext.Content = _addingTo is null ? "Next" : "Add";
+        GroupNext.Content = _addingTo is null ? Helpers.Loc.T("text.next") : Helpers.Loc.T("text.add");
     }
 
     private void GroupNext_Click(object sender, RoutedEventArgs e)
@@ -262,7 +262,7 @@ public sealed partial class MainWindow
         }
         GroupSubject.Text = "";
         GroupCreate.IsEnabled = false;
-        GroupSubjectMembers.Text = _groupMembers.Count == 1 ? "1 member" : $"{_groupMembers.Count} members";
+        GroupSubjectMembers.Text = _groupMembers.Count == 1 ? Helpers.Loc.T("text.oneMember") : Helpers.Loc.T("text.members", _groupMembers.Count);
         ShowNewChatPage(NewChatPage.Subject);
         GroupSubject.Focus(FocusState.Programmatic);
     }
@@ -307,7 +307,7 @@ public sealed partial class MainWindow
                 BorderThickness = new Thickness(0),
                 Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
             };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, back ? "Backspace" : key);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, back ? Helpers.Loc.T("text.backspace") : key);
             button.Click += (_, _) =>
             {
                 var text = box.Text;

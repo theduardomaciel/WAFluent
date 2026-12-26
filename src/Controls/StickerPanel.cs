@@ -48,7 +48,7 @@ public sealed partial class StickerPanel : Grid
 
     private readonly TextBox _search = new()
     {
-        PlaceholderText = "Search GIPHY",
+        PlaceholderText = Loc.T("text.searchGiphy"),
         Margin = new Thickness(12, 12, 12, 2),
         Visibility = Visibility.Collapsed,
     };
@@ -123,7 +123,7 @@ public sealed partial class StickerPanel : Grid
         var glyph = StickerGlyph(22);
         glyph.Opacity = 0.35;
         cell.Children.Add(glyph);
-        ToolTipService.SetToolTip(cell, "Couldn't load this sticker");
+        ToolTipService.SetToolTip(cell, Loc.T("text.couldntLoadThisSticker"));
     }
 
     private void Show(bool gifs)
@@ -140,11 +140,11 @@ public sealed partial class StickerPanel : Grid
         var empty = false;
         if (gifs)
         {
-            if (!searchable || query.Length == 0) Section("Recent GIFs", _gifs, gif: true);
+            if (!searchable || query.Length == 0) Section(Loc.T("text.recentGifs"), _gifs, gif: true);
             if (searchable)
             {
                 if (query != _loadedQuery || GiphyKey != _loadedKey) _ = SearchAsync(query);
-                Results(query.Length == 0 ? "Trending" : $"GIFs for \u201c{query}\u201d");
+                Results(query.Length == 0 ? Loc.T("text.trending") : Loc.T("text.gifsFor", query));
             }
             else
             {
@@ -154,13 +154,13 @@ public sealed partial class StickerPanel : Grid
         }
         else
         {
-            Section("Favourites", _favorites, gif: false);
-            Section("Recent stickers", _stickers, gif: false);
+            Section(Loc.T("text.favourites"), _favorites, gif: false);
+            Section(Loc.T("text.recentStickers"), _stickers, gif: false);
             empty = _favorites.Count + _stickers.Count == 0;
         }
         _empty.Text = gifs
-            ? "GIFs you send or receive show up here."
-            : "Stickers you star on your phone, send or receive show up here.";
+            ? Loc.T("text.gifsYouSendOrReceive")
+            : Loc.T("text.stickersYouStarOnYour");
         _empty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         if (scrollTop) _scroller.ChangeView(null, 0, null, disableAnimation: true);
     }
@@ -187,7 +187,7 @@ public sealed partial class StickerPanel : Grid
         }
         catch (Exception) when (!cancel.IsCancellationRequested)
         {
-            _searchError = "GIF search isn't reachable right now.";
+            _searchError = Loc.T("text.gifSearchIsntReachableRightNow");
         }
         catch (Exception)
         {
@@ -222,7 +222,7 @@ public sealed partial class StickerPanel : Grid
         }
         if (_results.Count == 0)
         {
-            Hint("No GIFs found.");
+            Hint(Loc.T("text.noGifsFound"));
             return;
         }
         var grid = new VariableSizedWrapGrid { Orientation = Orientation.Horizontal, ItemWidth = Cell, ItemHeight = Cell, Width = Columns * Cell, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 4) };
@@ -250,7 +250,7 @@ public sealed partial class StickerPanel : Grid
             BorderThickness = new Thickness(0),
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
         };
-        ToolTipService.SetToolTip(button, string.IsNullOrWhiteSpace(gif.Title) ? "Send GIF" : gif.Title);
+        ToolTipService.SetToolTip(button, string.IsNullOrWhiteSpace(gif.Title) ? Loc.T("text.sendGif") : gif.Title);
         button.Click += (_, _) => GifPicked?.Invoke(gif);
         return button;
     }
@@ -320,7 +320,7 @@ public sealed partial class StickerPanel : Grid
             BorderThickness = new Thickness(0),
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
         };
-        ToolTipService.SetToolTip(button, gif ? "Send GIF" : "Send sticker");
+        ToolTipService.SetToolTip(button, gif ? Loc.T("text.sendGif") : Loc.T("text.sendSticker"));
         button.Click += (_, _) => Picked?.Invoke(item);
         return button;
     }

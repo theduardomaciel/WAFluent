@@ -128,7 +128,7 @@ public sealed partial class MainViewModel : Observable
             ChatOpened?.Invoke(chat);
             return;
         }
-        if (_core is null) Toast?.Invoke(false, "New chats need your phone linked.");
+        if (_core is null) Toast?.Invoke(false, Helpers.Loc.T("text.newChatsNeedYourPhoneLinked"));
         else _core.OpenNumber(phone);
     }
 
@@ -238,7 +238,7 @@ public sealed partial class MainViewModel : Observable
     /// <summary>Picture and name for a voice note's sender: you, the contact, or (groups) the member.</summary>
     public (string? Path, string Name) VoicePicture(Message m)
     {
-        if (m.IsOutgoing) return (_selfAvatarPath, "You");
+        if (m.IsOutgoing) return (_selfAvatarPath, Helpers.Loc.T("text.you"));
         if (_selectedChat is not { } chat) return (null, m.SenderName);
         return chat.IsGroup ? (null, m.SenderName) : (chat.AvatarPath, chat.Name);
     }
@@ -286,7 +286,7 @@ public sealed partial class MainViewModel : Observable
     /// </summary>
     public bool FirstSync => _firstSync && _state is not (ConnectionState.Qr or ConnectionState.LoggedOut or ConnectionState.Error);
     public bool ShowLinkSteps => !FirstSync;
-    public string LinkTitle => FirstSync ? "Loading your chats" : "Use WhatsApp on your computer";
+    public string LinkTitle => FirstSync ? Helpers.Loc.T("text.loadingYourChats") : Helpers.Loc.T("text.useWhatsAppOnYourComputer");
     public double SyncBarValue => _syncProgress ?? 0;
     /// <summary>Nothing to measure yet (the phone hasn't said how far it is): the bar just moves.</summary>
     public bool SyncBarIndeterminate => (_syncProgress ?? 0) <= 0;
@@ -296,14 +296,14 @@ public sealed partial class MainViewModel : Observable
     public string LinkStatusText => _state switch
     {
         _ when FirstSync => (_syncProgress ?? 0) > 0
-            ? $"Loading your chats… {_syncProgress}%\nKeep WhatsApp open on your phone."
-            : "Linked. Loading your chats…\nKeep WhatsApp open on your phone.",
-        ConnectionState.Qr when _qrImage is null => "Getting a QR code…",
-        ConnectionState.Qr => "Scan with WhatsApp on your phone. The code refreshes automatically.",
-        ConnectionState.Syncing => _statusDetail ?? "Linked. Loading your chats…",
-        ConnectionState.LoggedOut => "You've been logged out. Getting a new QR code…",
-        ConnectionState.Error => _statusDetail ?? "Something went wrong.",
-        _ => "Connecting to WhatsApp…",
+            ? Helpers.Loc.T("text.loadingYourChatsPercent", _syncProgress)
+            : Helpers.Loc.T("text.linkedLoadingYourChatsKeepOpen"),
+        ConnectionState.Qr when _qrImage is null => Helpers.Loc.T("text.gettingAQrCode"),
+        ConnectionState.Qr => Helpers.Loc.T("text.scanWithWhatsAppOnYourPhone"),
+        ConnectionState.Syncing => _statusDetail ?? Helpers.Loc.T("text.linkedLoadingYourChats"),
+        ConnectionState.LoggedOut => Helpers.Loc.T("text.youveBeenLoggedOut"),
+        ConnectionState.Error => _statusDetail ?? Helpers.Loc.T("text.somethingWentWrong"),
+        _ => Helpers.Loc.T("text.connectingToWhatsApp"),
     };
 
     /// <summary>Thin strip over the chat list while reconnecting/syncing with chats already shown.</summary>
@@ -311,13 +311,13 @@ public sealed partial class MainViewModel : Observable
 
     public string BannerText => _state switch
     {
-        ConnectionState.Syncing => _statusDetail ?? "Loading your chats…",
-        ConnectionState.Error => _statusDetail ?? "Connection problem",
-        _ => "Connecting…",
+        ConnectionState.Syncing => _statusDetail ?? Helpers.Loc.T("text.loadingYourChatsEllipsis"),
+        ConnectionState.Error => _statusDetail ?? Helpers.Loc.T("text.connectionProblem"),
+        _ => Helpers.Loc.T("text.connecting"),
     };
 
     public bool CanSend => true;
-    public string ComposerPlaceholder => "Type a message";
+    public string ComposerPlaceholder => Helpers.Loc.T("text.typeAMessage");
 
     private void OnStatus(string state, string? detail)
     {
@@ -471,7 +471,7 @@ public sealed partial class MainViewModel : Observable
     {
         if (!_byId.TryGetValue(dto.Id, out var chat))
         {
-            chat = new Chat { Id = dto.Id, Name = dto.Name, IsGroup = dto.IsGroup, Status = dto.IsGroup ? "Group" : "" };
+            chat = new Chat { Id = dto.Id, Name = dto.Name, IsGroup = dto.IsGroup, Status = dto.IsGroup ? Helpers.Loc.T("text.group") : "" };
             Track(chat);
         }
 
@@ -825,7 +825,7 @@ public sealed partial class MainViewModel : Observable
 
     /// <summary>"You", the group member, or the person you're chatting with.</summary>
     private string AuthorName(Message m) =>
-        m.IsOutgoing ? "You" : m.SenderName.Length > 0 ? m.SenderName : _selectedChat?.Name ?? "";
+        m.IsOutgoing ? Helpers.Loc.T("text.you") : m.SenderName.Length > 0 ? m.SenderName : _selectedChat?.Name ?? "";
 
     /// <summary>
     /// Adds the message to the open chat right away (clock icon) and hands it to the core;
@@ -1068,7 +1068,7 @@ public sealed partial class MainViewModel : Observable
                 AppLog.Write($"converting GIF {file.Path} failed", e);
                 message.IsUploading = false;   // a GIF that can't be made into a video can't go as a GIF
                 message.Delivery = Delivery.Failed;
-                Notify(false, "This GIF couldn't be converted. Send it as a document instead.");
+                Notify(false, Helpers.Loc.T("text.thisGifCouldntBeConverted"));
                 return;
             }
             if (!chat.Messages.Contains(message)) return;   // cancelled (✕) while it was being made smaller
@@ -1130,7 +1130,7 @@ public sealed partial class MainViewModel : Observable
             Id = "unread-divider",
             Kind = MessageKind.DateDivider,
             IsUnreadDivider = true,
-            Text = unread == 1 ? "1 unread message" : $"{unread} unread messages",
+            Text = unread == 1 ? Helpers.Loc.T("text.oneUnreadMessage") : Helpers.Loc.T("text.unreadMessages", unread),
             Timestamp = list[index].Timestamp,
             UnixTs = list[index].UnixTs,
         });

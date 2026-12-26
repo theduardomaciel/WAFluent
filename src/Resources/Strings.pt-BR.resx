@@ -12,96 +12,57 @@
   <resheader name="writer">
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
-  <!-- Português (Brasil). Follows the wording WhatsApp uses in its own Brazilian client where it has one. -->
-  <data name="rail.chats" xml:space="preserve">
-    <value>Conversas</value>
+  <!--
+    Português (Brasil). Follows the wording WhatsApp uses in its own Brazilian client where it has
+    one; a key missing here falls back to the English in Resources/Strings.resx.
+  -->
+  <data name="rail.archived" xml:space="preserve">
+    <value>Conversas arquivadas</value>
   </data>
   <data name="rail.calls" xml:space="preserve">
     <value>Ligações</value>
   </data>
-  <data name="rail.status" xml:space="preserve">
-    <value>Status</value>
-  </data>
   <data name="rail.channels" xml:space="preserve">
     <value>Canais</value>
   </data>
-  <data name="rail.starred" xml:space="preserve">
-    <value>Mensagens favoritas</value>
-  </data>
-  <data name="rail.archived" xml:space="preserve">
-    <value>Conversas arquivadas</value>
-  </data>
-  <data name="rail.settings" xml:space="preserve">
-    <value>Configurações</value>
+  <data name="rail.chats" xml:space="preserve">
+    <value>Conversas</value>
   </data>
   <data name="rail.profile" xml:space="preserve">
     <value>Perfil</value>
   </data>
-  <data name="settings.language" xml:space="preserve">
-    <value>Idioma</value>
+  <data name="rail.settings" xml:space="preserve">
+    <value>Configurações</value>
   </data>
-  <data name="settings.language.system" xml:space="preserve">
-    <value>Seguir o Windows</value>
+  <data name="rail.starred" xml:space="preserve">
+    <value>Mensagens favoritas</value>
   </data>
-  <data name="settings.language.restart" xml:space="preserve">
-    <value>Feche e abra o WAFluent de novo para ver a mudança.</value>
-  </data>
-  <data name="settings.customization" xml:space="preserve">
-    <value>Personalização</value>
-  </data>
-  <data name="settings.theme" xml:space="preserve">
-    <value>Tema</value>
-  </data>
-  <data name="settings.theme.system" xml:space="preserve">
-    <value>Sistema (padrão)</value>
-  </data>
-  <data name="settings.theme.light" xml:space="preserve">
-    <value>Claro</value>
-  </data>
-  <data name="settings.theme.dark" xml:space="preserve">
-    <value>Escuro</value>
-  </data>
-  <data name="settings.handCursor" xml:space="preserve">
-    <value>Cursor de mão</value>
+  <data name="rail.status" xml:space="preserve">
+    <value>Status</value>
   </data>
   <data name="settings.accent" xml:space="preserve">
     <value>Usar a cor de destaque do Windows</value>
   </data>
-  <data name="settings.smoothScroll" xml:space="preserve">
-    <value>Rolagem suave</value>
-  </data>
-  <data name="settings.minimizeToTray" xml:space="preserve">
-    <value>Minimizar e fechar para a bandeja</value>
-  </data>
-  <data name="settings.quickReactions" xml:space="preserve">
-    <value>Reações rápidas</value>
-  </data>
-  <data name="settings.quickReactions.help" xml:space="preserve">
-    <value>Aparecem ao clicar com o botão direito em uma mensagem. Clique duas vezes em uma mensagem para usar a primeira. Clique em uma para trocá-la.</value>
-  </data>
-  <data name="settings.quickReactions.reset" xml:space="preserve">
-    <value>Restaurar o padrão</value>
-  </data>
-  <data name="settings.quickReactions.first" xml:space="preserve">
-    <value>A primeira: também é usada ao clicar duas vezes em uma mensagem</value>
-  </data>
-  <data name="settings.quickReactions.change" xml:space="preserve">
-    <value>Clique para trocar</value>
-  </data>
-  <data name="settings.quickReactions.slot" xml:space="preserve">
-    <value>Reação rápida {0}: {1}</value>
-  </data>
-  <data name="settings.use24Hour" xml:space="preserve">
-    <value>Usar horário de 24 horas</value>
-  </data>
-  <data name="settings.notifications" xml:space="preserve">
-    <value>Notificações</value>
-  </data>
-  <data name="settings.hdMedia" xml:space="preserve">
-    <value>Enviar fotos e vídeos em HD por padrão</value>
+  <data name="settings.customization" xml:space="preserve">
+    <value>Personalização</value>
   </data>
   <data name="settings.downloads" xml:space="preserve">
     <value>Baixar anexos</value>
+  </data>
+  <data name="settings.downloads.always" xml:space="preserve">
+    <value>Assim que chegarem</value>
+  </data>
+  <data name="settings.downloads.documents" xml:space="preserve">
+    <value>Documentos</value>
+  </data>
+  <data name="settings.downloads.metered" xml:space="preserve">
+    <value>Pausar downloads automáticos em conexão limitada</value>
+  </data>
+  <data name="settings.downloads.never" xml:space="preserve">
+    <value>Só quando eu pedir</value>
+  </data>
+  <data name="settings.downloads.open" xml:space="preserve">
+    <value>Ao abrir a conversa</value>
   </data>
   <data name="settings.downloads.photos" xml:space="preserve">
     <value>Fotos</value>
@@ -112,25 +73,1648 @@
   <data name="settings.downloads.voice" xml:space="preserve">
     <value>Mensagens de voz</value>
   </data>
-  <data name="settings.downloads.documents" xml:space="preserve">
-    <value>Documentos</value>
+  <data name="settings.handCursor" xml:space="preserve">
+    <value>Cursor de mão</value>
   </data>
-  <data name="settings.downloads.metered" xml:space="preserve">
-    <value>Pausar downloads automáticos em conexão limitada</value>
+  <data name="settings.hdMedia" xml:space="preserve">
+    <value>Enviar fotos e vídeos em HD por padrão</value>
   </data>
-  <data name="settings.downloads.always" xml:space="preserve">
-    <value>Assim que chegarem</value>
+  <data name="settings.language" xml:space="preserve">
+    <value>Idioma</value>
   </data>
-  <data name="settings.downloads.open" xml:space="preserve">
-    <value>Ao abrir a conversa</value>
+  <data name="settings.language.restart" xml:space="preserve">
+    <value>Feche e abra o WAFluent de novo para ver a mudança.</value>
   </data>
-  <data name="settings.downloads.never" xml:space="preserve">
-    <value>Só quando eu pedir</value>
+  <data name="settings.language.system" xml:space="preserve">
+    <value>Seguir o Windows</value>
+  </data>
+  <data name="settings.minimizeToTray" xml:space="preserve">
+    <value>Minimizar e fechar para a bandeja</value>
+  </data>
+  <data name="settings.notifications" xml:space="preserve">
+    <value>Notificações</value>
   </data>
   <data name="settings.off" xml:space="preserve">
     <value>Desativado</value>
   </data>
   <data name="settings.on" xml:space="preserve">
     <value>Ativado</value>
+  </data>
+  <data name="settings.quickReactions" xml:space="preserve">
+    <value>Reações rápidas</value>
+  </data>
+  <data name="settings.quickReactions.change" xml:space="preserve">
+    <value>Clique para trocar</value>
+  </data>
+  <data name="settings.quickReactions.first" xml:space="preserve">
+    <value>A primeira: também é usada ao clicar duas vezes em uma mensagem</value>
+  </data>
+  <data name="settings.quickReactions.help" xml:space="preserve">
+    <value>Aparecem ao clicar com o botão direito em uma mensagem. Clique duas vezes em uma mensagem para usar a primeira. Clique em uma para trocá-la.</value>
+  </data>
+  <data name="settings.quickReactions.reset" xml:space="preserve">
+    <value>Restaurar o padrão</value>
+  </data>
+  <data name="settings.quickReactions.slot" xml:space="preserve">
+    <value>Reação rápida {0}: {1}</value>
+  </data>
+  <data name="settings.smoothScroll" xml:space="preserve">
+    <value>Rolagem suave</value>
+  </data>
+  <data name="settings.theme" xml:space="preserve">
+    <value>Tema</value>
+  </data>
+  <data name="settings.theme.dark" xml:space="preserve">
+    <value>Escuro</value>
+  </data>
+  <data name="settings.theme.light" xml:space="preserve">
+    <value>Claro</value>
+  </data>
+  <data name="settings.theme.system" xml:space="preserve">
+    <value>Sistema (padrão)</value>
+  </data>
+  <data name="settings.use24Hour" xml:space="preserve">
+    <value>Usar horário de 24 horas</value>
+  </data>
+  <data name="text.accept" xml:space="preserve">
+    <value>Aceitar</value>
+  </data>
+  <data name="text.add" xml:space="preserve">
+    <value>Adicionar</value>
+  </data>
+  <data name="text.addAsManyPeopleOrGroups" xml:space="preserve">
+    <value>Adicione quantas pessoas ou grupos quiser. Só você vê quem está nas suas listas.</value>
+  </data>
+  <data name="text.addBlockedContact" xml:space="preserve">
+    <value>Adicionar contato bloqueado</value>
+  </data>
+  <data name="text.addFavourite" xml:space="preserve">
+    <value>Adicionar favorito</value>
+  </data>
+  <data name="text.addFile" xml:space="preserve">
+    <value>Adicionar arquivo</value>
+  </data>
+  <data name="text.addGroupDescription" xml:space="preserve">
+    <value>Adicionar descrição do grupo</value>
+  </data>
+  <data name="text.addGroupMembers" xml:space="preserve">
+    <value>Adicionar membros ao grupo</value>
+  </data>
+  <data name="text.addMembers" xml:space="preserve">
+    <value>Adicionar membros</value>
+  </data>
+  <data name="text.addParticipant" xml:space="preserve">
+    <value>Adicionar participante</value>
+  </data>
+  <data name="text.addText" xml:space="preserve">
+    <value>Adicionar texto</value>
+  </data>
+  <data name="text.addToContacts" xml:space="preserve">
+    <value>Adicionar aos contatos</value>
+  </data>
+  <data name="text.addToFavourites" xml:space="preserve">
+    <value>Adicionar aos favoritos</value>
+  </data>
+  <data name="text.addToFavouritesCount" xml:space="preserve">
+    <value>Adicionar {0} aos favoritos</value>
+  </data>
+  <data name="text.addedToFavouritesList" xml:space="preserve">
+    <value>Adicionado à lista de favoritos</value>
+  </data>
+  <data name="text.all" xml:space="preserve">
+    <value>Todas</value>
+  </data>
+  <data name="text.allMessagesInThisChatWillBeRemoved" xml:space="preserve">
+    <value>Todas as mensagens desta conversa serão removidas, aqui e no seu celular.</value>
+  </data>
+  <data name="text.allowMultipleAnswers" xml:space="preserve">
+    <value>Permitir várias respostas</value>
+  </data>
+  <data name="text.always" xml:space="preserve">
+    <value>Sempre</value>
+  </data>
+  <data name="text.answeredOnAnotherDevice" xml:space="preserve">
+    <value>Atendida em outro dispositivo</value>
+  </data>
+  <data name="text.anyoneWithWhatsAppCan" xml:space="preserve">
+    <value>Qualquer pessoa com WhatsApp pode usar este link para entrar nesta chamada. Compartilhe apenas com pessoas de confiança.</value>
+  </data>
+  <data name="text.archiveChat" xml:space="preserve">
+    <value>Arquivar conversa</value>
+  </data>
+  <data name="text.archived" xml:space="preserve">
+    <value>Arquivadas</value>
+  </data>
+  <data name="text.askQuestion" xml:space="preserve">
+    <value>Fazer pergunta</value>
+  </data>
+  <data name="text.askedToSwitchToAVideo" xml:space="preserve">
+    <value>{0} pediu para alternar para uma videochamada</value>
+  </data>
+  <data name="text.attach" xml:space="preserve">
+    <value>Anexar</value>
+  </data>
+  <data name="text.audio" xml:space="preserve">
+    <value>Áudio</value>
+  </data>
+  <data name="text.back" xml:space="preserve">
+    <value>Voltar</value>
+  </data>
+  <data name="text.backspace" xml:space="preserve">
+    <value>Apagar</value>
+  </data>
+  <data name="text.beforeWafluentWasLinked" xml:space="preserve">
+    <value>Antes de o WAFluent ser conectado</value>
+  </data>
+  <data name="text.block" xml:space="preserve">
+    <value>Bloquear</value>
+  </data>
+  <data name="text.blockName" xml:space="preserve">
+    <value>Bloquear {0}?</value>
+  </data>
+  <data name="text.blockedContactsCantCallYou" xml:space="preserve">
+    <value>Contatos bloqueados não podem ligar nem enviar mensagens para você. Eles não serão avisados.</value>
+  </data>
+  <data name="text.call" xml:space="preserve">
+    <value>Ligar</value>
+  </data>
+  <data name="text.callANumber" xml:space="preserve">
+    <value>Ligar para um número</value>
+  </data>
+  <data name="text.callAnyoneOnWhatsAppFromThis" xml:space="preserve">
+    <value>Ligue para qualquer pessoa no WhatsApp deste PC, por voz ou vídeo.</value>
+  </data>
+  <data name="text.callDeclined" xml:space="preserve">
+    <value>Chamada recusada</value>
+  </data>
+  <data name="text.callEnded" xml:space="preserve">
+    <value>Chamada encerrada</value>
+  </data>
+  <data name="text.callLine" xml:space="preserve">
+    <value>Chamada de {1} {0}</value>
+  </data>
+  <data name="text.callLink" xml:space="preserve">
+    <value>Link de chamada</value>
+  </data>
+  <data name="text.callLinksNeedYourPhoneLinked" xml:space="preserve">
+    <value>Links de chamada precisam do seu celular conectado.</value>
+  </data>
+  <data name="text.calling" xml:space="preserve">
+    <value>Chamando…</value>
+  </data>
+  <data name="text.callingANumberNeedsYour" xml:space="preserve">
+    <value>Para ligar para um número, conecte seu celular.</value>
+  </data>
+  <data name="text.camera" xml:space="preserve">
+    <value>Câmera</value>
+  </data>
+  <data name="text.cameraAccessIsOff" xml:space="preserve">
+    <value>O acesso à câmera está desativado nas configurações de privacidade do Windows.</value>
+  </data>
+  <data name="text.cancel" xml:space="preserve">
+    <value>Cancelar</value>
+  </data>
+  <data name="text.cancelEditing" xml:space="preserve">
+    <value>Cancelar edição</value>
+  </data>
+  <data name="text.cancelEditingEsc" xml:space="preserve">
+    <value>Cancelar edição (Esc)</value>
+  </data>
+  <data name="text.cancelEsc" xml:space="preserve">
+    <value>Cancelar (Esc)</value>
+  </data>
+  <data name="text.cancelReply" xml:space="preserve">
+    <value>Cancelar resposta</value>
+  </data>
+  <data name="text.cancelReplyEsc" xml:space="preserve">
+    <value>Cancelar resposta (Esc)</value>
+  </data>
+  <data name="text.cancelSelection" xml:space="preserve">
+    <value>Cancelar seleção</value>
+  </data>
+  <data name="text.cancelUpload" xml:space="preserve">
+    <value>Cancelar envio</value>
+  </data>
+  <data name="text.chat" xml:space="preserve">
+    <value>Conversa</value>
+  </data>
+  <data name="text.chooseHowLongYourPinLasts" xml:space="preserve">
+    <value>Escolha por quanto tempo o fixado dura</value>
+  </data>
+  <data name="text.chooseMicrophone" xml:space="preserve">
+    <value>Escolher microfone</value>
+  </data>
+  <data name="text.clearChat" xml:space="preserve">
+    <value>Limpar conversa</value>
+  </data>
+  <data name="text.clearThisChat" xml:space="preserve">
+    <value>Limpar esta conversa?</value>
+  </data>
+  <data name="text.clickToSend" xml:space="preserve">
+    <value>Clique para enviar</value>
+  </data>
+  <data name="text.close" xml:space="preserve">
+    <value>Fechar</value>
+  </data>
+  <data name="text.closeChannel" xml:space="preserve">
+    <value>Fechar canal</value>
+  </data>
+  <data name="text.closeChat" xml:space="preserve">
+    <value>Fechar conversa</value>
+  </data>
+  <data name="text.closeEsc" xml:space="preserve">
+    <value>Fechar (Esc)</value>
+  </data>
+  <data name="text.closeVideo" xml:space="preserve">
+    <value>Fechar vídeo</value>
+  </data>
+  <data name="text.code" xml:space="preserve">
+    <value>Código</value>
+  </data>
+  <data name="text.connecting" xml:space="preserve">
+    <value>Conectando…</value>
+  </data>
+  <data name="text.connectingToWhatsApp" xml:space="preserve">
+    <value>Conectando ao WhatsApp…</value>
+  </data>
+  <data name="text.connectionProblem" xml:space="preserve">
+    <value>Problema de conexão</value>
+  </data>
+  <data name="text.contact" xml:space="preserve">
+    <value>Contato</value>
+  </data>
+  <data name="text.contactInfo" xml:space="preserve">
+    <value>Dados do contato</value>
+  </data>
+  <data name="text.contactIsBlocked" xml:space="preserve">
+    <value>Contato bloqueado</value>
+  </data>
+  <data name="text.contacts" xml:space="preserve">
+    <value>Contatos</value>
+  </data>
+  <data name="text.continue" xml:space="preserve">
+    <value>Continuar</value>
+  </data>
+  <data name="text.copied" xml:space="preserve">
+    <value>Copiado</value>
+  </data>
+  <data name="text.copy" xml:space="preserve">
+    <value>Copiar</value>
+  </data>
+  <data name="text.copyCaption" xml:space="preserve">
+    <value>Copiar legenda</value>
+  </data>
+  <data name="text.copyCoordinates" xml:space="preserve">
+    <value>Copiar coordenadas</value>
+  </data>
+  <data name="text.copyEmail" xml:space="preserve">
+    <value>Copiar email</value>
+  </data>
+  <data name="text.copyFileName" xml:space="preserve">
+    <value>Copiar nome do arquivo</value>
+  </data>
+  <data name="text.copyImage" xml:space="preserve">
+    <value>Copiar imagem</value>
+  </data>
+  <data name="text.copyLink" xml:space="preserve">
+    <value>Copiar link</value>
+  </data>
+  <data name="text.copyNameNumber" xml:space="preserve">
+    <value>Copiar o número de {0}</value>
+  </data>
+  <data name="text.copyNumber" xml:space="preserve">
+    <value>Copiar número</value>
+  </data>
+  <data name="text.copySelected" xml:space="preserve">
+    <value>Copiar selecionadas</value>
+  </data>
+  <data name="text.copySelection" xml:space="preserve">
+    <value>Copiar seleção</value>
+  </data>
+  <data name="text.couldntConnect" xml:space="preserve">
+    <value>Não conectou</value>
+  </data>
+  <data name="text.couldntDownloadIt" xml:space="preserve">
+    <value>Não foi possível baixar. Seu celular precisa estar online.</value>
+  </data>
+  <data name="text.couldntDownloadThisVoiceMessage" xml:space="preserve">
+    <value>Não foi possível baixar esta mensagem de voz</value>
+  </data>
+  <data name="text.couldntGetThatGif" xml:space="preserve">
+    <value>Não foi possível obter esse GIF do GIPHY. Verifique sua conexão.</value>
+  </data>
+  <data name="text.couldntLoadThisSticker" xml:space="preserve">
+    <value>Não foi possível carregar esta figurinha</value>
+  </data>
+  <data name="text.couldntStartTheWhatsappConnection" xml:space="preserve">
+    <value>Não foi possível iniciar a conexão com o WhatsApp: {0}</value>
+  </data>
+  <data name="text.country" xml:space="preserve">
+    <value>País</value>
+  </data>
+  <data name="text.createGroup" xml:space="preserve">
+    <value>Criar grupo</value>
+  </data>
+  <data name="text.createPoll" xml:space="preserve">
+    <value>Criar enquete</value>
+  </data>
+  <data name="text.creatingTheLink" xml:space="preserve">
+    <value>Criando o link…</value>
+  </data>
+  <data name="text.dateAt" xml:space="preserve">
+    <value>{0} às {1}</value>
+  </data>
+  <data name="text.days" xml:space="preserve">
+    <value>{0} dias</value>
+  </data>
+  <data name="text.decline" xml:space="preserve">
+    <value>Recusar</value>
+  </data>
+  <data name="text.declined" xml:space="preserve">
+    <value>Recusada</value>
+  </data>
+  <data name="text.defaultMicrophone" xml:space="preserve">
+    <value>Microfone padrão</value>
+  </data>
+  <data name="text.delete" xml:space="preserve">
+    <value>Excluir</value>
+  </data>
+  <data name="text.deleteChat" xml:space="preserve">
+    <value>Excluir conversa</value>
+  </data>
+  <data name="text.deleteChatWith" xml:space="preserve">
+    <value>Excluir conversa com {0}?</value>
+  </data>
+  <data name="text.deleteEsc" xml:space="preserve">
+    <value>Excluir (Esc)</value>
+  </data>
+  <data name="text.deleteForEveryone" xml:space="preserve">
+    <value>Excluir para todos</value>
+  </data>
+  <data name="text.deleteForEveryoneRemovesItFrom" xml:space="preserve">
+    <value>Excluir para todos remove a mensagem da conversa para todos os participantes.</value>
+  </data>
+  <data name="text.deleteForMe" xml:space="preserve">
+    <value>Excluir para mim</value>
+  </data>
+  <data name="text.deleteMessage" xml:space="preserve">
+    <value>Excluir mensagem?</value>
+  </data>
+  <data name="text.deleteMessages" xml:space="preserve">
+    <value>Excluir {0} mensagens?</value>
+  </data>
+  <data name="text.deleteRecording" xml:space="preserve">
+    <value>Excluir gravação</value>
+  </data>
+  <data name="text.deleteSelected" xml:space="preserve">
+    <value>Excluir selecionadas</value>
+  </data>
+  <data name="text.delivered" xml:space="preserve">
+    <value>Entregue</value>
+  </data>
+  <data name="text.deliveredTo" xml:space="preserve">
+    <value>Entregue para</value>
+  </data>
+  <data name="text.developerModeBlurNames" xml:space="preserve">
+    <value>Modo desenvolvedor (desfocar nomes)</value>
+  </data>
+  <data name="text.disappearingMessages" xml:space="preserve">
+    <value>Mensagens temporárias</value>
+  </data>
+  <data name="text.discard" xml:space="preserve">
+    <value>Descartar</value>
+  </data>
+  <data name="text.discardSelection" xml:space="preserve">
+    <value>Descartar a seleção?</value>
+  </data>
+  <data name="text.discoverChannels" xml:space="preserve">
+    <value>Descobrir canais</value>
+  </data>
+  <data name="text.docs" xml:space="preserve">
+    <value>Docs</value>
+  </data>
+  <data name="text.document" xml:space="preserve">
+    <value>Documento</value>
+  </data>
+  <data name="text.draft" xml:space="preserve">
+    <value>Rascunho:</value>
+  </data>
+  <data name="text.dragToReorder" xml:space="preserve">
+    <value>Arraste para reordenar</value>
+  </data>
+  <data name="text.dropFilesHere" xml:space="preserve">
+    <value>Solte os arquivos aqui</value>
+  </data>
+  <data name="text.edit" xml:space="preserve">
+    <value>Editar</value>
+  </data>
+  <data name="text.editContact" xml:space="preserve">
+    <value>Editar contato</value>
+  </data>
+  <data name="text.editDescription" xml:space="preserve">
+    <value>Editar descrição</value>
+  </data>
+  <data name="text.editFavourites" xml:space="preserve">
+    <value>Editar favoritos</value>
+  </data>
+  <data name="text.edited" xml:space="preserve">
+    <value>Editada</value>
+  </data>
+  <data name="text.editingMessage" xml:space="preserve">
+    <value>Editando mensagem</value>
+  </data>
+  <data name="text.eightHours" xml:space="preserve">
+    <value>8 horas</value>
+  </data>
+  <data name="text.emoji" xml:space="preserve">
+    <value>Emoji</value>
+  </data>
+  <data name="text.emojiYouUseShowUpHere" xml:space="preserve">
+    <value>Os emojis que você usa aparecem aqui</value>
+  </data>
+  <data name="text.encryption" xml:space="preserve">
+    <value>Criptografia</value>
+  </data>
+  <data name="text.endCall" xml:space="preserve">
+    <value>Encerrar ligação</value>
+  </data>
+  <data name="text.endToEndEncrypted" xml:space="preserve">
+    <value>Criptografia de ponta a ponta</value>
+  </data>
+  <data name="text.enterAPhoneNumberWithIts" xml:space="preserve">
+    <value>Digite um número com o código do país para iniciar uma ligação</value>
+  </data>
+  <data name="text.enterAPhoneNumberWithItsx" xml:space="preserve">
+    <value>Digite um número com o código do país para iniciar uma conversa</value>
+  </data>
+  <data name="text.entertainmentSportsNewsLifestylePeopleAnd" xml:space="preserve">
+    <value>Entretenimento, esportes, notícias, estilo de vida, pessoas e mais. Siga os canais que interessam a você.</value>
+  </data>
+  <data name="text.everyoneHasBeenAdded" xml:space="preserve">
+    <value>Todos já foram adicionados.</value>
+  </data>
+  <data name="text.everyoneIsAFavouriteAlready" xml:space="preserve">
+    <value>Todos já são favoritos.</value>
+  </data>
+  <data name="text.exitFullScreenF" xml:space="preserve">
+    <value>Sair da tela cheia (F)</value>
+  </data>
+  <data name="text.exportChat" xml:space="preserve">
+    <value>Exportar conversa</value>
+  </data>
+  <data name="text.exportedMessages" xml:space="preserve">
+    <value>{0} mensagens exportadas</value>
+  </data>
+  <data name="text.favourites" xml:space="preserve">
+    <value>Favoritos</value>
+  </data>
+  <data name="text.findChannelsToFollow" xml:space="preserve">
+    <value>Encontrar canais para seguir</value>
+  </data>
+  <data name="text.firstName" xml:space="preserve">
+    <value>Nome</value>
+  </data>
+  <data name="text.follow" xml:space="preserve">
+    <value>Seguir</value>
+  </data>
+  <data name="text.followName" xml:space="preserve">
+    <value>Seguir {0}</value>
+  </data>
+  <data name="text.forMorePrivacyAndStorageAll" xml:space="preserve">
+    <value>Para mais privacidade e espaço, todas as novas mensagens desaparecerão desta conversa para todos após o período escolhido. Qualquer pessoa da conversa pode mudar essa configuração.</value>
+  </data>
+  <data name="text.forward" xml:space="preserve">
+    <value>Encaminhar</value>
+  </data>
+  <data name="text.forwardMessageTo" xml:space="preserve">
+    <value>Encaminhar mensagem para</value>
+  </data>
+  <data name="text.forwardMessagesTo" xml:space="preserve">
+    <value>Encaminhar {0} mensagens para</value>
+  </data>
+  <data name="text.forwardSelected" xml:space="preserve">
+    <value>Encaminhar selecionadas</value>
+  </data>
+  <data name="text.forwardedTo" xml:space="preserve">
+    <value>Encaminhado para {0}</value>
+  </data>
+  <data name="text.forwardedToChats" xml:space="preserve">
+    <value>Encaminhado para {0} conversas</value>
+  </data>
+  <data name="text.fullScreen" xml:space="preserve">
+    <value>Tela cheia</value>
+  </data>
+  <data name="text.fullScreenF" xml:space="preserve">
+    <value>Tela cheia (F)</value>
+  </data>
+  <data name="text.gettingAQrCode" xml:space="preserve">
+    <value>Obtendo um código QR…</value>
+  </data>
+  <data name="text.gifSearchIsntReachableRightNow" xml:space="preserve">
+    <value>Não é possível acessar a pesquisa de GIFs agora.</value>
+  </data>
+  <data name="text.gifsFor" xml:space="preserve">
+    <value>GIFs para “{0}”</value>
+  </data>
+  <data name="text.gifsYouSendOrReceive" xml:space="preserve">
+    <value>Os GIFs que você envia ou recebe aparecem aqui.</value>
+  </data>
+  <data name="text.goToDate" xml:space="preserve">
+    <value>Ir para a data</value>
+  </data>
+  <data name="text.goToMessage" xml:space="preserve">
+    <value>Ir para a mensagem</value>
+  </data>
+  <data name="text.group" xml:space="preserve">
+    <value>Grupo</value>
+  </data>
+  <data name="text.groupCallsArentSupported" xml:space="preserve">
+    <value>Chamadas em grupo ainda não são compatíveis.</value>
+  </data>
+  <data name="text.groupDescription" xml:space="preserve">
+    <value>Descrição do grupo</value>
+  </data>
+  <data name="text.groupInfo" xml:space="preserve">
+    <value>Info. do grupo</value>
+  </data>
+  <data name="text.groupName" xml:space="preserve">
+    <value>Nome do grupo</value>
+  </data>
+  <data name="text.groups" xml:space="preserve">
+    <value>Grupos</value>
+  </data>
+  <data name="text.hdIsntAvailable" xml:space="preserve">
+    <value>HD não está disponível: nada aqui é maior que a qualidade padrão</value>
+  </data>
+  <data name="text.hdQuality" xml:space="preserve">
+    <value>Qualidade HD</value>
+  </data>
+  <data name="text.hdQualityClickForStandard" xml:space="preserve">
+    <value>Qualidade HD (clique para padrão)</value>
+  </data>
+  <data name="text.hideVoterNames" xml:space="preserve">
+    <value>Ocultar quem votou</value>
+  </data>
+  <data name="text.hours" xml:space="preserve">
+    <value>{0} horas</value>
+  </data>
+  <data name="text.incoming" xml:space="preserve">
+    <value>Recebida</value>
+  </data>
+  <data name="text.incomingVideoCall" xml:space="preserve">
+    <value>Videochamada recebida</value>
+  </data>
+  <data name="text.incomingVoiceCall" xml:space="preserve">
+    <value>Ligação de voz recebida</value>
+  </data>
+  <data name="text.itWillBeRemovedFromThisPc" xml:space="preserve">
+    <value>Ela será removida deste PC e do seu celular.</value>
+  </data>
+  <data name="text.join" xml:space="preserve">
+    <value>Entrar</value>
+  </data>
+  <data name="text.joinCall" xml:space="preserve">
+    <value>Entrar na chamada</value>
+  </data>
+  <data name="text.joinVideoCall" xml:space="preserve">
+    <value>Entrar na videochamada?</value>
+  </data>
+  <data name="text.joinVoiceCall" xml:space="preserve">
+    <value>Entrar na ligação de voz?</value>
+  </data>
+  <data name="text.joining" xml:space="preserve">
+    <value>Entrando…</value>
+  </data>
+  <data name="text.jumpToLatest" xml:space="preserve">
+    <value>Ir para a mais recente</value>
+  </data>
+  <data name="text.jumpToTheLatestMessage" xml:space="preserve">
+    <value>Ir para a mensagem mais recente</value>
+  </data>
+  <data name="text.lastName" xml:space="preserve">
+    <value>Sobrenome</value>
+  </data>
+  <data name="text.lastSeenAt" xml:space="preserve">
+    <value>visto por último em {0} às {1}</value>
+  </data>
+  <data name="text.lastSeenToday" xml:space="preserve">
+    <value>visto por último hoje às {0}</value>
+  </data>
+  <data name="text.lastSeenYesterday" xml:space="preserve">
+    <value>visto por último ontem às {0}</value>
+  </data>
+  <data name="text.linkCopied" xml:space="preserve">
+    <value>Link copiado</value>
+  </data>
+  <data name="text.linkedLoadingYourChats" xml:space="preserve">
+    <value>Vinculado. Carregando suas conversas…</value>
+  </data>
+  <data name="text.linkedLoadingYourChatsKeepOpen" xml:space="preserve">
+    <value>Vinculado. Carregando suas conversas…
+Mantenha o WhatsApp aberto no seu celular.</value>
+  </data>
+  <data name="text.links" xml:space="preserve">
+    <value>Links</value>
+  </data>
+  <data name="text.loadingChannels" xml:space="preserve">
+    <value>Carregando canais…</value>
+  </data>
+  <data name="text.loadingOlderMessages" xml:space="preserve">
+    <value>Carregando mensagens antigas…</value>
+  </data>
+  <data name="text.loadingYourChats" xml:space="preserve">
+    <value>Carregando suas conversas</value>
+  </data>
+  <data name="text.loadingYourChatsEllipsis" xml:space="preserve">
+    <value>Carregando suas conversas…</value>
+  </data>
+  <data name="text.loadingYourChatsPercent" xml:space="preserve">
+    <value>Carregando suas conversas… {0}%
+Mantenha o WhatsApp aberto no seu celular.</value>
+  </data>
+  <data name="text.location" xml:space="preserve">
+    <value>Local</value>
+  </data>
+  <data name="text.logOut" xml:space="preserve">
+    <value>Sair da conta</value>
+  </data>
+  <data name="text.logOutQuestion" xml:space="preserve">
+    <value>Sair da conta?</value>
+  </data>
+  <data name="text.makeMessagesInThisChatDisappear" xml:space="preserve">
+    <value>Fazer as mensagens desta conversa desaparecerem</value>
+  </data>
+  <data name="text.markAsRead" xml:space="preserve">
+    <value>Marcar como lida</value>
+  </data>
+  <data name="text.markAsUnread" xml:space="preserve">
+    <value>Marcar como não lida</value>
+  </data>
+  <data name="text.media" xml:space="preserve">
+    <value>Mídia</value>
+  </data>
+  <data name="text.mediaLinksAndDocs" xml:space="preserve">
+    <value>Mídia, links e documentos</value>
+  </data>
+  <data name="text.members" xml:space="preserve">
+    <value>{0} membros</value>
+  </data>
+  <data name="text.mentionAllMembers" xml:space="preserve">
+    <value>Mencionar todos os membros desta conversa</value>
+  </data>
+  <data name="text.message" xml:space="preserve">
+    <value>Mensagem</value>
+  </data>
+  <data name="text.messageInfo" xml:space="preserve">
+    <value>Informações da mensagem</value>
+  </data>
+  <data name="text.messageYourself" xml:space="preserve">
+    <value>Enviar mensagem para você</value>
+  </data>
+  <data name="text.messagesAlreadyInTheChatStay" xml:space="preserve">
+    <value>As mensagens que já estão na conversa continuam. As mensagens favoritas ficam neste PC.</value>
+  </data>
+  <data name="text.messagesAndCallsAreEndTo" xml:space="preserve">
+    <value>Mensagens e ligações têm criptografia de ponta a ponta. Só quem está nesta conversa pode ler, ouvir ou compartilhar.</value>
+  </data>
+  <data name="text.messagesAreEndToEnd" xml:space="preserve">
+    <value>As mensagens são criptografadas de ponta a ponta.</value>
+  </data>
+  <data name="text.messagesCanOnlyBeEdited" xml:space="preserve">
+    <value>Só é possível editar as mensagens até 15 minutos após o envio.</value>
+  </data>
+  <data name="text.microphone" xml:space="preserve">
+    <value>Microfone</value>
+  </data>
+  <data name="text.microphoneAccessIsOff" xml:space="preserve">
+    <value>O acesso ao microfone está desligado: Configurações › Privacidade › Microfone › Permitir que aplicativos da área de trabalho acessem o microfone.</value>
+  </data>
+  <data name="text.microphoneAccessIsOffInCall" xml:space="preserve">
+    <value>O acesso ao microfone está desativado nas configurações de privacidade do Windows: a outra pessoa não vai te ouvir.</value>
+  </data>
+  <data name="text.microphoneAndCamera" xml:space="preserve">
+    <value>Microfone e câmera</value>
+  </data>
+  <data name="text.minutes" xml:space="preserve">
+    <value>{0} minutos</value>
+  </data>
+  <data name="text.missed" xml:space="preserve">
+    <value>Perdida</value>
+  </data>
+  <data name="text.missedCall" xml:space="preserve">
+    <value>Chamada perdida</value>
+  </data>
+  <data name="text.more" xml:space="preserve">
+    <value>Mais</value>
+  </data>
+  <data name="text.moreFilters" xml:space="preserve">
+    <value>Mais filtros</value>
+  </data>
+  <data name="text.moreReactions" xml:space="preserve">
+    <value>Mais reações</value>
+  </data>
+  <data name="text.mute" xml:space="preserve">
+    <value>Silenciar</value>
+  </data>
+  <data name="text.muteNotifications" xml:space="preserve">
+    <value>Silenciar notificações</value>
+  </data>
+  <data name="text.muted" xml:space="preserve">
+    <value>Silenciado</value>
+  </data>
+  <data name="text.myStatus" xml:space="preserve">
+    <value>Meu status</value>
+  </data>
+  <data name="text.nStillRinging" xml:space="preserve">
+    <value>{0} ainda chamando</value>
+  </data>
+  <data name="text.nameNumberCopied" xml:space="preserve">
+    <value>Número de {0} copiado</value>
+  </data>
+  <data name="text.namesAndMore" xml:space="preserve">
+    <value>{0} e mais {1}</value>
+  </data>
+  <data name="text.newCall" xml:space="preserve">
+    <value>Nova ligação</value>
+  </data>
+  <data name="text.newCallLink" xml:space="preserve">
+    <value>Novo link de chamada</value>
+  </data>
+  <data name="text.newChat" xml:space="preserve">
+    <value>Nova conversa</value>
+  </data>
+  <data name="text.newChatsNeedYourPhoneLinked" xml:space="preserve">
+    <value>Para novas conversas, é preciso vincular seu celular.</value>
+  </data>
+  <data name="text.newContact" xml:space="preserve">
+    <value>Novo contato</value>
+  </data>
+  <data name="text.newGroup" xml:space="preserve">
+    <value>Novo grupo</value>
+  </data>
+  <data name="text.newMessage" xml:space="preserve">
+    <value>Nova mensagem</value>
+  </data>
+  <data name="text.next" xml:space="preserve">
+    <value>Próximo</value>
+  </data>
+  <data name="text.nextPhoto" xml:space="preserve">
+    <value>Próxima foto</value>
+  </data>
+  <data name="text.ninetyDays" xml:space="preserve">
+    <value>90 dias</value>
+  </data>
+  <data name="text.no" xml:space="preserve">
+    <value>Não</value>
+  </data>
+  <data name="text.noAnswer" xml:space="preserve">
+    <value>Sem resposta</value>
+  </data>
+  <data name="text.noArchivedChats" xml:space="preserve">
+    <value>Nenhuma conversa arquivada</value>
+  </data>
+  <data name="text.noCallsFound" xml:space="preserve">
+    <value>Nenhuma chamada encontrada.</value>
+  </data>
+  <data name="text.noChannels" xml:space="preserve">
+    <value>Nenhum canal.</value>
+  </data>
+  <data name="text.noChannelsFound" xml:space="preserve">
+    <value>Nenhum canal encontrado.</value>
+  </data>
+  <data name="text.noContactsFound" xml:space="preserve">
+    <value>Nenhum contato encontrado.</value>
+  </data>
+  <data name="text.noDocuments" xml:space="preserve">
+    <value>Nenhum documento</value>
+  </data>
+  <data name="text.noEmojiFound" xml:space="preserve">
+    <value>Nenhum emoji encontrado</value>
+  </data>
+  <data name="text.noFavouritesYet" xml:space="preserve">
+    <value>Nenhum favorito ainda. Adicione pessoas ou grupos com +.</value>
+  </data>
+  <data name="text.noGifsFound" xml:space="preserve">
+    <value>Nenhum GIF encontrado.</value>
+  </data>
+  <data name="text.noLinks" xml:space="preserve">
+    <value>Nenhum link</value>
+  </data>
+  <data name="text.noMedia" xml:space="preserve">
+    <value>Nenhuma mídia</value>
+  </data>
+  <data name="text.noMessagesFound" xml:space="preserve">
+    <value>Nenhuma mensagem encontrada.</value>
+  </data>
+  <data name="text.noMessagesFromThatDay" xml:space="preserve">
+    <value>Nenhuma mensagem desse dia neste PC.</value>
+  </data>
+  <data name="text.noMicrophoneWasFound" xml:space="preserve">
+    <value>Nenhum microfone foi encontrado.</value>
+  </data>
+  <data name="text.noMicrophonesFound" xml:space="preserve">
+    <value>Nenhum microfone encontrado</value>
+  </data>
+  <data name="text.noPreviewAvailable" xml:space="preserve">
+    <value>Prévia indisponível</value>
+  </data>
+  <data name="text.noRecentCalls" xml:space="preserve">
+    <value>Nenhuma chamada recente.
+As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
+  </data>
+  <data name="text.noRecentUpdatesFrom" xml:space="preserve">
+    <value>Nenhuma atualização recente dos seus contatos.</value>
+  </data>
+  <data name="text.noSavedContactsYet" xml:space="preserve">
+    <value>Nenhum contato salvo ainda.</value>
+  </data>
+  <data name="text.noSpeakersCouldBeOpened" xml:space="preserve">
+    <value>Nenhum alto-falante pôde ser aberto: você não vai ouvir a chamada.</value>
+  </data>
+  <data name="text.noStarredMessages" xml:space="preserve">
+    <value>Nenhuma mensagem favorita</value>
+  </data>
+  <data name="text.noStarredMessagesFound" xml:space="preserve">
+    <value>Nenhuma mensagem favorita encontrada.</value>
+  </data>
+  <data name="text.noUpdatesInTheLast" xml:space="preserve">
+    <value>Nenhuma atualização nas últimas 24 horas</value>
+  </data>
+  <data name="text.noVotes" xml:space="preserve">
+    <value>Nenhum voto</value>
+  </data>
+  <data name="text.nobodyFound" xml:space="preserve">
+    <value>Ninguém encontrado.</value>
+  </data>
+  <data name="text.notAnswered" xml:space="preserve">
+    <value>Não atendida</value>
+  </data>
+  <data name="text.notDeliveredYet" xml:space="preserve">
+    <value>Ainda não entregue.</value>
+  </data>
+  <data name="text.notNow" xml:space="preserve">
+    <value>Agora não</value>
+  </data>
+  <data name="text.notificationSettings" xml:space="preserve">
+    <value>Configurações de notificação</value>
+  </data>
+  <data name="text.numberCopied" xml:space="preserve">
+    <value>Número copiado</value>
+  </data>
+  <data name="text.older" xml:space="preserve">
+    <value>Anteriores</value>
+  </data>
+  <data name="text.oneMember" xml:space="preserve">
+    <value>1 membro</value>
+  </data>
+  <data name="text.onePhoto" xml:space="preserve">
+    <value>1 foto</value>
+  </data>
+  <data name="text.oneReaction" xml:space="preserve">
+    <value>1 reação</value>
+  </data>
+  <data name="text.oneSelected" xml:space="preserve">
+    <value>1 selecionada</value>
+  </data>
+  <data name="text.oneUnreadMessage" xml:space="preserve">
+    <value>1 mensagem não lida</value>
+  </data>
+  <data name="text.oneVideo" xml:space="preserve">
+    <value>1 vídeo</value>
+  </data>
+  <data name="text.oneView" xml:space="preserve">
+    <value>1 visualização</value>
+  </data>
+  <data name="text.oneVote" xml:space="preserve">
+    <value>1 voto</value>
+  </data>
+  <data name="text.oneWeek" xml:space="preserve">
+    <value>1 semana</value>
+  </data>
+  <data name="text.online" xml:space="preserve">
+    <value>online</value>
+  </data>
+  <data name="text.open" xml:space="preserve">
+    <value>Abrir</value>
+  </data>
+  <data name="text.openInMaps" xml:space="preserve">
+    <value>Abrir no Maps</value>
+  </data>
+  <data name="text.openInMediaPlayer" xml:space="preserve">
+    <value>Abrir no Media Player</value>
+  </data>
+  <data name="text.openInPhotos" xml:space="preserve">
+    <value>Abrir no Fotos</value>
+  </data>
+  <data name="text.openLink" xml:space="preserve">
+    <value>Abrir link</value>
+  </data>
+  <data name="text.openWAFluent" xml:space="preserve">
+    <value>Abrir o WAFluent</value>
+  </data>
+  <data name="text.options" xml:space="preserve">
+    <value>Opções</value>
+  </data>
+  <data name="text.outgoing" xml:space="preserve">
+    <value>Efetuada</value>
+  </data>
+  <data name="text.pairingQRCode" xml:space="preserve">
+    <value>Código QR de pareamento</value>
+  </data>
+  <data name="text.pause" xml:space="preserve">
+    <value>Pausar</value>
+  </data>
+  <data name="text.pauseRecording" xml:space="preserve">
+    <value>Pausar gravação</value>
+  </data>
+  <data name="text.phone" xml:space="preserve">
+    <value>Telefone</value>
+  </data>
+  <data name="text.phoneNumber" xml:space="preserve">
+    <value>Número de telefone</value>
+  </data>
+  <data name="text.photo" xml:space="preserve">
+    <value>Foto</value>
+  </data>
+  <data name="text.photoUnavailable" xml:space="preserve">
+    <value>Foto indisponível</value>
+  </data>
+  <data name="text.photos" xml:space="preserve">
+    <value>{0} fotos</value>
+  </data>
+  <data name="text.photosVideos" xml:space="preserve">
+    <value>Fotos e vídeos</value>
+  </data>
+  <data name="text.photosVideosAndTextFromYour" xml:space="preserve">
+    <value>Fotos, vídeos e textos dos seus contatos que desaparecem depois de 24 horas.</value>
+  </data>
+  <data name="text.pickAChatFromTheList" xml:space="preserve">
+    <value>Escolha uma conversa na lista ou comece uma nova.</value>
+  </data>
+  <data name="text.pin" xml:space="preserve">
+    <value>Fixar</value>
+  </data>
+  <data name="text.pinChat" xml:space="preserve">
+    <value>Fixar conversa</value>
+  </data>
+  <data name="text.pinChatUpTo" xml:space="preserve">
+    <value>Fixar conversa (até {0})</value>
+  </data>
+  <data name="text.pinnedMessage" xml:space="preserve">
+    <value>Mensagem fixada</value>
+  </data>
+  <data name="text.play" xml:space="preserve">
+    <value>Reproduzir</value>
+  </data>
+  <data name="text.playOrPause" xml:space="preserve">
+    <value>Reproduzir ou pausar</value>
+  </data>
+  <data name="text.playPauseSpace" xml:space="preserve">
+    <value>Reproduzir/Pausar (Espaço)</value>
+  </data>
+  <data name="text.playVoiceMessage" xml:space="preserve">
+    <value>Reproduzir mensagem de voz</value>
+  </data>
+  <data name="text.playbackSpeed" xml:space="preserve">
+    <value>Velocidade de reprodução</value>
+  </data>
+  <data name="text.poll" xml:space="preserve">
+    <value>Enquete</value>
+  </data>
+  <data name="text.previous" xml:space="preserve">
+    <value>Anterior</value>
+  </data>
+  <data name="text.previousPhoto" xml:space="preserve">
+    <value>Foto anterior</value>
+  </data>
+  <data name="text.question" xml:space="preserve">
+    <value>Pergunta</value>
+  </data>
+  <data name="text.quitWAFluent" xml:space="preserve">
+    <value>Sair do WAFluent</value>
+  </data>
+  <data name="text.reactWith" xml:space="preserve">
+    <value>Reagir com {0}</value>
+  </data>
+  <data name="text.reactions" xml:space="preserve">
+    <value>{0} reações</value>
+  </data>
+  <data name="text.read" xml:space="preserve">
+    <value>Lida</value>
+  </data>
+  <data name="text.readBy" xml:space="preserve">
+    <value>Lida por</value>
+  </data>
+  <data name="text.recent" xml:space="preserve">
+    <value>Recentes</value>
+  </data>
+  <data name="text.recentChats" xml:space="preserve">
+    <value>Conversas recentes</value>
+  </data>
+  <data name="text.recentGifs" xml:space="preserve">
+    <value>GIFs recentes</value>
+  </data>
+  <data name="text.recentStickers" xml:space="preserve">
+    <value>Figurinhas recentes</value>
+  </data>
+  <data name="text.recordAVoiceMessage" xml:space="preserve">
+    <value>Gravar mensagem de voz</value>
+  </data>
+  <data name="text.recordingAudio" xml:space="preserve">
+    <value>gravando áudio…</value>
+  </data>
+  <data name="text.remove" xml:space="preserve">
+    <value>Remover</value>
+  </data>
+  <data name="text.removeFromCallLog" xml:space="preserve">
+    <value>Remover do registro de chamadas</value>
+  </data>
+  <data name="text.removeFromFavourites" xml:space="preserve">
+    <value>Remover das favoritas</value>
+  </data>
+  <data name="text.removeLinkPreview" xml:space="preserve">
+    <value>Remover prévia do link</value>
+  </data>
+  <data name="text.removeName" xml:space="preserve">
+    <value>Remover {0}</value>
+  </data>
+  <data name="text.removeNameFromFavourites" xml:space="preserve">
+    <value>Remover {0} dos favoritos</value>
+  </data>
+  <data name="text.removeReaction" xml:space="preserve">
+    <value>Remover a reação {0}</value>
+  </data>
+  <data name="text.removeThePreview" xml:space="preserve">
+    <value>Remover a prévia</value>
+  </data>
+  <data name="text.renameGroup" xml:space="preserve">
+    <value>Renomear grupo</value>
+  </data>
+  <data name="text.replaceOldestPin" xml:space="preserve">
+    <value>Substituir o fixado mais antigo?</value>
+  </data>
+  <data name="text.reply" xml:space="preserve">
+    <value>Responder</value>
+  </data>
+  <data name="text.replyWith" xml:space="preserve">
+    <value>Responder com {0}</value>
+  </data>
+  <data name="text.report" xml:space="preserve">
+    <value>Denunciar</value>
+  </data>
+  <data name="text.reportName" xml:space="preserve">
+    <value>Denunciar {0}</value>
+  </data>
+  <data name="text.reportNameQuestion" xml:space="preserve">
+    <value>Denunciar {0}?</value>
+  </data>
+  <data name="text.reportThisMessage" xml:space="preserve">
+    <value>Denunciar esta mensagem?</value>
+  </data>
+  <data name="text.reportedToWhatsApp" xml:space="preserve">
+    <value>Denunciado ao WhatsApp</value>
+  </data>
+  <data name="text.resizeChatList" xml:space="preserve">
+    <value>Redimensionar a lista de conversas</value>
+  </data>
+  <data name="text.resume" xml:space="preserve">
+    <value>Retomar</value>
+  </data>
+  <data name="text.retryDownload" xml:space="preserve">
+    <value>Tentar baixar novamente</value>
+  </data>
+  <data name="text.ringing" xml:space="preserve">
+    <value>Tocando…</value>
+  </data>
+  <data name="text.ringingOnePerson" xml:space="preserve">
+    <value>Chamando {0} pessoa</value>
+  </data>
+  <data name="text.ringingPeople" xml:space="preserve">
+    <value>Chamando {0} pessoas</value>
+  </data>
+  <data name="text.save" xml:space="preserve">
+    <value>Salvar</value>
+  </data>
+  <data name="text.saveAs" xml:space="preserve">
+    <value>Salvar como…</value>
+  </data>
+  <data name="text.saveAsx" xml:space="preserve">
+    <value>Salvar como…</value>
+  </data>
+  <data name="text.saveGroupName" xml:space="preserve">
+    <value>Salvar nome do grupo</value>
+  </data>
+  <data name="text.saved" xml:space="preserve">
+    <value>Salvo</value>
+  </data>
+  <data name="text.savedToYourContacts" xml:space="preserve">
+    <value>Contato salvo: {0}</value>
+  </data>
+  <data name="text.scanWithWhatsAppOnYourPhone" xml:space="preserve">
+    <value>Escaneie com o WhatsApp no seu celular. O código é atualizado automaticamente.</value>
+  </data>
+  <data name="text.search" xml:space="preserve">
+    <value>Pesquisar</value>
+  </data>
+  <data name="text.searchCalls" xml:space="preserve">
+    <value>Pesquisar ligações</value>
+  </data>
+  <data name="text.searchChannels" xml:space="preserve">
+    <value>Pesquisar canais</value>
+  </data>
+  <data name="text.searchChats" xml:space="preserve">
+    <value>Pesquisar conversas</value>
+  </data>
+  <data name="text.searchContacts" xml:space="preserve">
+    <value>Pesquisar contatos</value>
+  </data>
+  <data name="text.searchCtrlF" xml:space="preserve">
+    <value>Pesquisar (Ctrl+F)</value>
+  </data>
+  <data name="text.searchEmoji" xml:space="preserve">
+    <value>Pesquisar emoji</value>
+  </data>
+  <data name="text.searchForMessagesWith" xml:space="preserve">
+    <value>Pesquisar mensagens com {0}.</value>
+  </data>
+  <data name="text.searchGiphy" xml:space="preserve">
+    <value>Pesquisar no GIPHY</value>
+  </data>
+  <data name="text.searchInChat" xml:space="preserve">
+    <value>Pesquisar na conversa</value>
+  </data>
+  <data name="text.searchMessages" xml:space="preserve">
+    <value>Pesquisar mensagens</value>
+  </data>
+  <data name="text.searchNameOrNumber" xml:space="preserve">
+    <value>Pesquisar nome ou número</value>
+  </data>
+  <data name="text.searchOrStartANewChat" xml:space="preserve">
+    <value>Pesquise ou inicie uma nova conversa</value>
+  </data>
+  <data name="text.searchPeople" xml:space="preserve">
+    <value>Pesquisar pessoas</value>
+  </data>
+  <data name="text.searchResults" xml:space="preserve">
+    <value>Resultados da pesquisa</value>
+  </data>
+  <data name="text.seek" xml:space="preserve">
+    <value>Avançar ou voltar</value>
+  </data>
+  <data name="text.select" xml:space="preserve">
+    <value>Selecionar</value>
+  </data>
+  <data name="text.selectMessages" xml:space="preserve">
+    <value>Selecionar mensagens</value>
+  </data>
+  <data name="text.selected" xml:space="preserve">
+    <value>{0} selecionadas</value>
+  </data>
+  <data name="text.send" xml:space="preserve">
+    <value>Enviar</value>
+  </data>
+  <data name="text.sendContacts" xml:space="preserve">
+    <value>Enviar contatos</value>
+  </data>
+  <data name="text.sendEmail" xml:space="preserve">
+    <value>Enviar email</value>
+  </data>
+  <data name="text.sendEnter" xml:space="preserve">
+    <value>Enviar (Enter)</value>
+  </data>
+  <data name="text.sendGif" xml:space="preserve">
+    <value>Enviar GIF</value>
+  </data>
+  <data name="text.sendPoll" xml:space="preserve">
+    <value>Enviar enquete</value>
+  </data>
+  <data name="text.sendSticker" xml:space="preserve">
+    <value>Enviar figurinha</value>
+  </data>
+  <data name="text.sendTo" xml:space="preserve">
+    <value>Enviar para {0}</value>
+  </data>
+  <data name="text.sendVoiceMessage" xml:space="preserve">
+    <value>Enviar mensagem de voz</value>
+  </data>
+  <data name="text.setEndTime" xml:space="preserve">
+    <value>Definir hora de término</value>
+  </data>
+  <data name="text.sevenDays" xml:space="preserve">
+    <value>7 dias</value>
+  </data>
+  <data name="text.share" xml:space="preserve">
+    <value>Compartilhar</value>
+  </data>
+  <data name="text.shareCallLinkWith" xml:space="preserve">
+    <value>Compartilhar link de chamada com</value>
+  </data>
+  <data name="text.showInFolder" xml:space="preserve">
+    <value>Mostrar na pasta</value>
+  </data>
+  <data name="text.someoneIs" xml:space="preserve">
+    <value>{0} está {1}</value>
+  </data>
+  <data name="text.somethingWentWrong" xml:space="preserve">
+    <value>Algo deu errado.</value>
+  </data>
+  <data name="text.standardQuality" xml:space="preserve">
+    <value>Qualidade padrão</value>
+  </data>
+  <data name="text.standardQualityClickForHd" xml:space="preserve">
+    <value>Qualidade padrão (clique para HD)</value>
+  </data>
+  <data name="text.star" xml:space="preserve">
+    <value>Favoritar</value>
+  </data>
+  <data name="text.starMessagesInThisChatTo" xml:space="preserve">
+    <value>Favorite mensagens nesta conversa para encontrá-las aqui.</value>
+  </data>
+  <data name="text.starSelected" xml:space="preserve">
+    <value>Favoritar selecionadas</value>
+  </data>
+  <data name="text.startAChat" xml:space="preserve">
+    <value>Iniciar uma conversa</value>
+  </data>
+  <data name="text.startAGroupVideoCall" xml:space="preserve">
+    <value>Iniciar uma videochamada em grupo?</value>
+  </data>
+  <data name="text.startAGroupVoiceCall" xml:space="preserve">
+    <value>Iniciar uma ligação de voz em grupo?</value>
+  </data>
+  <data name="text.statusUpdates" xml:space="preserve">
+    <value>Atualizações de status</value>
+  </data>
+  <data name="text.statusUpdatesAreEndToEnd" xml:space="preserve">
+    <value>As atualizações de status têm criptografia de ponta a ponta</value>
+  </data>
+  <data name="text.sticker" xml:space="preserve">
+    <value>Figurinha</value>
+  </data>
+  <data name="text.stickersAndGIFs" xml:space="preserve">
+    <value>Figurinhas e GIFs</value>
+  </data>
+  <data name="text.stickersYouStarOnYour" xml:space="preserve">
+    <value>As figurinhas que você favorita no celular e as que envia ou recebe aparecem aqui.</value>
+  </data>
+  <data name="text.stop" xml:space="preserve">
+    <value>Parar</value>
+  </data>
+  <data name="text.stopVoiceMessage" xml:space="preserve">
+    <value>Parar mensagem de voz</value>
+  </data>
+  <data name="text.switch" xml:space="preserve">
+    <value>Trocar</value>
+  </data>
+  <data name="text.syncContactToPhone" xml:space="preserve">
+    <value>Sincronizar contato com o telefone</value>
+  </data>
+  <data name="text.takeBack" xml:space="preserve">
+    <value>Remover {0}</value>
+  </data>
+  <data name="text.takePhoto" xml:space="preserve">
+    <value>Tirar foto</value>
+  </data>
+  <data name="text.text" xml:space="preserve">
+    <value>Texto</value>
+  </data>
+  <data name="text.thatCallHadSeveralPeople" xml:space="preserve">
+    <value>Essa chamada tinha várias pessoas. Inicie uma a partir de uma conversa em grupo para ligar para todas juntas.</value>
+  </data>
+  <data name="text.thatCouldntBePasted" xml:space="preserve">
+    <value>Não foi possível colar.</value>
+  </data>
+  <data name="text.thatMessageIsntOnThisPc" xml:space="preserve">
+    <value>Essa mensagem não está neste PC. Ela está no seu celular.</value>
+  </data>
+  <data name="text.thatPictureCouldntBeUsed" xml:space="preserve">
+    <value>Não foi possível usar essa foto.</value>
+  </data>
+  <data name="text.theCallCouldntConnect" xml:space="preserve">
+    <value>Não foi possível conectar a chamada.</value>
+  </data>
+  <data name="text.theCameraCouldntBeOpened" xml:space="preserve">
+    <value>Não foi possível abrir a câmera. Outro app pode estar usando.</value>
+  </data>
+  <data name="text.theCameraIsntAvailable" xml:space="preserve">
+    <value>A câmera não está disponível.</value>
+  </data>
+  <data name="text.theChatAndItsMessagesWillBeRemoved" xml:space="preserve">
+    <value>A conversa e suas mensagens serão removidas, aqui e no seu celular.</value>
+  </data>
+  <data name="text.theContactYouHaveSelected" xml:space="preserve">
+    <value>O contato selecionado está bloqueado. Deseja desbloqueá-lo e adicioná-lo ao grupo?</value>
+  </data>
+  <data name="text.theMessageAndWhoSentIt" xml:space="preserve">
+    <value>A mensagem e quem a enviou são enviados ao WhatsApp. O remetente não fica sabendo.</value>
+  </data>
+  <data name="text.theMicrophoneCouldntBeOpened" xml:space="preserve">
+    <value>Não foi possível abrir o microfone: a outra pessoa não vai te ouvir.</value>
+  </data>
+  <data name="text.theSpeakersCouldntBeOpened" xml:space="preserve">
+    <value>Não foi possível abrir os alto-falantes: você não vai ouvir a chamada.</value>
+  </data>
+  <data name="text.theVoiceMessageCouldntBeSaved" xml:space="preserve">
+    <value>Não foi possível salvar a mensagem de voz.</value>
+  </data>
+  <data name="text.theWhatsappConnectionIsMissing" xml:space="preserve">
+    <value>A conexão com o WhatsApp ({0}) não foi encontrada. Recompile o WAFluent. Seu login e suas conversas estão seguros.</value>
+  </data>
+  <data name="text.theWhatsappConnectionStoppedUnexpectedly" xml:space="preserve">
+    <value>A conexão com o WhatsApp foi interrompida inesperadamente.</value>
+  </data>
+  <data name="text.theirMostRecentMessageIsSent" xml:space="preserve">
+    <value>A mensagem mais recente é enviada ao WhatsApp. A pessoa não será avisada.</value>
+  </data>
+  <data name="text.theirNumberIsntKnown" xml:space="preserve">
+    <value>O número não é conhecido neste PC.</value>
+  </data>
+  <data name="text.they" xml:space="preserve">
+    <value>A pessoa</value>
+  </data>
+  <data name="text.theyDidntSwitchToVideo" xml:space="preserve">
+    <value>A pessoa não alternou para vídeo.</value>
+  </data>
+  <data name="text.theyllBeAddedToThePreview" xml:space="preserve">
+    <value>Serão adicionados à prévia</value>
+  </data>
+  <data name="text.thirtyDays" xml:space="preserve">
+    <value>30 dias</value>
+  </data>
+  <data name="text.thisContactWillBeAddedTo" xml:space="preserve">
+    <value>Este contato será adicionado à agenda do seu telefone.</value>
+  </data>
+  <data name="text.thisContactsNumberIsntKnownYet" xml:space="preserve">
+    <value>O número deste contato ainda não é conhecido.</value>
+  </data>
+  <data name="text.thisFileIsntAvailable" xml:space="preserve">
+    <value>Este arquivo ainda não está disponível neste PC. Abra o WhatsApp no celular para obtê-lo.</value>
+  </data>
+  <data name="text.thisGifCouldntBeConverted" xml:space="preserve">
+    <value>Não foi possível converter este GIF. Envie como documento.</value>
+  </data>
+  <data name="text.thisGroup" xml:space="preserve">
+    <value>“este grupo”</value>
+  </data>
+  <data name="text.thisIsAWhatsAppCallLink" xml:space="preserve">
+    <value>Este é um link de chamada do WhatsApp. Entrar liga para quem estiver nele.</value>
+  </data>
+  <data name="text.thisIsAWhatsAppCallLinkVideo" xml:space="preserve">
+    <value>Este é um link de chamada do WhatsApp. Entrar liga para quem estiver nele, com sua câmera ligada.</value>
+  </data>
+  <data name="text.thisMessageWasDeleted" xml:space="preserve">
+    <value>Esta mensagem foi excluída</value>
+  </data>
+  <data name="text.thisMonth" xml:space="preserve">
+    <value>Este mês</value>
+  </data>
+  <data name="text.thisPersonsNumber" xml:space="preserve">
+    <value>O número desta pessoa ainda não é conhecido.</value>
+  </data>
+  <data name="text.thisPhoneNumberIsOnWhatsApp" xml:space="preserve">
+    <value>Este número está no WhatsApp.</value>
+  </data>
+  <data name="text.thisRingsAllOtherMembers" xml:space="preserve">
+    <value>Isso liga para todos os {0} outros membros de {1}. O WhatsApp permite até 32 pessoas em uma ligação.</value>
+  </data>
+  <data name="text.thisRingsEveryoneIn" xml:space="preserve">
+    <value>Isso liga para todos em {0}. O WhatsApp permite até 32 pessoas em uma ligação.</value>
+  </data>
+  <data name="text.thisRingsTheOtherMember" xml:space="preserve">
+    <value>Isso liga para o outro membro de {0}. O WhatsApp permite até 32 pessoas em uma ligação.</value>
+  </data>
+  <data name="text.thisUpdateCouldnTBeLoaded" xml:space="preserve">
+    <value>Não foi possível carregar esta atualização</value>
+  </data>
+  <data name="text.today" xml:space="preserve">
+    <value>Hoje</value>
+  </data>
+  <data name="text.todayAt" xml:space="preserve">
+    <value>Hoje às {0}</value>
+  </data>
+  <data name="text.tooShortToSend" xml:space="preserve">
+    <value>Muito curto para enviar.</value>
+  </data>
+  <data name="text.trending" xml:space="preserve">
+    <value>Em alta</value>
+  </data>
+  <data name="text.trySendingAgain" xml:space="preserve">
+    <value>Tentar enviar novamente</value>
+  </data>
+  <data name="text.twentyFourHours" xml:space="preserve">
+    <value>24 horas</value>
+  </data>
+  <data name="text.typeAMessage" xml:space="preserve">
+    <value>Digite uma mensagem</value>
+  </data>
+  <data name="text.typeAReply" xml:space="preserve">
+    <value>Digite uma resposta…</value>
+  </data>
+  <data name="text.typing" xml:space="preserve">
+    <value>digitando…</value>
+  </data>
+  <data name="text.unarchiveChat" xml:space="preserve">
+    <value>Desarquivar conversa</value>
+  </data>
+  <data name="text.unblock" xml:space="preserve">
+    <value>Desbloquear</value>
+  </data>
+  <data name="text.unblockName" xml:space="preserve">
+    <value>Desbloquear {0}</value>
+  </data>
+  <data name="text.unblockThisContactToCall" xml:space="preserve">
+    <value>Desbloqueie este contato para ligar para ele.</value>
+  </data>
+  <data name="text.unfollow" xml:space="preserve">
+    <value>Deixar de seguir</value>
+  </data>
+  <data name="text.unmute" xml:space="preserve">
+    <value>Ativar som</value>
+  </data>
+  <data name="text.unmuteNotifications" xml:space="preserve">
+    <value>Reativar notificações</value>
+  </data>
+  <data name="text.unpin" xml:space="preserve">
+    <value>Desafixar</value>
+  </data>
+  <data name="text.unpinChat" xml:space="preserve">
+    <value>Desafixar conversa</value>
+  </data>
+  <data name="text.unread" xml:space="preserve">
+    <value>Não lidas</value>
+  </data>
+  <data name="text.unreadChat" xml:space="preserve">
+    <value>1 conversa não lida</value>
+  </data>
+  <data name="text.unreadChats" xml:space="preserve">
+    <value>{0} conversas não lidas</value>
+  </data>
+  <data name="text.unreadMessages" xml:space="preserve">
+    <value>{0} mensagens não lidas</value>
+  </data>
+  <data name="text.unstar" xml:space="preserve">
+    <value>Remover dos favoritos</value>
+  </data>
+  <data name="text.unsupportedMessage" xml:space="preserve">
+    <value>Mensagem não compatível</value>
+  </data>
+  <data name="text.uploadPhoto" xml:space="preserve">
+    <value>Carregar foto</value>
+  </data>
+  <data name="text.uploading" xml:space="preserve">
+    <value>Enviando...</value>
+  </data>
+  <data name="text.useWhatsAppOnYourComputer" xml:space="preserve">
+    <value>Use o WhatsApp no seu computador</value>
+  </data>
+  <data name="text.useWhatsAppOnYourPhoneToSearch" xml:space="preserve">
+    <value>Use o WhatsApp no seu celular para pesquisar mensagens anteriores a {0}</value>
+  </data>
+  <data name="text.video" xml:space="preserve">
+    <value>Vídeo</value>
+  </data>
+  <data name="text.videoCall" xml:space="preserve">
+    <value>Videochamada</value>
+  </data>
+  <data name="text.videoCalling" xml:space="preserve">
+    <value>Chamando por vídeo…</value>
+  </data>
+  <data name="text.videoCouldntBeStarted" xml:space="preserve">
+    <value>Não foi possível iniciar o vídeo.</value>
+  </data>
+  <data name="text.videoMessage" xml:space="preserve">
+    <value>Mensagem de vídeo</value>
+  </data>
+  <data name="text.videoUnavailable" xml:space="preserve">
+    <value>Vídeo indisponível</value>
+  </data>
+  <data name="text.videos" xml:space="preserve">
+    <value>{0} vídeos</value>
+  </data>
+  <data name="text.viewAll" xml:space="preserve">
+    <value>Ver todos</value>
+  </data>
+  <data name="text.viewVotes" xml:space="preserve">
+    <value>Ver votos</value>
+  </data>
+  <data name="text.viewed" xml:space="preserve">
+    <value>Visualizados</value>
+  </data>
+  <data name="text.views" xml:space="preserve">
+    <value>{0} visualizações</value>
+  </data>
+  <data name="text.voice" xml:space="preserve">
+    <value>Voz</value>
+  </data>
+  <data name="text.voiceAndVideoCalling" xml:space="preserve">
+    <value>Ligações de voz e vídeo</value>
+  </data>
+  <data name="text.voiceCall" xml:space="preserve">
+    <value>Ligação de voz</value>
+  </data>
+  <data name="text.voiceMessage" xml:space="preserve">
+    <value>Mensagem de voz</value>
+  </data>
+  <data name="text.voiceMessageDuration" xml:space="preserve">
+    <value>Mensagem de voz ({0})</value>
+  </data>
+  <data name="text.voiceUpdate" xml:space="preserve">
+    <value>Atualização de voz</value>
+  </data>
+  <data name="text.volume" xml:space="preserve">
+    <value>Volume</value>
+  </data>
+  <data name="text.votes" xml:space="preserve">
+    <value>{0} votos</value>
+  </data>
+  <data name="text.votingInAChannelsPoll" xml:space="preserve">
+    <value>Votar em uma enquete de canal ainda não está disponível aqui. Vote no celular.</value>
+  </data>
+  <data name="text.wAFluentWillBeUnlinked" xml:space="preserve">
+    <value>O WAFluent será desvinculado do seu celular e as conversas salvas neste PC serão removidas.</value>
+  </data>
+  <data name="text.waitingForOthersToJoin" xml:space="preserve">
+    <value>Aguardando outras pessoas entrarem…</value>
+  </data>
+  <data name="text.waitingInYourCallLink" xml:space="preserve">
+    <value>Aguardando no seu link de chamada</value>
+  </data>
+  <data name="text.waitingInYourVideoCallLink" xml:space="preserve">
+    <value>Aguardando no seu link de videochamada</value>
+  </data>
+  <data name="text.whatsAppCall" xml:space="preserve">
+    <value>Chamada do WhatsApp</value>
+  </data>
+  <data name="text.whatsAppCallName" xml:space="preserve">
+    <value>{0} – Chamada do WhatsApp</value>
+  </data>
+  <data name="text.whatsAppChatWith" xml:space="preserve">
+    <value>Conversa do WhatsApp com {0}</value>
+  </data>
+  <data name="text.whenOnThisContactIsAlso" xml:space="preserve">
+    <value>Quando ativado, este contato também é adicionado à agenda do seu telefone.</value>
+  </data>
+  <data name="text.whoGotItIsntKnown" xml:space="preserve">
+    <value>Não se sabe neste PC quem recebeu (a mensagem chegou antes de o WAFluent guardar os comprovantes).</value>
+  </data>
+  <data name="text.windowsDefault" xml:space="preserve">
+    <value>Padrão do Windows</value>
+  </data>
+  <data name="text.yes" xml:space="preserve">
+    <value>Sim</value>
+  </data>
+  <data name="text.yesterday" xml:space="preserve">
+    <value>Ontem</value>
+  </data>
+  <data name="text.yesterdayAt" xml:space="preserve">
+    <value>Ontem às {0}</value>
+  </data>
+  <data name="text.youCanUnpinAtAnyTime" xml:space="preserve">
+    <value>Você pode desafixar a qualquer momento.</value>
+  </data>
+  <data name="text.youCantCallYourself" xml:space="preserve">
+    <value>Você não pode ligar para si mesmo.</value>
+  </data>
+  <data name="text.youDeletedThisMessage" xml:space="preserve">
+    <value>Você excluiu esta mensagem</value>
+  </data>
+  <data name="text.youHaveANewMessage" xml:space="preserve">
+    <value>Você tem uma nova mensagem</value>
+  </data>
+  <data name="text.youInParentheses" xml:space="preserve">
+    <value> (Você)</value>
+  </data>
+  <data name="text.youReceivedAViewOnce" xml:space="preserve">
+    <value>① Você recebeu {0} de visualização única. Para mais privacidade, só é possível abrir no celular.</value>
+  </data>
+  <data name="text.youSentAViewOnce" xml:space="preserve">
+    <value>① Você enviou {0} de visualização única. Para mais privacidade, só é possível abrir no celular.</value>
+  </data>
+  <data name="text.yourNewPinWillReplaceTheOldestOne" xml:space="preserve">
+    <value>Seu novo fixado vai substituir o mais antigo.</value>
+  </data>
+  <data name="text.yourPersonalCallsAreEndTo" xml:space="preserve">
+    <value>Suas ligações pessoais têm criptografia de ponta a ponta</value>
+  </data>
+  <data name="text.yourPersonalMessagesAreEndTo" xml:space="preserve">
+    <value>Suas mensagens pessoais têm criptografia de ponta a ponta</value>
+  </data>
+  <data name="text.yourPhoneIsSendingYourRecent" xml:space="preserve">
+    <value>Seu telefone está enviando suas conversas recentes. Na primeira vez, isso pode levar alguns minutos. As mensagens antigas continuam chegando depois que o app abre.</value>
+  </data>
+  <data name="text.yourProfileAppearsHereOnceLinked" xml:space="preserve">
+    <value>Seu perfil aparece aqui depois de vincular</value>
+  </data>
+  <data name="text.youreNotConnectedToWhatsApp" xml:space="preserve">
+    <value>Você não está conectado ao WhatsApp agora.</value>
+  </data>
+  <data name="text.youveBeenLoggedOut" xml:space="preserve">
+    <value>Você saiu da conta. Obtendo um novo código QR…</value>
+  </data>
+  <data name="text.zoomIn" xml:space="preserve">
+    <value>Aumentar zoom</value>
+  </data>
+  <data name="text.zoomOut" xml:space="preserve">
+    <value>Diminuir zoom</value>
   </data>
 </root>

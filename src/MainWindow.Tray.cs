@@ -128,16 +128,16 @@ public sealed partial class MainWindow
     private MenuFlyout TrayMenu()
     {
         var menu = new MenuFlyout();
-        var open = new MenuFlyoutItem { Text = "Open WAFluent", Icon = new FontIcon { Glyph = "\uE8A7" } };
+        var open = new MenuFlyoutItem { Text = Helpers.Loc.T("text.openWAFluent"), Icon = new FontIcon { Glyph = "\uE8A7" } };
         open.Click += (_, _) => ShowFromTray();
         menu.Items.Add(open);
         menu.Items.Add(new MenuFlyoutSeparator());
 
-        _trayDeveloperMode = new ToggleMenuFlyoutItem { Text = "Developer mode (blur names)", IsChecked = _ui.DeveloperMode };
+        _trayDeveloperMode = new ToggleMenuFlyoutItem { Text = Helpers.Loc.T("text.developerModeBlurNames"), IsChecked = _ui.DeveloperMode };
         _trayDeveloperMode.Click += (_, _) => SetDeveloperMode(_trayDeveloperMode.IsChecked);
         menu.Items.Add(_trayDeveloperMode);
 
-        var theme = new MenuFlyoutSubItem { Text = "Theme", Icon = new FontIcon { Glyph = "\uE790" } };
+        var theme = new MenuFlyoutSubItem { Text = Helpers.Loc.T("settings.theme"), Icon = new FontIcon { Glyph = "\uE790" } };
         _trayThemeItems.Clear();
         foreach (var (key, text) in new[] { ("System", "System"), ("Light", "Light"), ("Dark", "Dark") })
         {
@@ -148,7 +148,7 @@ public sealed partial class MainWindow
         }
         menu.Items.Add(theme);
 
-        var settings = new MenuFlyoutItem { Text = "Settings", Icon = new FontIcon { Glyph = "\uE713" } };
+        var settings = new MenuFlyoutItem { Text = Helpers.Loc.T("rail.settings"), Icon = new FontIcon { Glyph = "\uE713" } };
         settings.Click += (_, _) =>
         {
             ShowFromTray();
@@ -157,7 +157,7 @@ public sealed partial class MainWindow
         menu.Items.Add(settings);
 
         menu.Items.Add(new MenuFlyoutSeparator());
-        var quit = new MenuFlyoutItem { Text = "Quit WAFluent", Icon = new FontIcon { Glyph = "\uE7E8" } };
+        var quit = new MenuFlyoutItem { Text = Helpers.Loc.T("text.quitWAFluent"), Icon = new FontIcon { Glyph = "\uE7E8" } };
         quit.Click += (_, _) =>
         {
             _quitting = true;
@@ -172,8 +172,8 @@ public sealed partial class MainWindow
     private string TrayToolTip() => ViewModel.UnreadChats switch
     {
         0 => "WAFluent",
-        1 => "WAFluent · 1 unread chat",
-        var n => $"WAFluent · {n} unread chats",
+        1 => "WAFluent · " + Helpers.Loc.T("text.unreadChat"),
+        var n => "WAFluent · " + Helpers.Loc.T("text.unreadChats", n),
     };
 
     private void HideToTray()
@@ -231,8 +231,8 @@ public sealed partial class MainWindow
         var body = Helpers.Format.QuotePreview(m);
         if (chat.IsGroup && m.SenderName.Length > 0) body = $"{m.SenderName}: {body}";
         // Names and pictures stay hidden in developer mode (screen sharing).
-        var title = Controls.Redact.Enabled ? "New message" : chat.Name;
-        if (Controls.Redact.Enabled) body = "You have a new message";
+        var title = Controls.Redact.Enabled ? Helpers.Loc.T("text.newMessage") : chat.Name;
+        if (Controls.Redact.Enabled) body = Helpers.Loc.T("text.youHaveANewMessage");
         Notifications.Show(chat.Id, m.Id, title, body, Controls.Redact.Enabled ? null : chat.AvatarPath);
     }
 

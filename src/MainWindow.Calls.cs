@@ -74,9 +74,9 @@ public sealed partial class MainWindow
         }
         if (ViewModel.IsLive)
         {
-            var problem = ViewModel.IsSelf(chat) ? "You can't call yourself."
-                : chat.IsBlocked ? "Unblock this contact to call them."
-                : ViewModel.State != ConnectionState.Connected ? "You're not connected to WhatsApp right now."
+            var problem = ViewModel.IsSelf(chat) ? Helpers.Loc.T("text.youCantCallYourself")
+                : chat.IsBlocked ? Helpers.Loc.T("text.unblockThisContactToCall")
+                : ViewModel.State != ConnectionState.Connected ? Helpers.Loc.T("text.youreNotConnectedToWhatsApp")
                 : null;
             if (problem is not null)
             {
@@ -85,7 +85,7 @@ public sealed partial class MainWindow
             }
         }
         // Calls with a whole group are switched off for now (CallGroupAsync, below, is how they're asked for).
-        if (chat.IsGroup) ShowToast(false, "Group calls aren't supported yet.");
+        if (chat.IsGroup) ShowToast(false, Helpers.Loc.T("text.groupCallsArentSupported"));
         else OpenCall(chat, null, video);
     }
 
@@ -93,19 +93,21 @@ public sealed partial class MainWindow
     private async Task CallGroupAsync(Chat chat, bool video)
     {
         var others = (chat.GroupInfo?.Members ?? 0) - 1;
-        var who = others > 0 ? $"all {others} other {(others == 1 ? "member" : "members")} of" : "everyone in";
-        var group = Redact.Enabled ? "this group" : $"\u201C{chat.Name}\u201D";
+        var group = Redact.Enabled ? Helpers.Loc.T("text.thisGroup") : $"\u201C{chat.Name}\u201D";
+        var rings = others > 1 ? Helpers.Loc.T("text.thisRingsAllOtherMembers", others, group)
+            : others == 1 ? Helpers.Loc.T("text.thisRingsTheOtherMember", group)
+            : Helpers.Loc.T("text.thisRingsEveryoneIn", group);
         var ask = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,
-            Title = video ? "Start a group video call?" : "Start a group voice call?",
+            Title = video ? Helpers.Loc.T("text.startAGroupVideoCall") : Helpers.Loc.T("text.startAGroupVoiceCall"),
             Content = new TextBlock
             {
-                Text = $"This rings {who} {group}. WhatsApp allows up to 32 people in a call.",
+                Text = rings,
                 TextWrapping = TextWrapping.Wrap,
             },
-            PrimaryButtonText = "Call",
-            CloseButtonText = "Cancel",
+            PrimaryButtonText = Helpers.Loc.T("text.call"),
+            CloseButtonText = Helpers.Loc.T("text.cancel"),
             // Enter cancels: ringing a whole group shouldn't be one stray key press away.
             DefaultButton = ContentDialogButton.Close,
             RequestedTheme = Root.ActualTheme,
@@ -123,11 +125,11 @@ public sealed partial class MainWindow
         }
         if (!ViewModel.IsLive || ViewModel.State != ConnectionState.Connected)
         {
-            ShowToast(false, "You're not connected to WhatsApp right now.");
+            ShowToast(false, Helpers.Loc.T("text.youreNotConnectedToWhatsApp"));
             return;
         }
         var video = url.Contains("/video/", StringComparison.OrdinalIgnoreCase);
-        OpenCall(new Chat { Name = "Call link", IsGroup = true }, null, video, url);
+        OpenCall(new Chat { Name = Helpers.Loc.T("text.callLink"), IsGroup = true }, null, video, url);
     }
 
     /// <summary>A call link clicked in a message: join it here, after asking.</summary>
@@ -137,14 +139,14 @@ public sealed partial class MainWindow
         var ask = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,
-            Title = video ? "Join video call?" : "Join voice call?",
+            Title = video ? Helpers.Loc.T("text.joinVideoCall") : Helpers.Loc.T("text.joinVoiceCall"),
             Content = new TextBlock
             {
-                Text = "This is a WhatsApp call link. Joining calls whoever is in it" + (video ? ", with your camera on." : "."),
+                Text = video ? Helpers.Loc.T("text.thisIsAWhatsAppCallLinkVideo") : Helpers.Loc.T("text.thisIsAWhatsAppCallLink"),
                 TextWrapping = TextWrapping.Wrap,
             },
-            PrimaryButtonText = "Join",
-            CloseButtonText = "Cancel",
+            PrimaryButtonText = Helpers.Loc.T("text.join"),
+            CloseButtonText = Helpers.Loc.T("text.cancel"),
             DefaultButton = ContentDialogButton.Primary,
             RequestedTheme = Root.ActualTheme,
         };
@@ -166,7 +168,7 @@ public sealed partial class MainWindow
             if (_call is not null || ViewModel.ChatById(call.ChatId) is not { } chat) return;
             OpenCall(chat, call);
             Notifications.ShowCall(call.CallId, Redact.Enabled ? "WhatsApp" : chat.Name, call.Video, Redact.Enabled ? null : chat.AvatarPath,
-                                   call.Link ? "Waiting in your call link" : null);
+                                   call.Link ? Helpers.Loc.T("text.waitingInYourCallLink") : null);
             return;
         }
         if (call.State == "ended") Notifications.ClearCall(call.CallId);

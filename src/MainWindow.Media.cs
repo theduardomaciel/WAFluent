@@ -75,7 +75,7 @@ public sealed partial class MainWindow
         }
         catch (Exception)
         {
-            ShowToast(false, "Couldn't get that GIF from GIPHY. Check your connection.");
+            ShowToast(false, Helpers.Loc.T("text.couldntGetThatGif"));
         }
     }
 
@@ -94,7 +94,7 @@ public sealed partial class MainWindow
         }
         if (!m.HasMedia)
         {
-            ShowToast(false, "This file isn't available on this PC yet. Open WhatsApp on your phone to get it.");
+            ShowToast(false, Helpers.Loc.T("text.thisFileIsntAvailable"));
             return;
         }
 
@@ -108,7 +108,7 @@ public sealed partial class MainWindow
             else if (m.MediaFailed)
             {
                 m.PropertyChanged -= OnChanged;
-                ShowToast(false, "Couldn't download it. Your phone needs to be online.");
+                ShowToast(false, Helpers.Loc.T("text.couldntDownloadIt"));
             }
         }
         m.PropertyChanged += OnChanged;
@@ -277,7 +277,7 @@ public sealed partial class MainWindow
         if (option.Owner.IsPost)
         {
             // A channel's poll is voted on differently from a chat's, and that isn't built here.
-            ShowToast(false, "Voting in a channel's poll isn't available here yet. Vote on your phone.");
+            ShowToast(false, Helpers.Loc.T("text.votingInAChannelsPoll"));
             return;
         }
         ViewModel.VotePoll(option);
@@ -296,7 +296,7 @@ public sealed partial class MainWindow
             header.Children.Add(new TextBlock { Text = option.Name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 60, 0) });
             header.Children.Add(new TextBlock
             {
-                Text = option.Count == 1 ? "1 vote" : $"{option.Count} votes",
+                Text = option.Count == 1 ? Helpers.Loc.T("text.oneVote") : Helpers.Loc.T("text.votes", option.Count),
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Foreground = Themed.Brush("MetaTextBrush"),
                 FontSize = 12,
@@ -309,7 +309,7 @@ public sealed partial class MainWindow
                 block.Children.Add(name);
             }
             if (option.Count == 0)
-                block.Children.Add(new TextBlock { Text = "No votes", FontSize = 13, Foreground = Themed.Brush("MetaTextBrush") });
+                block.Children.Add(new TextBlock { Text = Helpers.Loc.T("text.noVotes"), FontSize = 13, Foreground = Themed.Brush("MetaTextBrush") });
             list.Children.Add(block);
         }
         var flyout = new Flyout
@@ -327,7 +327,7 @@ public sealed partial class MainWindow
         if (m.Contacts.Count == 1)
         {
             MediaActions.CopyText(m.Contacts[0].Phone);
-            ShowToast(true, "Number copied");
+            ShowToast(true, Helpers.Loc.T("text.numberCopied"));
             return;
         }
         var menu = new MenuFlyout();
@@ -342,7 +342,7 @@ public sealed partial class MainWindow
             item.Click += (_, _) =>
             {
                 MediaActions.CopyText(card.Phone);
-                ShowToast(true, $"{card.Name}'s number copied");
+                ShowToast(true, Helpers.Loc.T("text.nameNumberCopied", card.Name));
             };
             menu.Items.Add(item);
         }

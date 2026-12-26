@@ -124,7 +124,7 @@ public sealed partial class MainWindow
                 });
                 var label = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                 label.Children.Add(new TextBlock { Text = "all", FontSize = 15 });
-                label.Children.Add(new TextBlock { Text = "Mention all members in this chat", FontSize = 12.5, Foreground = Themed.Brush("TextFillColorSecondaryBrush") });
+                label.Children.Add(new TextBlock { Text = Helpers.Loc.T("text.mentionAllMembers"), FontSize = 12.5, Foreground = Themed.Brush("TextFillColorSecondaryBrush") });
                 Grid.SetColumn(label, 1);
                 row.Children.Add(label);
             }
@@ -209,6 +209,6 @@ public sealed partial class MainWindow
     {
         if (ViewModel.Chats.FirstOrDefault(c => c.Id == chatId) is { } chat) ViewModel.OpenChat(chat.Id);
         else if (phone.Length > 0) ViewModel.OpenNumber(phone);
-        else ShowToast(false, "Their number isn't known on this PC.");
+        else ShowToast(false, Helpers.Loc.T("text.theirNumberIsntKnown"));
     }
 }

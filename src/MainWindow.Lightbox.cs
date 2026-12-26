@@ -490,13 +490,13 @@ public sealed partial class MainWindow
     {
         if (CurrentViewerPath() is not { } path) return;
         await MediaActions.CopyImageAsync(path);
-        FlashViewerStatus("Copied");
+        FlashViewerStatus(Helpers.Loc.T("text.copied"));
     }
 
     private async void LightboxSave_Click(object sender, RoutedEventArgs e)
     {
         if (CurrentViewerPath() is not { } path) return;
-        if (await MediaActions.SaveAsAsync(this, path, _viewerItems[_viewerIndex])) FlashViewerStatus("Saved");
+        if (await MediaActions.SaveAsAsync(this, path, _viewerItems[_viewerIndex])) FlashViewerStatus(Helpers.Loc.T("text.saved"));
     }
 
     private string? CurrentViewerPath() =>

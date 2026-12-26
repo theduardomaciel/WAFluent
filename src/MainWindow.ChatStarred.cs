@@ -36,7 +36,7 @@ public sealed partial class MainWindow
         GalleryView.Visibility = Visibility.Collapsed;
         DisappearingView.Visibility = Visibility.Collapsed;
         ChatStarredView.Visibility = Visibility.Visible;
-        InfoTitle.Text = "Starred messages";
+        InfoTitle.Text = Helpers.Loc.T("rail.starred");
         InfoCloseIcon.Glyph = "\uE72B";   // back to Contact info
         ChatStarredSearch.Text = "";
         ChatStarredRows.Children.Clear();
@@ -59,7 +59,7 @@ public sealed partial class MainWindow
         if (items.Count == 0 && query.Length > 0)
             ChatStarredRows.Children.Add(new TextBlock
             {
-                Text = "No starred messages found.", Margin = new Thickness(0, 24, 0, 0), HorizontalAlignment = HorizontalAlignment.Center,
+                Text = Helpers.Loc.T("text.noStarredMessagesFound"), Margin = new Thickness(0, 24, 0, 0), HorizontalAlignment = HorizontalAlignment.Center,
                 Foreground = Themed.Brush("TextFillColorSecondaryBrush"),
             });
         foreach (var item in items) ChatStarredRows.Children.Add(StarredRow(chat, item));
@@ -69,7 +69,7 @@ public sealed partial class MainWindow
     private Button StarredRow(Chat chat, StarredItem item)
     {
         var m = item.Message;
-        var who = m.IsOutgoing ? "You" : m.SenderName.Length > 0 ? m.SenderName : chat.Name;
+        var who = m.IsOutgoing ? Helpers.Loc.T("text.you") : m.SenderName.Length > 0 ? m.SenderName : chat.Name;
         var when = m.Timestamp == default ? "" : Format.Date(m.Timestamp);
 
         var column = new StackPanel { Spacing = 6, HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -107,7 +107,7 @@ public sealed partial class MainWindow
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(row, $"{who}: {item.Preview}");
         row.Click += (_, _) => ViewModel.Reveal(m.Id, m.UnixTs);
-        var unstar = new MenuFlyoutItem { Text = "Unstar", Icon = new FontIcon { Glyph = Glyphs.StarFill } };
+        var unstar = new MenuFlyoutItem { Text = Helpers.Loc.T("text.unstar"), Icon = new FontIcon { Glyph = Glyphs.StarFill } };
         unstar.Click += (_, _) =>
         {
             ViewModel.Star([m], false);

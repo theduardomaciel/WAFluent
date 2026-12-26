@@ -57,7 +57,7 @@ public sealed partial class MainWindow
         InfoCloseIcon.Glyph = "\uE711";
         SearchView.Visibility = Visibility.Collapsed;
         MessageInfoView.Visibility = Visibility.Visible;
-        InfoTitle.Text = "Message info";
+        InfoTitle.Text = Helpers.Loc.T("text.messageInfo");
         InfoPanel.Visibility = Visibility.Visible;
         PlaceInfoPanel();
         ShowMessageInfo(chat.IsGroup, _core is null ? [] : null);
@@ -90,12 +90,12 @@ public sealed partial class MainWindow
         var delivered = receipts.Where(r => r.Status == 2).ToList();
         if (group)
         {
-            Section("Read by", Delivery.Read, read.Select(r => (r, r.Ts)).ToList());
-            Section("Delivered to", Delivery.Delivered, delivered.Select(r => (r, r.Ts)).ToList());
+            Section(Helpers.Loc.T("text.readBy"), Delivery.Read, read.Select(r => (r, r.Ts)).ToList());
+            Section(Helpers.Loc.T("text.deliveredTo"), Delivery.Delivered, delivered.Select(r => (r, r.Ts)).ToList());
             if (read.Count + delivered.Count == 0)
                 MessageInfoRows.Children.Add(Hint(m.Delivery >= Delivery.Delivered
-                    ? "Who got it isn't known on this PC (it arrived before WAFluent kept receipts)."
-                    : "Not delivered yet."));
+                    ? Helpers.Loc.T("text.whoGotItIsntKnown")
+                    : Helpers.Loc.T("text.notDeliveredYet")));
         }
         else
         {
@@ -103,8 +103,8 @@ public sealed partial class MainWindow
             var person = receipts.FirstOrDefault();
             long? readAt = person is { Status: >= 3 } ? person.Ts : null;
             long? deliveredAt = person is null ? null : person.DeliveredTs > 0 ? person.DeliveredTs : person.Status == 2 ? person.Ts : null;
-            AddStatus("Read", Delivery.Read, readAt, m.Delivery == Delivery.Read);
-            AddStatus("Delivered", Delivery.Delivered, deliveredAt ?? readAt, m.Delivery >= Delivery.Delivered);
+            AddStatus(Helpers.Loc.T("text.read"), Delivery.Read, readAt, m.Delivery == Delivery.Read);
+            AddStatus(Helpers.Loc.T("text.delivered"), Delivery.Delivered, deliveredAt ?? readAt, m.Delivery >= Delivery.Delivered);
         }
     }
 
@@ -182,7 +182,7 @@ public sealed partial class MainWindow
         MessageInfoRows.Children.Add(SectionHeader(title, ticks));
         MessageInfoRows.Children.Add(new TextBlock
         {
-            Text = ts is { } t ? When(t) : happened ? "Before WAFluent was linked" : "—",
+            Text = ts is { } t ? When(t) : happened ? Helpers.Loc.T("text.beforeWafluentWasLinked") : "—",
             Margin = new Thickness(50, 0, 24, 8),
             FontSize = 14,
             Foreground = Themed.Brush("TextFillColorSecondaryBrush"),
@@ -214,8 +214,8 @@ public sealed partial class MainWindow
     {
         var at = Format.FromUnix(unix);
         var time = Format.Clock(at);
-        if (at.Date == DateTime.Today) return $"Today at {time}";
-        if (at.Date == DateTime.Today.AddDays(-1)) return $"Yesterday at {time}";
-        return $"{Format.Date(at)} at {time}";
+        if (at.Date == DateTime.Today) return Helpers.Loc.T("text.todayAt", time);
+        if (at.Date == DateTime.Today.AddDays(-1)) return Helpers.Loc.T("text.yesterdayAt", time);
+        return Helpers.Loc.T("text.dateAt", Format.Date(at), time);
     }
 }

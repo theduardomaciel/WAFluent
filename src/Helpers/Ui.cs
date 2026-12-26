@@ -59,7 +59,7 @@ public static class Ui
     /// <summary>The icon on a call's card in a chat: red for one you missed.</summary>
     public static Brush CallCardBrush(bool missed) => Themed.Brush(missed ? "DangerBrush" : "BubbleTextBrush");
 
-    public static string CallAgainTip(bool video) => video ? "Video call" : "Voice call";
+    public static string CallAgainTip(bool video) => video ? Loc.T("text.videoCall") : Loc.T("text.voiceCall");
 
     public static Brush CallBrush(bool missed) => Themed.Brush(missed ? "SystemFillColorCriticalBrush" : "TextFillColorSecondaryBrush");
 
@@ -132,7 +132,7 @@ public static class Ui
     public static CornerRadius PollMark(bool multi) => new(10);
 
     /// <summary>Second button on a contact card.</summary>
-    public static string ContactAction(int count) => count > 1 ? "View all" : "Copy number";
+    public static string ContactAction(int count) => count > 1 ? Loc.T("text.viewAll") : Loc.T("text.copyNumber");
 
     public static string FileIcon(string fileName) => Path.GetExtension(fileName).ToLowerInvariant() switch
     {

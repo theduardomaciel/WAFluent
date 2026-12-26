@@ -23,8 +23,8 @@ public sealed partial class MainWindow
         AlbumViewTitle.Text = album.IsOutgoing ? "You" : album.SenderName.Length > 0 ? album.SenderName : ViewModel.SelectedChat?.Name ?? "";
         AlbumViewSubtitle.Text = string.Join(", ", new[]
         {
-            photos > 0 ? $"{photos} photo{(photos == 1 ? "" : "s")}" : null,
-            videos > 0 ? $"{videos} video{(videos == 1 ? "" : "s")}" : null,
+            photos > 0 ? Helpers.Loc.T(photos == 1 ? "text.onePhoto" : "text.photos", photos) : null,
+            videos > 0 ? Helpers.Loc.T(videos == 1 ? "text.oneVideo" : "text.videos", videos) : null,
         }.Where(s => s is not null)) + (album.Timestamp == default ? "" : " · " + Format.Date(album.Timestamp) + ", " + Format.Clock(album.Timestamp));
 
         AlbumViewGrid.Children.Clear();

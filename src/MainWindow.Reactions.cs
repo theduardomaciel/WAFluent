@@ -39,18 +39,18 @@ public sealed partial class MainWindow
         foreach (var emoji in quick)
             choices.Children.Add(Choice(new TextBlock { Text = emoji, FontSize = 22, FontFamily = Controls.EmojiPicker.EmojiFont }, emoji == message.MyReaction,
                                         choice => PickReaction(menu, message, row, choice, emoji),
-                                        emoji == message.MyReaction ? $"Remove {emoji} reaction" : $"React with {emoji}"));
+                                        emoji == message.MyReaction ? Helpers.Loc.T("text.removeReaction", emoji) : Helpers.Loc.T("text.reactWith", emoji)));
 
         var custom = message.MyReaction.Length > 0 && !quick.Contains(message.MyReaction);
         choices.Children.Add(custom
             ? Choice(new TextBlock { Text = message.MyReaction, FontSize = 22, FontFamily = Controls.EmojiPicker.EmojiFont }, true,
-                     choice => PickReaction(menu, message, row, choice, message.MyReaction), $"Remove {message.MyReaction} reaction")
+                     choice => PickReaction(menu, message, row, choice, message.MyReaction), Helpers.Loc.T("text.removeReaction", message.MyReaction))
             : Choice(new FontIcon { Glyph = "\uE710", FontSize = 16 }, false, choice =>
               {
                   // Only once the menu is gone: closing it hands focus back to where it came from.
                   menu.Closed += (_, _) => OpenEmojiPicker(row, emoji => React(message, row, emoji, from: null), closeOnPick: true);
                   menu.Hide();
-              }, "More reactions"));
+              }, Helpers.Loc.T("text.moreReactions")));
 
         menu.Opened += (_, _) => PopIn(choices);
         return new MenuFlyoutItem { Template = RowTemplate.Value, Tag = choices, IsTabStop = false };

@@ -38,7 +38,8 @@ public sealed class CallRow
 
     /// <summary>Missed, Declined, Incoming or Outgoing.</summary>
     public static string Kind(CallLogDto call) =>
-        Missed(call) ? "Missed" : !call.Incoming ? "Outgoing" : call.Result == "rejected" ? "Declined" : "Incoming";
+        Missed(call) ? Loc.T("text.missed") : !call.Incoming ? Loc.T("text.outgoing")
+            : call.Result == "rejected" ? Loc.T("text.declined") : Loc.T("text.incoming");
 
     /// <summary>What two calls must share to be one row.</summary>
     public static (string, string, bool, DateTime) Key(CallLogDto call) =>

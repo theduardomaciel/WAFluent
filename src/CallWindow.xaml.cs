@@ -69,7 +69,7 @@ public sealed partial class CallWindow : Window
         _live = vm.IsLive;
         _outgoing = incoming is null;
 
-        Title = Redact.Enabled ? "WhatsApp call" : $"{chat.Name} – WhatsApp call";
+        Title = Redact.Enabled ? Helpers.Loc.T("text.whatsAppCall") : Helpers.Loc.T("text.whatsAppCallName", chat.Name);
         SystemBackdrop = new MicaBackdrop { Kind = MicaKind.Base };
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(CallTitleBar);
@@ -109,15 +109,15 @@ public sealed partial class CallWindow : Window
         {
             _phase = Phase.Ringing;
             CallId = incoming.CallId;
-            CallStatus.Text = incoming.Link ? (incoming.Video ? "Waiting in your video call link" : "Waiting in your call link")
-                : incoming.Video ? "Incoming video call" : "Incoming voice call";
+            CallStatus.Text = incoming.Link ? (incoming.Video ? Helpers.Loc.T("text.waitingInYourVideoCallLink") : Helpers.Loc.T("text.waitingInYourCallLink"))
+                : incoming.Video ? Helpers.Loc.T("text.incomingVideoCall") : Helpers.Loc.T("text.incomingVoiceCall");
             RingButtons.Visibility = Visibility.Visible;
             CallButtons.Visibility = Visibility.Collapsed;
         }
         else
         {
             _phase = Phase.Calling;
-            CallStatus.Text = link is not null ? "Joining…" : video ? "Video calling…" : "Calling…";
+            CallStatus.Text = link is not null ? Helpers.Loc.T("text.joining") : video ? Helpers.Loc.T("text.videoCalling") : Helpers.Loc.T("text.calling");
             _linkCall = link is not null;
             if (_live && link is not null)
             {
@@ -128,7 +128,7 @@ public sealed partial class CallWindow : Window
                 var alone = _aloneTimer = DispatcherQueue.CreateTimer();
                 alone.Interval = TimeSpan.FromSeconds(3);
                 alone.IsRepeating = false;
-                alone.Tick += (_, _) => { if (_phase is Phase.Calling or Phase.Connecting) CallStatus.Text = "Waiting for others to join…"; };
+                alone.Tick += (_, _) => { if (_phase is Phase.Calling or Phase.Connecting) CallStatus.Text = Helpers.Loc.T("text.waitingForOthersToJoin"); };
                 alone.Start();
             }
             else if (_live)
@@ -153,11 +153,11 @@ public sealed partial class CallWindow : Window
         switch (call.State)
         {
             case "connecting" when _linkCall:
-                CallStatus.Text = "Joining…";   // may sit in the link's waiting room
+                CallStatus.Text = Helpers.Loc.T("text.joining");   // may sit in the link's waiting room
                 break;
             case "calling":
                 _phase = Phase.Calling;
-                CallStatus.Text = "Ringing…";
+                CallStatus.Text = Helpers.Loc.T("text.ringing");
                 _audio.Tone = CallTone.Ringback;
                 break;
             case "connecting":
@@ -169,12 +169,12 @@ public sealed partial class CallWindow : Window
             case "ended":
                 Finish(call.Reason switch
                 {
-                    "declined" => "Call declined",
-                    "noAnswer" => "No answer",
-                    "missed" => "Missed call",
-                    "elsewhere" => "Answered on another device",
-                    "failed" => call.Detail ?? "The call couldn't connect.",
-                    _ => "Call ended",
+                    "declined" => Helpers.Loc.T("text.callDeclined"),
+                    "noAnswer" => Helpers.Loc.T("text.noAnswer"),
+                    "missed" => Helpers.Loc.T("text.missedCall"),
+                    "elsewhere" => Helpers.Loc.T("text.answeredOnAnotherDevice"),
+                    "failed" => call.Detail ?? Helpers.Loc.T("text.theCallCouldntConnect"),
+                    _ => Helpers.Loc.T("text.callEnded"),
                 }, slow: call.Reason == "failed");
                 break;
         }
@@ -187,7 +187,7 @@ public sealed partial class CallWindow : Window
         Notifications.ClearCall(CallId);
         RingButtons.Visibility = Visibility.Collapsed;
         CallButtons.Visibility = Visibility.Visible;
-        CallStatus.Text = "Connecting…";
+        CallStatus.Text = Helpers.Loc.T("text.connecting");
     }
 
     private void Connected()
@@ -235,12 +235,12 @@ public sealed partial class CallWindow : Window
         {
             await _audio.OpenAsync();
             if (_phase == Phase.Ended) _audio.Dispose();
-            else if (!_audio.HasSpeakers) Note("No speakers could be opened: you won't hear the call.");
+            else if (!_audio.HasSpeakers) Note(Helpers.Loc.T("text.noSpeakersCouldBeOpened"));
         }
         catch (Exception ex)
         {
             AppLog.Write("opening call audio failed", ex);
-            Note("The speakers couldn't be opened: you won't hear the call.");
+            Note(Helpers.Loc.T("text.theSpeakersCouldntBeOpened"));
         }
     }
 
@@ -259,12 +259,12 @@ public sealed partial class CallWindow : Window
         }
         catch (UnauthorizedAccessException)
         {
-            Note("Microphone access is off in Windows' privacy settings: they can't hear you.");
+            Note(Helpers.Loc.T("text.microphoneAccessIsOffInCall"));
         }
         catch (Exception ex)
         {
             AppLog.Write("opening the microphone for a call failed", ex);
-            Note("The microphone couldn't be opened: they can't hear you.");
+            Note(Helpers.Loc.T("text.theMicrophoneCouldntBeOpened"));
         }
     }
 
@@ -299,9 +299,9 @@ public sealed partial class CallWindow : Window
         {
             0 => "",
             <= 3 => string.Join(", ", names),
-            _ => $"{string.Join(", ", names.Take(3))} and {names.Count - 3} more",
+            _ => Helpers.Loc.T("text.namesAndMore", string.Join(", ", names.Take(3)), names.Count - 3),
         };
-        var rung = waiting == 0 ? "" : names.Count == 0 ? $"Ringing {waiting} {(waiting == 1 ? "person" : "people")}" : $"{waiting} still ringing";
+        var rung = waiting == 0 ? "" : names.Count == 0 ? (waiting == 1 ? Helpers.Loc.T("text.ringingOnePerson", waiting) : Helpers.Loc.T("text.ringingPeople", waiting)) : Helpers.Loc.T("text.nStillRinging", waiting);
         CallPeople.Text = joined.Length > 0 && rung.Length > 0 ? $"{joined} · {rung}" : joined + rung;
         CallPeople.Visibility = CallPeople.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -329,7 +329,7 @@ public sealed partial class CallWindow : Window
     {
         if (_phase != Phase.Ringing) return;
         _vm.RejectCall(CallId);
-        Finish("Call declined");
+        Finish(Helpers.Loc.T("text.callDeclined"));
     }
 
     private void Accept_Click(object sender, RoutedEventArgs e) => Accept();
@@ -352,8 +352,8 @@ public sealed partial class CallWindow : Window
         catch (Exception) { }
         var chosen = microphones.Any(m => m.Id == _ui.MicrophoneId) ? _ui.MicrophoneId : "";
         var menu = new MenuFlyout();
-        menu.Items.Add(new MenuFlyoutItem { Text = "Microphone", IsEnabled = false });
-        foreach (var (id, name) in microphones.Prepend((Id: "", Name: "Windows' default")))
+        menu.Items.Add(new MenuFlyoutItem { Text = Helpers.Loc.T("text.microphone"), IsEnabled = false });
+        foreach (var (id, name) in microphones.Prepend((Id: "", Name: Helpers.Loc.T("text.windowsDefault"))))
         {
             var item = new RadioMenuFlyoutItem { Text = name, GroupName = "microphone", IsChecked = id == chosen };
             item.Click += async (_, _) =>
@@ -372,7 +372,7 @@ public sealed partial class CallWindow : Window
     {
         if (_phase == Phase.Ended) return;
         _vm.EndCall();
-        Finish("Call ended");
+        Finish(Helpers.Loc.T("text.callEnded"));
     }
 
     /// <summary>Closing the window hangs up (or declines a call that's still ringing).</summary>

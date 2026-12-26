@@ -23,16 +23,16 @@ public sealed partial class MainWindow
     /// The menu's icons, filled like WhatsApp's, on a 16 px grid (Segoe Fluent Icons has no
     /// filled photo, camera or poll). F0 = even-odd, for the cut-outs.
     /// </summary>
-    private static readonly (string Text, string Icon, uint Color)[] AttachItems =
+    private static readonly (string Key, string Icon, uint Color)[] AttachItems =
     [
-        ("Document", "F0 M4.2,1 H9 V3.8 A1.2,1.2 0 0 0 10.2,5 H13 V13.8 A1.2,1.2 0 0 1 11.8,15 H4.2 A1.2,1.2 0 0 1 3,13.8 V2.2 A1.2,1.2 0 0 1 4.2,1 Z " +
+        ("text.document", "F0 M4.2,1 H9 V3.8 A1.2,1.2 0 0 0 10.2,5 H13 V13.8 A1.2,1.2 0 0 1 11.8,15 H4.2 A1.2,1.2 0 0 1 3,13.8 V2.2 A1.2,1.2 0 0 1 4.2,1 Z " +
                      "M5.4,8.2 H10.6 V9.3 H5.4 Z M5.4,10.8 H10.6 V11.9 H5.4 Z M10.2,1.3 L12.7,3.8 H10.7 A0.5,0.5 0 0 1 10.2,3.3 Z", 0xFF7F66FF),
-        ("Photos & videos", "F0 M3.2,1.8 H12.8 A2.2,2.2 0 0 1 15,4 V12 A2.2,2.2 0 0 1 12.8,14.2 H3.2 A2.2,2.2 0 0 1 1,12 V4 A2.2,2.2 0 0 1 3.2,1.8 Z " +
+        ("text.photosVideos", "F0 M3.2,1.8 H12.8 A2.2,2.2 0 0 1 15,4 V12 A2.2,2.2 0 0 1 12.8,14.2 H3.2 A2.2,2.2 0 0 1 1,12 V4 A2.2,2.2 0 0 1 3.2,1.8 Z " +
                             "M3,12.2 L6.3,8.3 L8.4,10.6 L10.4,8.2 L13,12.2 Z M10.8,3.9 A1.5,1.5 0 1 1 10.79,3.9 Z", 0xFF007BFC),
-        ("Camera", "F0 M5.8,2.2 H10.2 A1,1 0 0 1 11.1,2.8 L11.7,4 H13.4 A1.6,1.6 0 0 1 15,5.6 V12.4 A1.6,1.6 0 0 1 13.4,14 H2.6 A1.6,1.6 0 0 1 1,12.4 V5.6 " +
+        ("text.camera", "F0 M5.8,2.2 H10.2 A1,1 0 0 1 11.1,2.8 L11.7,4 H13.4 A1.6,1.6 0 0 1 15,5.6 V12.4 A1.6,1.6 0 0 1 13.4,14 H2.6 A1.6,1.6 0 0 1 1,12.4 V5.6 " +
                    "A1.6,1.6 0 0 1 2.6,4 H4.3 L4.9,2.8 A1,1 0 0 1 5.8,2.2 Z M8,5.6 A3.1,3.1 0 1 1 7.99,5.6 Z M8,7.3 A1.4,1.4 0 1 1 7.99,7.3 Z", 0xFFFF2E74),
-        ("Contact", "M8,1.3 A3.1,3.1 0 1 1 7.99,1.3 Z M2.4,13.9 C2.4,10.6 4.9,8.9 8,8.9 C11.1,8.9 13.6,10.6 13.6,13.9 A0.9,0.9 0 0 1 12.7,14.8 H3.3 A0.9,0.9 0 0 1 2.4,13.9 Z", 0xFF009DE2),
-        ("Poll", "M2.3,2.2 H9.7 A1.3,1.3 0 0 1 9.7,4.8 H2.3 A1.3,1.3 0 0 1 2.3,2.2 Z M2.3,6.7 H13.7 A1.3,1.3 0 0 1 13.7,9.3 H2.3 A1.3,1.3 0 0 1 2.3,6.7 Z " +
+        ("text.contact", "M8,1.3 A3.1,3.1 0 1 1 7.99,1.3 Z M2.4,13.9 C2.4,10.6 4.9,8.9 8,8.9 C11.1,8.9 13.6,10.6 13.6,13.9 A0.9,0.9 0 0 1 12.7,14.8 H3.3 A0.9,0.9 0 0 1 2.4,13.9 Z", 0xFF009DE2),
+        ("text.poll", "M2.3,2.2 H9.7 A1.3,1.3 0 0 1 9.7,4.8 H2.3 A1.3,1.3 0 0 1 2.3,2.2 Z M2.3,6.7 H13.7 A1.3,1.3 0 0 1 13.7,9.3 H2.3 A1.3,1.3 0 0 1 2.3,6.7 Z " +
                  "M2.3,11.2 H6.7 A1.3,1.3 0 0 1 6.7,13.8 H2.3 A1.3,1.3 0 0 1 2.3,11.2 Z", 0xFFFFBC38),
     ];
 
@@ -44,7 +44,7 @@ public sealed partial class MainWindow
             ShouldConstrainToRootBounds = true,
             MenuFlyoutPresenterStyle = (Style)Application.Current.Resources["AttachMenuPresenterStyle"],
         };
-        foreach (var (text, data, color) in AttachItems)
+        foreach (var (key, data, color) in AttachItems)
         {
             var icon = new PathIcon
             {
@@ -53,15 +53,15 @@ public sealed partial class MainWindow
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
             };
-            var item = new MenuFlyoutItem { Text = text, Icon = icon };
+            var item = new MenuFlyoutItem { Text = Helpers.Loc.T(key), Icon = icon };
             item.Click += (_, _) =>
             {
-                switch (text)
+                switch (key)
                 {
-                    case "Document": _ = PickDocumentsAsync(); break;
-                    case "Photos & videos": _ = PickPhotosAsync(); break;
-                    case "Camera": _ = TakePhotoAsync(); break;
-                    case "Contact": OpenContacts(); break;
+                    case "text.document": _ = PickDocumentsAsync(); break;
+                    case "text.photosVideos": _ = PickPhotosAsync(); break;
+                    case "text.camera": _ = TakePhotoAsync(); break;
+                    case "text.contact": OpenContacts(); break;
                     default: OpenPoll(); break;
                 }
             };
@@ -124,7 +124,7 @@ public sealed partial class MainWindow
         }
         catch (Exception)
         {
-            ShowToast(false, "The camera isn't available.");
+            ShowToast(false, Helpers.Loc.T("text.theCameraIsntAvailable"));
         }
     }
 
@@ -200,7 +200,7 @@ public sealed partial class MainWindow
             // No preview: WhatsApp's card, with the file type's own icon.
             var card = new StackPanel { Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             card.Children.Add(new Image { Source = FileIcons.For(item.Path), Width = 110, Height = 110, Margin = new Thickness(0, 0, 0, 16) });
-            card.Children.Add(new TextBlock { Text = "No preview available", FontSize = 24, HorizontalAlignment = HorizontalAlignment.Center, Foreground = Themed.Brush("TextFillColorSecondaryBrush") });
+            card.Children.Add(new TextBlock { Text = Helpers.Loc.T("text.noPreviewAvailable"), FontSize = 24, HorizontalAlignment = HorizontalAlignment.Center, Foreground = Themed.Brush("TextFillColorSecondaryBrush") });
             card.Children.Add(new TextBlock { Text = item.SizeLabel, FontSize = 14, HorizontalAlignment = HorizontalAlignment.Center, Foreground = Themed.Brush("TextFillColorSecondaryBrush") });
             MediaComposerStage.Children.Add(new Border
             {
@@ -263,7 +263,7 @@ public sealed partial class MainWindow
                 Content = new FontIcon { Glyph = "\uE711", FontSize = 9, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) },
                 Visibility = Visibility.Collapsed,
             };
-            ToolTipService.SetToolTip(remove, "Remove");
+            ToolTipService.SetToolTip(remove, Helpers.Loc.T("text.remove"));
             remove.Click += (_, _) => Remove(item);
             tile.Children.Add(remove);
             tile.PointerEntered += (_, _) => remove.Visibility = Visibility.Visible;
@@ -297,15 +297,15 @@ public sealed partial class MainWindow
         HdButton.Background = on ? Themed.Brush("ChatAccentBrush") : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         HdButton.BorderBrush = on ? Themed.Brush("ChatAccentBrush") : Themed.Brush("TextFillColorSecondaryBrush");
         HdLabel.Foreground = on ? new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0x0B, 0x14, 0x1A)) : Themed.Brush("TextFillColorSecondaryBrush");
-        ToolTipService.SetToolTip(HdButton, !available ? "HD isn't available: these are no bigger than standard quality"
-                                           : on ? "HD quality (click for standard)" : "Standard quality (click for HD)");
+        ToolTipService.SetToolTip(HdButton, !available ? Helpers.Loc.T("text.hdIsntAvailable")
+                                           : on ? Helpers.Loc.T("text.hdQualityClickForStandard") : Helpers.Loc.T("text.standardQualityClickForHd"));
     }
 
     private void HdToggle_Click(object sender, RoutedEventArgs e)
     {
         _hd = !_hd;
         UpdateHdButton();
-        ShowToast(true, _hd ? "HD quality" : "Standard quality");
+        ShowToast(true, _hd ? Helpers.Loc.T("text.hdQuality") : Helpers.Loc.T("text.standardQuality"));
     }
 
     private void HdMedia_Toggled(object sender, RoutedEventArgs e)
@@ -370,9 +370,9 @@ public sealed partial class MainWindow
         var dialog = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,
-            Title = "Discard selection?",
-            PrimaryButtonText = "Discard",
-            CloseButtonText = "Cancel",
+            Title = Helpers.Loc.T("text.discardSelection"),
+            PrimaryButtonText = Helpers.Loc.T("text.discard"),
+            CloseButtonText = Helpers.Loc.T("text.cancel"),
             DefaultButton = ContentDialogButton.Primary,
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary) CloseComposer();
@@ -510,8 +510,8 @@ public sealed partial class MainWindow
         if (SendTarget is null) return;
         _forwarding = null;
         _sendText = null;
-        ContactsTitle.Text = "Send contacts";
-        AutomationProperties.SetName(ContactsSend, "Send contacts");
+        ContactsTitle.Text = Helpers.Loc.T("text.sendContacts");
+        AutomationProperties.SetName(ContactsSend, Helpers.Loc.T("text.sendContacts"));
         var sample = _core is null;   // --sample: no numbers, but the list still shows
         _meRow = ViewModel.SelfPhone.Length > 0
             ? new ContactRow { Name = ViewModel.SelfName.Length > 0 ? ViewModel.SelfName : "You", Phone = ViewModel.SelfPhone, AvatarPath = ViewModel.SelfAvatarPath }
@@ -546,7 +546,7 @@ public sealed partial class MainWindow
         var groups = new List<ContactGroup>();
         if (_meRow is not null && Matches(_meRow)) groups.Add(new ContactGroup("You", [_meRow]));
         var others = _contacts.Where(Matches).ToList();
-        if (others.Count > 0) groups.Add(new ContactGroup(_forwarding is null ? "Contacts" : "Recent chats", others));
+        if (others.Count > 0) groups.Add(new ContactGroup(_forwarding is null ? Helpers.Loc.T("text.contacts") : Helpers.Loc.T("text.recentChats"), others));
         ContactList.ItemsSource = new Microsoft.UI.Xaml.Data.CollectionViewSource { IsSourceGrouped = true, Source = groups }.View;
     }
 

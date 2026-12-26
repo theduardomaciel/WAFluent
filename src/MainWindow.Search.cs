@@ -33,7 +33,7 @@ public sealed partial class MainWindow
         InfoCloseIcon.Glyph = "\uE711";
         SearchView.Visibility = Visibility.Visible;
         MessageInfoView.Visibility = Visibility.Collapsed;
-        InfoTitle.Text = "Search messages";
+        InfoTitle.Text = Helpers.Loc.T("text.searchMessages");
         MessageSearchBox.Text = "";
         ShowSearchIdle(chat);
         InfoPanel.Visibility = Visibility.Visible;
@@ -71,7 +71,7 @@ public sealed partial class MainWindow
         _core.FoundMessage += (chatId, messageId, ts) =>
         {
             if (ViewModel.SelectedChat?.Id != chatId) return;
-            if (messageId is null) ShowToast(false, "No messages from that day on this PC.");
+            if (messageId is null) ShowToast(false, Helpers.Loc.T("text.noMessagesFromThatDay"));
             else ViewModel.Reveal(messageId, ts);
         };
     }
@@ -83,7 +83,7 @@ public sealed partial class MainWindow
         SearchRing.Visibility = Visibility.Collapsed;
         SearchResultsList.ItemsSource = null;
         SearchFooter.Visibility = SearchFooterLine.Visibility = Visibility.Collapsed;
-        SearchHint.Text = $"Search for messages with {chat.Name}.";
+        SearchHint.Text = Helpers.Loc.T("text.searchForMessagesWith", chat.Name);
         SearchHint.Visibility = Visibility.Visible;
     }
 
@@ -129,11 +129,11 @@ public sealed partial class MainWindow
         SearchRing.IsActive = false;
         SearchRing.Visibility = Visibility.Collapsed;
         var query = MessageSearchBox.Text.Trim();
-        SearchHint.Text = hits.Count == 0 ? "No messages found." : "";
+        SearchHint.Text = hits.Count == 0 ? Helpers.Loc.T("text.noMessagesFound") : "";
         SearchHint.Visibility = hits.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         SearchResultsList.ItemsSource = hits.Select(m => ResultRow(m, query)).ToList();
         var footer = oldestTs is { } ts
-            ? $"Use WhatsApp on your phone to search messages from before {Format.Date(Format.FromUnix(ts))}"
+            ? Helpers.Loc.T("text.useWhatsAppOnYourPhoneToSearch", Format.Date(Format.FromUnix(ts)))
             : "";
         SearchFooter.Text = footer;
         SearchFooter.Visibility = SearchFooterLine.Visibility = footer.Length > 0 ? Visibility.Visible : Visibility.Collapsed;

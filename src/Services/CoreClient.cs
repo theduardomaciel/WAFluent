@@ -433,7 +433,7 @@ public sealed class CoreClient : IDisposable
                 Helpers.AppLog.Write("starting again after logging out failed", e);
             }
         }
-        Post(() => StatusChanged?.Invoke("error", "The WhatsApp connection stopped unexpectedly."));
+        Post(() => StatusChanged?.Invoke("error", Helpers.Loc.T("text.theWhatsappConnectionStoppedUnexpectedly")));
 
         // Each name in the data folder, waiting out the core letting go of it.
         static async Task Forget(string[] names)

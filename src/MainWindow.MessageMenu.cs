@@ -33,13 +33,13 @@ public sealed partial class MainWindow
             var linkMenu = new MenuFlyout();
             if (link.IsEmail)
             {
-                linkMenu.Items.Add(Item("Send email", Glyphs.Mail, () => Controls.LinkText.Open(link)));
-                linkMenu.Items.Add(Item("Copy email", Glyphs.Copy, () => MediaActions.CopyText(link.Text)));
+                linkMenu.Items.Add(Item(Helpers.Loc.T("text.sendEmail"), Glyphs.Mail, () => Controls.LinkText.Open(link)));
+                linkMenu.Items.Add(Item(Helpers.Loc.T("text.copyEmail"), Glyphs.Copy, () => MediaActions.CopyText(link.Text)));
             }
             else
             {
-                linkMenu.Items.Add(Item("Open link", Glyphs.OpenExternal, () => Controls.LinkText.Open(link)));
-                linkMenu.Items.Add(Item("Copy link", Glyphs.Copy, () => MediaActions.CopyText(link.Text)));
+                linkMenu.Items.Add(Item(Helpers.Loc.T("text.openLink"), Glyphs.OpenExternal, () => Controls.LinkText.Open(link)));
+                linkMenu.Items.Add(Item(Helpers.Loc.T("text.copyLink"), Glyphs.Copy, () => MediaActions.CopyText(link.Text)));
             }
             linkMenu.ShouldConstrainToRootBounds = true;
             linkMenu.ShowAt(text, new FlyoutShowOptions { Position = at });
@@ -62,8 +62,8 @@ public sealed partial class MainWindow
         if (ViewModel.SelectedChat is null || sender is not FrameworkElement target) return;
         e.Handled = true;
         var menu = new MenuFlyout();
-        menu.Items.Add(Item("Select messages", Glyphs.Select, () => ViewModel.BeginSelect()));
-        menu.Items.Add(Item("Close chat", Glyphs.CloseCircle, () => { ViewModel.CloseChat(); ChatList.SelectedItem = null; }));
+        menu.Items.Add(Item(Helpers.Loc.T("text.selectMessages"), Glyphs.Select, () => ViewModel.BeginSelect()));
+        menu.Items.Add(Item(Helpers.Loc.T("text.closeChat"), Glyphs.CloseCircle, () => { ViewModel.CloseChat(); ChatList.SelectedItem = null; }));
         if (e.TryGetPosition(target, out var point))
             menu.ShowAt(target, new FlyoutShowOptions { Position = point });
         else
@@ -130,7 +130,7 @@ public sealed partial class MainWindow
 
         if (m.Delivery == Delivery.Failed)
         {
-            menu.Items.Add(Item("Try sending again", Glyphs.Refresh, () => ViewModel.RetrySend(m)));
+            menu.Items.Add(Item(Helpers.Loc.T("text.trySendingAgain"), Glyphs.Refresh, () => ViewModel.RetrySend(m)));
             menu.Items.Add(new MenuFlyoutSeparator());
         }
         else if (m.Delivery != Delivery.Pending && !m.IsDeleted)
@@ -139,7 +139,7 @@ public sealed partial class MainWindow
             menu.Items.Add(new MenuFlyoutSeparator());
             if (!m.IsPost)   // a channel's post can't be replied to
             {
-                menu.Items.Add(Item("Reply", Glyphs.Reply, () => StartReply(m)));
+                menu.Items.Add(Item(Helpers.Loc.T("text.reply"), Glyphs.Reply, () => StartReply(m)));
                 menu.Items.Add(new MenuFlyoutSeparator());
             }
         }
@@ -147,73 +147,73 @@ public sealed partial class MainWindow
         switch (m.Kind)
         {
             case MessageKind.Text:
-                if (selection is not null) menu.Items.Add(Item("Copy selection", Glyphs.Copy, () => MediaActions.CopyText(selection)));
-                menu.Items.Add(Item("Copy", Glyphs.Copy, () => MediaActions.CopyText(m.Text)));
+                if (selection is not null) menu.Items.Add(Item(Helpers.Loc.T("text.copySelection"), Glyphs.Copy, () => MediaActions.CopyText(selection)));
+                menu.Items.Add(Item(Helpers.Loc.T("text.copy"), Glyphs.Copy, () => MediaActions.CopyText(m.Text)));
                 break;
 
             case MessageKind.Image or MessageKind.Sticker:
-                menu.Items.Add(Item("Open", Glyphs.View, () => OpenFromBubble(m, bubble), hasFile));
-                menu.Items.Add(Item("Copy image", Glyphs.Copy, () => _ = MediaActions.CopyImageAsync(m.MediaPath!), hasFile));
+                menu.Items.Add(Item(Helpers.Loc.T("text.open"), Glyphs.View, () => OpenFromBubble(m, bubble), hasFile));
+                menu.Items.Add(Item(Helpers.Loc.T("text.copyImage"), Glyphs.Copy, () => _ = MediaActions.CopyImageAsync(m.MediaPath!), hasFile));
                 if (m.Kind == MessageKind.Image && m.HasText)
-                    menu.Items.Add(Item(selection is not null ? "Copy selection" : "Copy caption", Glyphs.Copy,
+                    menu.Items.Add(Item(Helpers.Loc.T(selection is not null ? "text.copySelection" : "text.copyCaption"), Glyphs.Copy,
                                         () => MediaActions.CopyText(selection ?? m.Text)));
                 menu.Items.Add(new MenuFlyoutSeparator());
-                menu.Items.Add(Item("Save as…", Glyphs.Save, () => _ = MediaActions.SaveAsAsync(this, m.MediaPath!, m), hasFile));
+                menu.Items.Add(Item(Helpers.Loc.T("text.saveAs"), Glyphs.Save, () => _ = MediaActions.SaveAsAsync(this, m.MediaPath!, m), hasFile));
                 if (m.Kind == MessageKind.Image)
-                    menu.Items.Add(Item("Open in Photos", Glyphs.OpenExternal, () => MediaActions.OpenExternally(m.MediaPath!), hasFile));
-                menu.Items.Add(Item("Show in folder", Glyphs.Folder, () => MediaActions.ShowInFolder(m.MediaPath!), hasFile));
+                    menu.Items.Add(Item(Helpers.Loc.T("text.openInPhotos"), Glyphs.OpenExternal, () => MediaActions.OpenExternally(m.MediaPath!), hasFile));
+                menu.Items.Add(Item(Helpers.Loc.T("text.showInFolder"), Glyphs.Folder, () => MediaActions.ShowInFolder(m.MediaPath!), hasFile));
                 break;
 
             case MessageKind.Voice:
                 var playing = AudioPlayback.Current == m && AudioPlayback.IsPlaying;
-                menu.Items.Add(Item(playing ? "Pause" : "Play", playing ? Glyphs.Pause : Glyphs.Play, () => AudioPlayback.Toggle(m), hasFile));
+                menu.Items.Add(Item(Helpers.Loc.T(playing ? "text.pause" : "text.play"), playing ? Glyphs.Pause : Glyphs.Play, () => AudioPlayback.Toggle(m), hasFile));
                 menu.Items.Add(SpeedMenu());
                 menu.Items.Add(new MenuFlyoutSeparator());
-                menu.Items.Add(Item("Save as…", Glyphs.Save, () => _ = MediaActions.SaveAsAsync(this, m.MediaPath!, m), hasFile));
-                menu.Items.Add(Item("Show in folder", Glyphs.Folder, () => MediaActions.ShowInFolder(m.MediaPath!), hasFile));
+                menu.Items.Add(Item(Helpers.Loc.T("text.saveAs"), Glyphs.Save, () => _ = MediaActions.SaveAsAsync(this, m.MediaPath!, m), hasFile));
+                menu.Items.Add(Item(Helpers.Loc.T("text.showInFolder"), Glyphs.Folder, () => MediaActions.ShowInFolder(m.MediaPath!), hasFile));
                 break;
 
             case MessageKind.File:
-                menu.Items.Add(Item("Open", Glyphs.OpenExternal, () => WhenDownloaded(m, MediaActions.OpenExternally)));
-                menu.Items.Add(Item("Save as…", Glyphs.Save, () => WhenDownloaded(m, path => _ = MediaActions.SaveAsAsync(this, path, m))));
-                menu.Items.Add(Item("Show in folder", Glyphs.Folder, () => MediaActions.ShowInFolder(m.MediaPath!), hasFile));
+                menu.Items.Add(Item(Helpers.Loc.T("text.open"), Glyphs.OpenExternal, () => WhenDownloaded(m, MediaActions.OpenExternally)));
+                menu.Items.Add(Item(Helpers.Loc.T("text.saveAs"), Glyphs.Save, () => WhenDownloaded(m, path => _ = MediaActions.SaveAsAsync(this, path, m))));
+                menu.Items.Add(Item(Helpers.Loc.T("text.showInFolder"), Glyphs.Folder, () => MediaActions.ShowInFolder(m.MediaPath!), hasFile));
                 menu.Items.Add(new MenuFlyoutSeparator());
-                menu.Items.Add(Item("Copy file name", Glyphs.Copy, () => MediaActions.CopyText(m.FileName)));
-                if (m.HasText) menu.Items.Add(Item("Copy caption", Glyphs.Copy, () => MediaActions.CopyText(m.Text)));
+                menu.Items.Add(Item(Helpers.Loc.T("text.copyFileName"), Glyphs.Copy, () => MediaActions.CopyText(m.FileName)));
+                if (m.HasText) menu.Items.Add(Item(Helpers.Loc.T("text.copyCaption"), Glyphs.Copy, () => MediaActions.CopyText(m.Text)));
                 break;
 
             case MessageKind.Video:
-                menu.Items.Add(Item("Play", Glyphs.Play, () => WhenDownloaded(m, _ => OpenVideo(m))));
-                if (m.HasText) menu.Items.Add(Item("Copy caption", Glyphs.Copy, () => MediaActions.CopyText(m.Text)));
+                menu.Items.Add(Item(Helpers.Loc.T("text.play"), Glyphs.Play, () => WhenDownloaded(m, _ => OpenVideo(m))));
+                if (m.HasText) menu.Items.Add(Item(Helpers.Loc.T("text.copyCaption"), Glyphs.Copy, () => MediaActions.CopyText(m.Text)));
                 menu.Items.Add(new MenuFlyoutSeparator());
-                menu.Items.Add(Item("Save as…", Glyphs.Save, () => WhenDownloaded(m, path => _ = MediaActions.SaveAsAsync(this, path, m))));
-                menu.Items.Add(Item("Open in Media Player", Glyphs.OpenExternal, () => WhenDownloaded(m, MediaActions.OpenExternally)));
-                menu.Items.Add(Item("Show in folder", Glyphs.Folder, () => MediaActions.ShowInFolder(m.MediaPath!), hasFile));
+                menu.Items.Add(Item(Helpers.Loc.T("text.saveAs"), Glyphs.Save, () => WhenDownloaded(m, path => _ = MediaActions.SaveAsAsync(this, path, m))));
+                menu.Items.Add(Item(Helpers.Loc.T("text.openInMediaPlayer"), Glyphs.OpenExternal, () => WhenDownloaded(m, MediaActions.OpenExternally)));
+                menu.Items.Add(Item(Helpers.Loc.T("text.showInFolder"), Glyphs.Folder, () => MediaActions.ShowInFolder(m.MediaPath!), hasFile));
                 break;
 
             case MessageKind.Location:
-                menu.Items.Add(Item("Open in Maps", Glyphs.Location, () => OpenLocation(m)));
-                menu.Items.Add(Item("Copy coordinates", Glyphs.Copy, () => MediaActions.CopyText(Coordinates(m))));
+                menu.Items.Add(Item(Helpers.Loc.T("text.openInMaps"), Glyphs.Location, () => OpenLocation(m)));
+                menu.Items.Add(Item(Helpers.Loc.T("text.copyCoordinates"), Glyphs.Copy, () => MediaActions.CopyText(Coordinates(m))));
                 break;
 
             case MessageKind.Contact:
                 foreach (var card in m.Contacts.Where(c => c.Phones.Count > 0))
-                    menu.Items.Add(Item(m.Contacts.Count > 1 ? $"Copy {card.Name}'s number" : "Copy number", Glyphs.Copy, () => MediaActions.CopyText(card.Phone)));
+                    menu.Items.Add(Item(Helpers.Loc.T(m.Contacts.Count > 1 ? "text.copyNameNumber" : "text.copyNumber", card.Name), Glyphs.Copy, () => MediaActions.CopyText(card.Phone)));
                 break;
 
             case MessageKind.Poll:
-                menu.Items.Add(Item("Copy", Glyphs.Copy, () => MediaActions.CopyText(m.Text + "\n" + string.Join("\n", m.PollOptions.Select(o => "• " + o.Name)))));
+                menu.Items.Add(Item(Helpers.Loc.T("text.copy"), Glyphs.Copy, () => MediaActions.CopyText(m.Text + "\n" + string.Join("\n", m.PollOptions.Select(o => "• " + o.Name)))));
                 break;
         }
 
         if (m.MediaFailed)
-            menu.Items.Add(Item("Retry download", Glyphs.Refresh, () => ViewModel.RetryDownload(m)));
+            menu.Items.Add(Item(Helpers.Loc.T("text.retryDownload"), Glyphs.Refresh, () => ViewModel.RetryDownload(m)));
 
         var sent = m.Delivery is not (Delivery.Pending or Delivery.Failed);
         if (sent && !m.IsDeleted)
         {
             menu.Items.Add(new MenuFlyoutSeparator());
-            var forward = Item("Forward", Glyphs.Forward, () => _ = ForwardAsync([m]));
+            var forward = Item(Helpers.Loc.T("text.forward"), Glyphs.Forward, () => _ = ForwardAsync([m]));
             forward.Icon.RenderTransformOrigin = new Windows.Foundation.Point(0.5, 0.5);
             forward.Icon.RenderTransform = new Microsoft.UI.Xaml.Media.ScaleTransform { ScaleX = -1 };   // Reply, pointing the other way
             menu.Items.Add(forward);
@@ -221,29 +221,29 @@ public sealed partial class MainWindow
             {
                 // A channel's post: copy, forward, select. It isn't yours to pin, star, report here or delete.
                 menu.Items.Add(new MenuFlyoutSeparator());
-                menu.Items.Add(Item("Select", Glyphs.Select, () => ViewModel.BeginSelect(m)));
+                menu.Items.Add(Item(Helpers.Loc.T("text.select"), Glyphs.Select, () => ViewModel.BeginSelect(m)));
                 return menu;
             }
             var pinned = ViewModel.SelectedChat?.HasPin(m.Id) == true;
-            menu.Items.Add(Item(pinned ? "Unpin" : "Pin", pinned ? Glyphs.Unpin : Glyphs.Pin,
+            menu.Items.Add(Item(Helpers.Loc.T(pinned ? "text.unpin" : "text.pin"), pinned ? Glyphs.Unpin : Glyphs.Pin,
                 () => { if (pinned) ViewModel.PinMessage(m, false); else _ = ChoosePinAsync(m); }));
-            menu.Items.Add(Item(m.Starred ? "Unstar" : "Star", m.Starred ? Glyphs.StarFill : Glyphs.Star, () => ViewModel.Star([m], !m.Starred)));
+            menu.Items.Add(Item(Helpers.Loc.T(m.Starred ? "text.unstar" : "text.star"), m.Starred ? Glyphs.StarFill : Glyphs.Star, () => ViewModel.Star([m], !m.Starred)));
         }
         menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(Item("Select", Glyphs.Select, () => ViewModel.BeginSelect(m)));
-        if (CanEdit(m)) menu.Items.Add(Item("Edit", "\uE70F", () => BeginEdit(m)));
-        if (m.IsOutgoing) menu.Items.Add(Item("Message info", Glyphs.Info, () => OpenMessageInfo(m)));
+        menu.Items.Add(Item(Helpers.Loc.T("text.select"), Glyphs.Select, () => ViewModel.BeginSelect(m)));
+        if (CanEdit(m)) menu.Items.Add(Item(Helpers.Loc.T("text.edit"), "\uE70F", () => BeginEdit(m)));
+        if (m.IsOutgoing) menu.Items.Add(Item(Helpers.Loc.T("text.messageInfo"), Glyphs.Info, () => OpenMessageInfo(m)));
         menu.Items.Add(new MenuFlyoutSeparator());
         if (!m.IsOutgoing && !m.IsDeleted)
-            menu.Items.Add(Item("Report", Glyphs.Report, () => _ = ConfirmAsync("Report this message?",
-                "The message and who sent it are sent to WhatsApp. The sender isn't told.", "Report", () => ViewModel.Report(m))));
-        menu.Items.Add(Item("Delete", Glyphs.Delete, () => _ = DeleteAsync([m])));
+            menu.Items.Add(Item(Helpers.Loc.T("text.report"), Glyphs.Report, () => _ = ConfirmAsync(Helpers.Loc.T("text.reportThisMessage"),
+                Helpers.Loc.T("text.theMessageAndWhoSentIt"), Helpers.Loc.T("text.report"), () => ViewModel.Report(m))));
+        menu.Items.Add(Item(Helpers.Loc.T("text.delete"), Glyphs.Delete, () => _ = DeleteAsync([m])));
         return menu;
     }
 
     private static MenuFlyoutSubItem SpeedMenu()
     {
-        var sub = new MenuFlyoutSubItem { Text = "Playback speed", Icon = new FontIcon { Glyph = Glyphs.Speed } };
+        var sub = new MenuFlyoutSubItem { Text = Helpers.Loc.T("text.playbackSpeed"), Icon = new FontIcon { Glyph = Glyphs.Speed } };
         foreach (var rate in new[] { 1.0, 1.5, 2.0 })
         {
             var option = new RadioMenuFlyoutItem { Text = $"{rate:0.#}×", GroupName = "voice-rate", IsChecked = AudioPlayback.Rate == rate };
@@ -282,8 +282,8 @@ public sealed partial class MainWindow
         _forwarding = messages;
         _sendText = null;
         _meRow = null;
-        ContactsTitle.Text = messages.Count == 1 ? "Forward message to" : $"Forward {messages.Count} messages to";
-        AutomationProperties.SetName(ContactsSend, "Forward");
+        ContactsTitle.Text = messages.Count == 1 ? Helpers.Loc.T("text.forwardMessageTo") : Helpers.Loc.T("text.forwardMessagesTo", messages.Count);
+        AutomationProperties.SetName(ContactsSend, Helpers.Loc.T("text.forward"));
         _contacts = ViewModel.ForwardTargets()
             .Select(c => new ContactRow
             {
@@ -309,11 +309,11 @@ public sealed partial class MainWindow
         var dialog = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,
-            Title = messages.Count == 1 ? "Delete message?" : $"Delete {messages.Count} messages?",
-            Content = new TextBlock { Text = mine ? "Delete for everyone removes it from the chat for everyone in it." : "It will be removed from this PC and your phone.", TextWrapping = TextWrapping.Wrap },
-            PrimaryButtonText = mine ? "Delete for everyone" : "Delete for me",
-            SecondaryButtonText = mine ? "Delete for me" : "",
-            CloseButtonText = "Cancel",
+            Title = messages.Count == 1 ? Helpers.Loc.T("text.deleteMessage") : Helpers.Loc.T("text.deleteMessages", messages.Count),
+            Content = new TextBlock { Text = mine ? Helpers.Loc.T("text.deleteForEveryoneRemovesItFrom") : Helpers.Loc.T("text.itWillBeRemovedFromThisPc"), TextWrapping = TextWrapping.Wrap },
+            PrimaryButtonText = mine ? Helpers.Loc.T("text.deleteForEveryone") : Helpers.Loc.T("text.deleteForMe"),
+            SecondaryButtonText = mine ? Helpers.Loc.T("text.deleteForMe") : "",
+            CloseButtonText = Helpers.Loc.T("text.cancel"),
             DefaultButton = ContentDialogButton.Close,
         };
         dialog.DefaultButton = ContentDialogButton.None;

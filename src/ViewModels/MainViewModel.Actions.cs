@@ -23,7 +23,7 @@ public sealed class StarredItem
     {
         MessageKind.Image => Message.HasText ? "📷 " + Message.Text : "📷 Photo",
         MessageKind.Voice => "🎤 Voice message",
-        MessageKind.Sticker => "Sticker",
+        MessageKind.Sticker => Loc.T("text.sticker"),
         MessageKind.File => "📄 " + Message.FileName,
         MessageKind.Video => "🎥 " + Format.QuotePreview(Message),
         MessageKind.Location => "📍 " + Format.QuotePreview(Message),
@@ -55,8 +55,8 @@ public sealed partial class MainViewModel
     {
         if (!_byId.TryGetValue(chatId, out var chat)) return;
         var version = _typingVersion[chat] = _typingVersion.GetValueOrDefault(chat) + 1;
-        var what = state == "recording" ? "recording audio…" : "typing…";
-        chat.TypingText = state == "paused" ? "" : who.Length > 0 && chat.IsGroup ? $"{who} is {what}" : what;
+        var what = state == "recording" ? Helpers.Loc.T("text.recordingAudio") : Helpers.Loc.T("text.typing");
+        chat.TypingText = state == "paused" ? "" : who.Length > 0 && chat.IsGroup ? Helpers.Loc.T("text.someoneIs", who, what) : what;
         if (state == "paused") return;
         await Task.Delay(TimeSpan.FromSeconds(20));
         if (_typingVersion.GetValueOrDefault(chat) == version) chat.TypingText = "";
@@ -198,7 +198,7 @@ public sealed partial class MainViewModel
         core.Presence += (chatId, online, lastSeen) =>
         {
             if (_byId.TryGetValue(chatId, out var chat) && !chat.IsGroup)
-                chat.Status = online ? "online" : lastSeen is { } s ? Format.LastSeen(Format.FromUnix(s)) : "";
+                chat.Status = online ? Helpers.Loc.T("text.online") : lastSeen is { } s ? Format.LastSeen(Format.FromUnix(s)) : "";
         };
         core.Me += (name, phone) => { SelfName = name; SelfPhone = phone; };
         core.Opened += chatId =>
@@ -345,7 +345,7 @@ public sealed partial class MainViewModel
         {
             chat.Name = $"{first} {last}".Trim();
             chat.IsSaved = true;
-            Notify(true, $"Saved {chat.Name} to your contacts");
+            Notify(true, Helpers.Loc.T("text.savedToYourContacts", chat.Name));
             return;
         }
         _core.SaveContact(chat.Id, first, last, syncToPhone);
@@ -354,7 +354,7 @@ public sealed partial class MainViewModel
     public void ReportContact(Chat chat)
     {
         if (_core is not null && chat.Id.Length > 0) _core.ReportContact(chat.Id);
-        else Notify(true, "Reported to WhatsApp");
+        else Notify(true, Helpers.Loc.T("text.reportedToWhatsApp"));
     }
 
     /// <summary>Exports everything this PC has of the chat (the core writes the file; sample: what's loaded).</summary>
@@ -368,7 +368,7 @@ public sealed partial class MainViewModel
         var lines = chat.Messages.Where(m => m.Kind != MessageKind.DateDivider)
             .Select(m => $"{m.Timestamp:dd/MM/yyyy, HH:mm} - {(m.IsOutgoing ? "You" : m.SenderName.Length > 0 ? m.SenderName : chat.Name)}: {Format.QuotePreview(m)}");
         File.WriteAllLines(path, lines);
-        Notify(true, $"Exported {chat.Messages.Count(m => m.Kind != MessageKind.DateDivider)} messages");
+        Notify(true, Helpers.Loc.T("text.exportedMessages", chat.Messages.Count(m => m.Kind != MessageKind.DateDivider)));
     }
 
     /// <summary>Photos, stickers, voice notes and files among the loaded messages.</summary>
@@ -388,7 +388,7 @@ public sealed partial class MainViewModel
             else
                 foreach (var target in to) Append(target, Copy(m, outgoing: true));
         }
-        if (_core is null) Notify(true, to.Count == 1 ? $"Forwarded to {to[0].Name}" : $"Forwarded to {to.Count} chats");
+        if (_core is null) Notify(true, to.Count == 1 ? Helpers.Loc.T("text.forwardedTo", to[0].Name) : Helpers.Loc.T("text.forwardedToChats", to.Count));
     }
 
     /// <summary>
@@ -432,7 +432,7 @@ public sealed partial class MainViewModel
     public void Report(Message m)
     {
         if (_selectedChat is { Id.Length: > 0 } chat && _core is not null) _core.Report(chat.Id, m.Id);
-        else Notify(true, "Reported to WhatsApp");
+        else Notify(true, Helpers.Loc.T("text.reportedToWhatsApp"));
     }
 
     /// <summary>A changed copy of a message (sample mode; live updates come from the core).</summary>
@@ -446,7 +446,7 @@ public sealed partial class MainViewModel
             Id = outgoing is null ? m.Id : "copy-" + Guid.NewGuid().ToString("N"),
             Kind = isDeleted ? MessageKind.Text : m.Kind,
             IsOutgoing = isOutgoing,
-            Text = isDeleted ? (isOutgoing ? "You deleted this message" : "This message was deleted") : m.Text,
+            Text = isDeleted ? Loc.T(isOutgoing ? "text.youDeletedThisMessage" : "text.thisMessageWasDeleted") : m.Text,
             Time = outgoing is null ? m.Time : Format.Clock(now),
             Timestamp = outgoing is null ? m.Timestamp : now,
             UnixTs = m.UnixTs,
@@ -476,7 +476,7 @@ public sealed partial class MainViewModel
         _selectedChat?.Messages.Where(m => m.IsSelected) ?? [];
 
     public int SelectionCount => SelectedMessages.Count();
-    public string SelectionText => SelectionCount == 1 ? "1 selected" : $"{SelectionCount} selected";
+    public string SelectionText => SelectionCount == 1 ? Helpers.Loc.T("text.oneSelected") : Helpers.Loc.T("text.selected", SelectionCount);
 
     public void BeginSelect(Message? first = null)
     {
@@ -565,7 +565,7 @@ public sealed partial class MainViewModel
             ChatOpened?.Invoke(chat);
         }
         else if (phone.Length > 0) OpenNumber(phone);
-        else Notify(false, "This contact's number isn't known yet.");
+        else Notify(false, Helpers.Loc.T("text.thisContactsNumberIsntKnownYet"));
     }
 
     public void CreateGroup(string subject, IReadOnlyList<string> members)

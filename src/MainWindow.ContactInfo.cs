@@ -38,7 +38,7 @@ public sealed partial class MainWindow
         InfoCloseIcon.Glyph = "\uE711";
         SearchView.Visibility = Visibility.Collapsed;
         MessageInfoView.Visibility = Visibility.Collapsed;
-        InfoTitle.Text = chat.IsGroup ? "Group info" : "Contact info";
+        InfoTitle.Text = chat.IsGroup ? Helpers.Loc.T("text.groupInfo") : Helpers.Loc.T("text.contactInfo");
         RebuildInfo();
         if (_galleryData?.Chat != chat) ViewModel.LoadChatMedia(chat);   // the count and the strip
         InfoPanel.Visibility = Visibility.Visible;
@@ -135,49 +135,49 @@ public sealed partial class MainWindow
         var person = !chat.IsGroup;
 
         InfoActions.Children.Clear();
-        InfoActions.Children.Add(ActionButton(Glyphs.Phone2, "Voice", () => StartCall(video: false)));
-        InfoActions.Children.Add(ActionButton(Glyphs.VideoCall, "Video", () => StartCall(video: true)));
+        InfoActions.Children.Add(ActionButton(Glyphs.Phone2, Helpers.Loc.T("text.voice"), () => StartCall(video: false)));
+        InfoActions.Children.Add(ActionButton(Glyphs.VideoCall, Helpers.Loc.T("text.video"), () => StartCall(video: true)));
         if (person && !chat.IsSaved)
-            InfoActions.Children.Add(ActionButton(Glyphs.AddContact, "Add", () => OpenNewContact(chat)));
+            InfoActions.Children.Add(ActionButton(Glyphs.AddContact, Helpers.Loc.T("text.add"), () => OpenNewContact(chat)));
         else if (person && !ViewModel.IsSelf(chat))
-            InfoActions.Children.Add(ActionButton("\uE70F", "Edit", () => OpenNewContact(chat, edit: true)));
+            InfoActions.Children.Add(ActionButton("\uE70F", Helpers.Loc.T("text.edit"), () => OpenNewContact(chat, edit: true)));
         else if (!person)
-            InfoActions.Children.Add(ActionButton(Glyphs.AddContact, "Add", OpenAddMembers));
-        InfoActions.Children.Add(ActionButton("\uE721", "Search", OpenSearch));
+            InfoActions.Children.Add(ActionButton(Glyphs.AddContact, Helpers.Loc.T("text.add"), OpenAddMembers));
+        InfoActions.Children.Add(ActionButton("\uE721", Helpers.Loc.T("text.search"), OpenSearch));
         ShowGroupNameView();
 
         InfoRows.Children.Clear();
         if (!person) InfoRows.Children.Add(GroupDescriptionRow(chat));
         InfoRows.Children.Add(Divider());
         var gallery = _galleryData?.Chat == chat ? _galleryData : null;
-        InfoRows.Children.Add(Row(Glyphs.Media, "Media, links and docs", trailing: gallery?.Count.ToString() ?? ViewModel.MediaCount(chat).ToString(),
+        InfoRows.Children.Add(Row(Glyphs.Media, Helpers.Loc.T("text.mediaLinksAndDocs"), trailing: gallery?.Count.ToString() ?? ViewModel.MediaCount(chat).ToString(),
                                   action: OpenGallery));
         if (gallery is { Media.Count: > 0 }) InfoRows.Children.Add(GalleryStrip(gallery));
         InfoRows.Children.Add(Divider());
-        InfoRows.Children.Add(Row(Glyphs.Star, "Starred messages", action: OpenChatStarred));
+        InfoRows.Children.Add(Row(Glyphs.Star, Helpers.Loc.T("rail.starred"), action: OpenChatStarred));
         if (!chat.IsBlocked)
-            InfoRows.Children.Add(Row("\uE916", "Disappearing messages", detail: chat.EphemeralText, action: OpenDisappearing));
-        InfoRows.Children.Add(Row(chat.IsMuted ? Glyphs.RingerSilent : Glyphs.Ringer, "Notification settings",
-                                  detail: chat.IsMuted ? "Muted" : null, flyout: NotificationMenu(chat)));
-        InfoRows.Children.Add(Row(Glyphs.Lock, "Encryption", detail: "Messages are end-to-end encrypted."));
+            InfoRows.Children.Add(Row("\uE916", Helpers.Loc.T("text.disappearingMessages"), detail: chat.EphemeralText, action: OpenDisappearing));
+        InfoRows.Children.Add(Row(chat.IsMuted ? Glyphs.RingerSilent : Glyphs.Ringer, Helpers.Loc.T("text.notificationSettings"),
+                                  detail: chat.IsMuted ? Helpers.Loc.T("text.muted") : null, flyout: NotificationMenu(chat)));
+        InfoRows.Children.Add(Row(Glyphs.Lock, Helpers.Loc.T("text.encryption"), detail: Helpers.Loc.T("text.messagesAreEndToEnd")));
         InfoRows.Children.Add(Divider());
         InfoRows.Children.Add(chat.IsFavourite
-            ? Row(Glyphs.HeartFill, "Remove from favourites", action: () => ViewModel.ToggleFavourite(chat))
-            : Row(Glyphs.Heart, "Add to favourites", action: () => ViewModel.ToggleFavourite(chat)));
-        InfoRows.Children.Add(Row(Glyphs.Export, "Export chat", action: () => _ = ExportChatAsync(chat)));
-        InfoRows.Children.Add(Row(null, "Clear chat", danger: true, icon: Icons.MinusCircle(), action: () => _ = ConfirmAsync("Clear this chat?",
-            "All messages in this chat will be removed, here and on your phone.", "Clear chat", () => ViewModel.ChatAction(chat, "clear"))));
+            ? Row(Glyphs.HeartFill, Helpers.Loc.T("text.removeFromFavourites"), action: () => ViewModel.ToggleFavourite(chat))
+            : Row(Glyphs.Heart, Helpers.Loc.T("text.addToFavourites"), action: () => ViewModel.ToggleFavourite(chat)));
+        InfoRows.Children.Add(Row(Glyphs.Export, Helpers.Loc.T("text.exportChat"), action: () => _ = ExportChatAsync(chat)));
+        InfoRows.Children.Add(Row(null, Helpers.Loc.T("text.clearChat"), danger: true, icon: Icons.MinusCircle(), action: () => _ = ConfirmAsync(Helpers.Loc.T("text.clearThisChat"),
+            Helpers.Loc.T("text.allMessagesInThisChatWillBeRemoved"), Helpers.Loc.T("text.clearChat"), () => ViewModel.ChatAction(chat, "clear"))));
         if (person)
         {
             InfoRows.Children.Add(chat.IsBlocked
-                ? Row(Glyphs.Block, $"Unblock {chat.Name}", danger: true, action: () => ViewModel.ChatAction(chat, "unblock"))
-                : Row(Glyphs.Block, $"Block {chat.Name}", danger: true, action: () => _ = ConfirmAsync($"Block {chat.Name}?",
-                    "Blocked contacts can't call you or send you messages. They won't be told.", "Block", () => ViewModel.ChatAction(chat, "block"))));
-            InfoRows.Children.Add(Row(Glyphs.Report, $"Report {chat.Name}", danger: true, action: () => _ = ConfirmAsync($"Report {chat.Name}?",
-                "Their most recent message is sent to WhatsApp. They won't be told.", "Report", () => ViewModel.ReportContact(chat))));
+                ? Row(Glyphs.Block, Helpers.Loc.T("text.unblockName", chat.Name), danger: true, action: () => ViewModel.ChatAction(chat, "unblock"))
+                : Row(Glyphs.Block, Helpers.Loc.T("text.blockName", chat.Name), danger: true, action: () => _ = ConfirmAsync(Helpers.Loc.T("text.blockName", chat.Name),
+                    Helpers.Loc.T("text.blockedContactsCantCallYou"), Helpers.Loc.T("text.block"), () => ViewModel.ChatAction(chat, "block"))));
+            InfoRows.Children.Add(Row(Glyphs.Report, Helpers.Loc.T("text.reportName", chat.Name), danger: true, action: () => _ = ConfirmAsync(Helpers.Loc.T("text.reportNameQuestion", chat.Name),
+                Helpers.Loc.T("text.theirMostRecentMessageIsSent"), Helpers.Loc.T("text.report"), () => ViewModel.ReportContact(chat))));
         }
-        InfoRows.Children.Add(Row(Glyphs.Delete, "Delete chat", danger: true, action: () => _ = ConfirmAsync($"Delete chat with {chat.Name}?",
-            "The chat and its messages will be removed, here and on your phone.", "Delete chat", () => ViewModel.ChatAction(chat, "delete"))));
+        InfoRows.Children.Add(Row(Glyphs.Delete, Helpers.Loc.T("text.deleteChat"), danger: true, action: () => _ = ConfirmAsync(Helpers.Loc.T("text.deleteChatWith", chat.Name),
+            Helpers.Loc.T("text.theChatAndItsMessagesWillBeRemoved"), Helpers.Loc.T("text.deleteChat"), () => ViewModel.ChatAction(chat, "delete"))));
     }
 
     private MenuFlyout NotificationMenu(Chat chat)
@@ -281,8 +281,8 @@ public sealed partial class MainWindow
 
     private async Task ExportChatAsync(Chat chat)
     {
-        var picker = new FileSavePicker { SuggestedFileName = $"WhatsApp Chat with {chat.Name}", SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
-        picker.FileTypeChoices.Add("Text", [".txt"]);
+        var picker = new FileSavePicker { SuggestedFileName = Helpers.Loc.T("text.whatsAppChatWith", chat.Name), SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
+        picker.FileTypeChoices.Add(Helpers.Loc.T("text.text"), [".txt"]);
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
         if (await picker.PickSaveFileAsync() is { } file) ViewModel.ExportChat(chat, file.Path);
     }
@@ -311,7 +311,7 @@ public sealed partial class MainWindow
         PhoneBox.Text = chat.PhoneNational.Length > 0 ? chat.PhoneNational : chat.Name;
         SyncToPhoneSwitch.IsOn = false;
         SaveContactButton.IsEnabled = FirstNameBox.Text.Trim().Length > 0;
-        InfoTitle.Text = edit ? "Edit contact" : "New contact";
+        InfoTitle.Text = edit ? Helpers.Loc.T("text.editContact") : Helpers.Loc.T("text.newContact");
         ContactInfoView.Visibility = Visibility.Collapsed;
         NewContactView.Visibility = Visibility.Visible;
         GalleryView.Visibility = Visibility.Collapsed;

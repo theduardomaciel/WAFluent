@@ -3,6 +3,7 @@
     x:Class="WhatsAppNative.CallWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:helpers="using:WhatsAppNative.Helpers"
     xmlns:controls="using:WhatsAppNative.Controls"
     Title="WAFluent call">
 
@@ -25,7 +26,7 @@
             </StackPanel>
             <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
                 <FontIcon Glyph="&#xE72E;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                <TextBlock Text="End-to-end encrypted" Style="{StaticResource CaptionTextBlockStyle}"
+                <TextBlock Text="{x:Bind helpers:Loc.T('text.endToEndEncrypted')}" Style="{StaticResource CaptionTextBlockStyle}"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
         </Grid>
@@ -98,8 +99,8 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="VideoRequestText" TextWrapping="Wrap" VerticalAlignment="Center" />
-                <Button Grid.Column="1" Content="Switch" Style="{StaticResource AccentButtonStyle}" Click="VideoSwitch_Click" />
-                <Button Grid.Column="2" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Not now" AutomationProperties.Name="Not now"
+                <Button Grid.Column="1" Content="{x:Bind helpers:Loc.T('text.switch')}" Style="{StaticResource AccentButtonStyle}" Click="VideoSwitch_Click" />
+                <Button Grid.Column="2" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.notNow')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.notNow')}"
                         Click="VideoDismiss_Click">
                     <FontIcon Glyph="&#xE711;" FontSize="12" />
                 </Button>
@@ -110,7 +111,7 @@
         <StackPanel x:Name="RingButtons" Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="36"
                     Margin="0,18,0,20" Visibility="Collapsed">
             <Button Width="64" Height="44" Padding="0" CornerRadius="22" BorderThickness="0"
-                    ToolTipService.ToolTip="Decline" AutomationProperties.Name="Decline" Click="Decline_Click">
+                    ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.decline')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.decline')}" Click="Decline_Click">
                 <Button.Resources>
                     <SolidColorBrush x:Key="ButtonBackground" Color="#E0463C" />
                     <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#CC3D34" />
@@ -122,7 +123,7 @@
                 <FontIcon Glyph="&#xE717;" FontSize="18" RenderTransformOrigin="0.5,0.5"><FontIcon.RenderTransform><RotateTransform Angle="119" /></FontIcon.RenderTransform></FontIcon>
             </Button>
             <Button Width="64" Height="44" Padding="0" CornerRadius="22" BorderThickness="0"
-                    ToolTipService.ToolTip="Accept" AutomationProperties.Name="Accept" Click="Accept_Click">
+                    ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.accept')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.accept')}" Click="Accept_Click">
                 <Button.Resources>
                     <SolidColorBrush x:Key="ButtonBackground" Color="#1DAA61" />
                     <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#199655" />
@@ -138,26 +139,26 @@
         <!-- In a call -->
         <StackPanel x:Name="CallButtons" Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="10" Margin="0,18,0,20">
             <Button Style="{StaticResource CallButtonStyle}" IsEnabled="False"
-                    ToolTipService.ToolTip="Add participant" AutomationProperties.Name="Add participant">
+                    ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.addParticipant')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.addParticipant')}">
                 <FontIcon Glyph="&#xE8FA;" FontSize="16" />
             </Button>
             <ToggleButton x:Name="CameraToggle" Style="{StaticResource CallToggleStyle}" IsEnabled="False"
-                          ToolTipService.ToolTip="Camera" AutomationProperties.Name="Camera"
+                          ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.camera')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.camera')}"
                           Checked="Camera_Changed" Unchecked="Camera_Changed">
                 <FontIcon Glyph="&#xE714;" FontSize="16" />
             </ToggleButton>
             <ToggleButton x:Name="MuteToggle" Style="{StaticResource CallToggleStyle}"
-                          ToolTipService.ToolTip="Mute" AutomationProperties.Name="Mute"
+                          ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.mute')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.mute')}"
                           Checked="Mute_Changed" Unchecked="Mute_Changed">
                 <FontIcon x:Name="MuteIcon" Glyph="&#xE720;" FontSize="16" />
             </ToggleButton>
             <!-- More: which microphone and camera the call uses. -->
-            <Button Style="{StaticResource CallButtonStyle}" ToolTipService.ToolTip="Microphone and camera" AutomationProperties.Name="Microphone and camera"
+            <Button Style="{StaticResource CallButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.microphoneAndCamera')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.microphoneAndCamera')}"
                     Click="More_Click">
                 <FontIcon Glyph="&#xE70D;" FontSize="14" />
             </Button>
             <Button Width="64" Height="44" Padding="0" CornerRadius="22" BorderThickness="0"
-                    ToolTipService.ToolTip="End call" AutomationProperties.Name="End call" Click="EndCall_Click">
+                    ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.endCall')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.endCall')}" Click="EndCall_Click">
                 <Button.Resources>
                     <SolidColorBrush x:Key="ButtonBackground" Color="#E0463C" />
                     <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#CC3D34" />

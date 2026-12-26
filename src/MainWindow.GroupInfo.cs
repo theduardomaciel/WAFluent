@@ -75,14 +75,14 @@ public sealed partial class MainWindow
             var has = chat.GroupDescription.Length > 0;
             var text = new TextBlock
             {
-                Text = has ? chat.GroupDescription : "Add group description",
+                Text = has ? chat.GroupDescription : Helpers.Loc.T("text.addGroupDescription"),
                 TextWrapping = TextWrapping.Wrap,
                 VerticalAlignment = VerticalAlignment.Center,
                 IsTextSelectionEnabled = has,
                 Foreground = Themed.Brush(has ? "TextFillColorPrimaryBrush" : "ChatAccentTextBrush"),
             };
             var pencil = new Button { Style = (Style)Application.Current.Resources["IconButtonStyle"], Content = new FontIcon { Glyph = "\uE70F", FontSize = 15 } };
-            ToolTipService.SetToolTip(pencil, "Edit description");
+            ToolTipService.SetToolTip(pencil, Helpers.Loc.T("text.editDescription"));
             pencil.Click += (_, _) => Edit();
             if (!has) { HandCursor.SetOn(text, true); text.Tapped += (_, _) => Edit(); }
             Grid.SetColumn(pencil, 1);
@@ -93,9 +93,9 @@ public sealed partial class MainWindow
         void Edit()
         {
             host.Children.Clear();
-            var box = new TextBox { Text = chat.GroupDescription, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxLength = 2048, MaxHeight = 160, PlaceholderText = "Group description" };
+            var box = new TextBox { Text = chat.GroupDescription, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxLength = 2048, MaxHeight = 160, PlaceholderText = Helpers.Loc.T("text.groupDescription") };
             var done = new Button { Style = (Style)Application.Current.Resources["IconButtonStyle"], Content = new FontIcon { Glyph = "\uE73E", FontSize = 15 }, VerticalAlignment = VerticalAlignment.Top };
-            ToolTipService.SetToolTip(done, "Save");
+            ToolTipService.SetToolTip(done, Helpers.Loc.T("text.save"));
             done.Click += (_, _) =>
             {
                 var description = box.Text.Trim();
@@ -120,7 +120,7 @@ public sealed partial class MainWindow
     {
         if (ViewModel.SelectedChat is not { IsGroup: true } chat) return;
         var menu = new MenuFlyout();
-        var take = new MenuFlyoutItem { Text = "Take photo", Icon = new FontIcon { Glyph = "\uE722" } };
+        var take = new MenuFlyoutItem { Text = Helpers.Loc.T("text.takePhoto"), Icon = new FontIcon { Glyph = "\uE722" } };
         take.Click += async (_, _) =>
         {
             try
@@ -129,9 +129,9 @@ public sealed partial class MainWindow
                 camera.PhotoSettings.Format = Microsoft.Windows.Media.Capture.CameraCaptureUIPhotoFormat.Jpeg;
                 if (await camera.CaptureFileAsync(Microsoft.Windows.Media.Capture.CameraCaptureUIMode.Photo) is { } photo) await SetGroupPictureAsync(chat, photo);
             }
-            catch (Exception) { ShowToast(false, "The camera isn't available."); }
+            catch (Exception) { ShowToast(false, Helpers.Loc.T("text.theCameraIsntAvailable")); }
         };
-        var upload = new MenuFlyoutItem { Text = "Upload photo", Icon = new FontIcon { Glyph = "\uE8B7" } };
+        var upload = new MenuFlyoutItem { Text = Helpers.Loc.T("text.uploadPhoto"), Icon = new FontIcon { Glyph = "\uE8B7" } };
         upload.Click += async (_, _) =>
         {
             var picker = new FileOpenPicker { ViewMode = PickerViewMode.Thumbnail, SuggestedStartLocation = PickerLocationId.PicturesLibrary };
@@ -182,7 +182,7 @@ public sealed partial class MainWindow
         catch (Exception ex)
         {
             AppLog.Write("preparing a group picture failed", ex);
-            ShowToast(false, "That picture couldn't be used.");
+            ShowToast(false, Helpers.Loc.T("text.thatPictureCouldntBeUsed"));
         }
     }
 

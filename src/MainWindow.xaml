@@ -142,7 +142,7 @@
                             <!-- Unsent text from when you last had this chat open, like WhatsApp. -->
                             <TextBlock Grid.Column="0" Grid.ColumnSpan="4" FontSize="13" TextTrimming="CharacterEllipsis" MaxLines="1"
                                        Visibility="{x:Bind ShowDraft, Mode=OneWay}">
-                                <Run Text="Draft:" FontWeight="SemiBold" Foreground="{ThemeResource ChatAccentTextBrush}" />
+                                <Run Text="{x:Bind helpers:Loc.T('text.draft')}" FontWeight="SemiBold" Foreground="{ThemeResource ChatAccentTextBrush}" />
                                 <Run Text="{x:Bind DraftLine, Mode=OneWay}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </TextBlock>
                         </Grid>
@@ -260,7 +260,7 @@
                                                 Orientation="Horizontal" Spacing="3">
                                         <FontIcon Glyph="&#xE735;" FontSize="10" Foreground="{ThemeResource MetaTextBrush}" VerticalAlignment="Bottom"
                                                   Margin="0,0,1,0" Visibility="{x:Bind Starred}" />
-                                        <TextBlock Text="Edited" Style="{StaticResource MetaTextStyle}" TextLineBounds="Tight" VerticalAlignment="Bottom"
+                                        <TextBlock Text="{x:Bind helpers:Loc.T('text.edited')}" Style="{StaticResource MetaTextStyle}" TextLineBounds="Tight" VerticalAlignment="Bottom"
                                                    Margin="8,0,2,0" Visibility="{x:Bind Edited}" />
                                         <TextBlock Text="{x:Bind Time}" Style="{StaticResource MetaTextStyle}" TextLineBounds="Tight" VerticalAlignment="Bottom" />
                                         <controls:DeliveryTicks x:Name="Ticks" Delivery="{x:Bind Delivery, Mode=OneWay}" VerticalAlignment="Bottom" Margin="0,0,0,-2"
@@ -275,7 +275,7 @@
                                 </Border>
                                 <!-- A channel's post: forward it (and how often it has been). -->
                                 <Border x:Name="ForwardPill" Style="{StaticResource ReactionPillStyle}" Margin="{x:Bind helpers:Ui.ForwardPillMargin(Reaction), Mode=OneWay}" x:Load="{x:Bind IsPost}"
-                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="Forward">
+                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.forward')}">
                                     <StackPanel Orientation="Horizontal" Spacing="4">
                                         <FontIcon Glyph="&#xE97A;" FontSize="11" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5"><FontIcon.RenderTransform><ScaleTransform ScaleX="-1" /></FontIcon.RenderTransform></FontIcon>
                                         <TextBlock Text="{x:Bind ForwardCount}" FontSize="12" Visibility="{x:Bind helpers:Ui.NotEmpty(ForwardCount)}" />
@@ -323,7 +323,7 @@
                                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="6"
                                                     Visibility="{x:Bind MediaFailed, Mode=OneWay}">
                                             <FontIcon Glyph="&#xEB9F;" FontSize="28" Foreground="{ThemeResource MetaTextBrush}" />
-                                            <TextBlock Text="Photo unavailable" FontSize="12" Foreground="{ThemeResource MetaTextBrush}" />
+                                            <TextBlock Text="{x:Bind helpers:Loc.T('text.photoUnavailable')}" FontSize="12" Foreground="{ThemeResource MetaTextBrush}" />
                                         </StackPanel>
                                         <Border CornerRadius="{x:Bind PictureCorners}">
                                             <Border.Background>
@@ -337,7 +337,7 @@
                                             <ProgressRing Width="54" Height="54" Foreground="White" IsActive="{x:Bind IsUploading, Mode=OneWay}" />
                                             <Button Width="40" Height="40" Padding="0" CornerRadius="20" Background="Transparent" BorderThickness="0"
                                                     HorizontalAlignment="Center" VerticalAlignment="Center" Tag="{x:Bind}" Click="CancelUpload_Click"
-                                                    ToolTipService.ToolTip="Cancel" AutomationProperties.Name="Cancel upload">
+                                                    ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.cancel')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.cancelUpload')}">
                                                 <FontIcon Glyph="&#xE711;" FontSize="16" Foreground="White" />
                                             </Button>
                                         </Grid>
@@ -358,7 +358,7 @@
                                                     Orientation="Horizontal" Spacing="3">
                                             <FontIcon Glyph="&#xE735;" FontSize="10" Foreground="{ThemeResource MetaTextBrush}" VerticalAlignment="Bottom"
                                                   Margin="0,0,1,0" Visibility="{x:Bind Starred}" />
-                                        <TextBlock Text="Edited" Style="{StaticResource MetaTextStyle}" TextLineBounds="Tight" VerticalAlignment="Bottom"
+                                        <TextBlock Text="{x:Bind helpers:Loc.T('text.edited')}" Style="{StaticResource MetaTextStyle}" TextLineBounds="Tight" VerticalAlignment="Bottom"
                                                    Margin="8,0,2,0" Visibility="{x:Bind Edited}" />
                                         <TextBlock Text="{x:Bind Time}" Style="{StaticResource MetaTextStyle}" TextLineBounds="Tight" VerticalAlignment="Bottom" />
                                             <controls:DeliveryTicks x:Name="Ticks" Delivery="{x:Bind Delivery, Mode=OneWay}" VerticalAlignment="Bottom" Margin="0,0,0,-2"
@@ -374,7 +374,7 @@
                                 </Border>
                                 <!-- A channel's post: forward it (and how often it has been). -->
                                 <Border x:Name="ForwardPill" Style="{StaticResource ReactionPillStyle}" Margin="{x:Bind helpers:Ui.ForwardPillMargin(Reaction), Mode=OneWay}" x:Load="{x:Bind IsPost}"
-                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="Forward">
+                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.forward')}">
                                     <StackPanel Orientation="Horizontal" Spacing="4">
                                         <FontIcon Glyph="&#xE97A;" FontSize="11" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5"><FontIcon.RenderTransform><ScaleTransform ScaleX="-1" /></FontIcon.RenderTransform></FontIcon>
                                         <TextBlock Text="{x:Bind ForwardCount}" FontSize="12" Visibility="{x:Bind helpers:Ui.NotEmpty(ForwardCount)}" />
@@ -422,7 +422,7 @@
                                 </Border>
                                 <!-- A channel's post: forward it (and how often it has been). -->
                                 <Border x:Name="ForwardPill" Style="{StaticResource ReactionPillStyle}" Margin="{x:Bind helpers:Ui.ForwardPillMargin(Reaction), Mode=OneWay}" x:Load="{x:Bind IsPost}"
-                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="Forward">
+                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.forward')}">
                                     <StackPanel Orientation="Horizontal" Spacing="4">
                                         <FontIcon Glyph="&#xE97A;" FontSize="11" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5"><FontIcon.RenderTransform><ScaleTransform ScaleX="-1" /></FontIcon.RenderTransform></FontIcon>
                                         <TextBlock Text="{x:Bind ForwardCount}" FontSize="12" Visibility="{x:Bind helpers:Ui.NotEmpty(ForwardCount)}" />
@@ -476,7 +476,7 @@
                                 </Border>
                                 <!-- A channel's post: forward it (and how often it has been). -->
                                 <Border x:Name="ForwardPill" Style="{StaticResource ReactionPillStyle}" Margin="{x:Bind helpers:Ui.ForwardPillMargin(Reaction), Mode=OneWay}" x:Load="{x:Bind IsPost}"
-                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="Forward">
+                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.forward')}">
                                     <StackPanel Orientation="Horizontal" Spacing="4">
                                         <FontIcon Glyph="&#xE97A;" FontSize="11" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5"><FontIcon.RenderTransform><ScaleTransform ScaleX="-1" /></FontIcon.RenderTransform></FontIcon>
                                         <TextBlock Text="{x:Bind ForwardCount}" FontSize="12" Visibility="{x:Bind helpers:Ui.NotEmpty(ForwardCount)}" />
@@ -527,7 +527,7 @@
                                 </Border>
                                 <!-- A channel's post: forward it (and how often it has been). -->
                                 <Border x:Name="ForwardPill" Style="{StaticResource ReactionPillStyle}" Margin="{x:Bind helpers:Ui.ForwardPillMargin(Reaction), Mode=OneWay}" x:Load="{x:Bind IsPost}"
-                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="Forward">
+                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.forward')}">
                                     <StackPanel Orientation="Horizontal" Spacing="4">
                                         <FontIcon Glyph="&#xE97A;" FontSize="11" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5"><FontIcon.RenderTransform><ScaleTransform ScaleX="-1" /></FontIcon.RenderTransform></FontIcon>
                                         <TextBlock Text="{x:Bind ForwardCount}" FontSize="12" Visibility="{x:Bind helpers:Ui.NotEmpty(ForwardCount)}" />
@@ -581,7 +581,7 @@
                                                     <ProgressRing Width="44" Height="44" Foreground="{ThemeResource ChatAccentBrush}" IsActive="{x:Bind IsUploading, Mode=OneWay}" />
                                                     <Button Width="34" Height="34" Padding="0" CornerRadius="17" Background="Transparent" BorderThickness="0"
                                                             HorizontalAlignment="Center" VerticalAlignment="Center" Tag="{x:Bind}" Click="CancelUpload_Click"
-                                                            ToolTipService.ToolTip="Cancel" AutomationProperties.Name="Cancel upload">
+                                                            ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.cancel')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.cancelUpload')}">
                                                         <FontIcon Glyph="&#xE711;" FontSize="14" />
                                                     </Button>
                                                 </Grid>
@@ -602,10 +602,10 @@
                                                     <ColumnDefinition Width="*" />
                                                     <ColumnDefinition Width="*" />
                                                 </Grid.ColumnDefinitions>
-                                                <Button Content="Open" Style="{StaticResource BubbleActionButtonStyle}" Tag="{x:Bind}" Click="FileOpen_Click" />
-                                                <Button Grid.Column="1" Content="Save As…" Style="{StaticResource BubbleActionButtonStyle}" Tag="{x:Bind}" Click="FileSave_Click" />
+                                                <Button Content="{x:Bind helpers:Loc.T('text.open')}" Style="{StaticResource BubbleActionButtonStyle}" Tag="{x:Bind}" Click="FileOpen_Click" />
+                                                <Button Grid.Column="1" Content="{x:Bind helpers:Loc.T('text.saveAs')}" Style="{StaticResource BubbleActionButtonStyle}" Tag="{x:Bind}" Click="FileSave_Click" />
                                             </Grid>
-                                            <TextBlock Text="Uploading..." HorizontalAlignment="Center" Margin="0,4,0,6" FontWeight="SemiBold"
+                                            <TextBlock Text="{x:Bind helpers:Loc.T('text.uploading')}" HorizontalAlignment="Center" Margin="0,4,0,6" FontWeight="SemiBold"
                                                        Foreground="{ThemeResource MetaTextBrush}" Visibility="{x:Bind IsUploading, Mode=OneWay}" />
                                         </StackPanel>
                                     </Border>
@@ -622,7 +622,7 @@
                                 </Border>
                                 <!-- A channel's post: forward it (and how often it has been). -->
                                 <Border x:Name="ForwardPill" Style="{StaticResource ReactionPillStyle}" Margin="{x:Bind helpers:Ui.ForwardPillMargin(Reaction), Mode=OneWay}" x:Load="{x:Bind IsPost}"
-                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="Forward">
+                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.forward')}">
                                     <StackPanel Orientation="Horizontal" Spacing="4">
                                         <FontIcon Glyph="&#xE97A;" FontSize="11" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5"><FontIcon.RenderTransform><ScaleTransform ScaleX="-1" /></FontIcon.RenderTransform></FontIcon>
                                         <TextBlock Text="{x:Bind ForwardCount}" FontSize="12" Visibility="{x:Bind helpers:Ui.NotEmpty(ForwardCount)}" />
@@ -688,14 +688,14 @@
                                             <ProgressRing Width="54" Height="54" Foreground="White" IsActive="{x:Bind IsUploading, Mode=OneWay}" />
                                             <Button Width="40" Height="40" Padding="0" CornerRadius="20" Background="Transparent" BorderThickness="0"
                                                     HorizontalAlignment="Center" VerticalAlignment="Center" Tag="{x:Bind}" Click="CancelUpload_Click"
-                                                    ToolTipService.ToolTip="Cancel" AutomationProperties.Name="Cancel upload">
+                                                    ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.cancel')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.cancelUpload')}">
                                                 <FontIcon Glyph="&#xE711;" FontSize="16" Foreground="White" />
                                             </Button>
                                         </Grid>
                                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="6"
                                                     Visibility="{x:Bind MediaFailed, Mode=OneWay}">
                                             <FontIcon Glyph="&#xE714;" FontSize="28" Foreground="White" Opacity="0.8" />
-                                            <TextBlock Text="Video unavailable" FontSize="12" Foreground="White" Opacity="0.8" />
+                                            <TextBlock Text="{x:Bind helpers:Loc.T('text.videoUnavailable')}" FontSize="12" Foreground="White" Opacity="0.8" />
                                         </StackPanel>
                                         <!-- Length, bottom left. -->
                                         <Border HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="6" Padding="6,1,6,2"
@@ -734,7 +734,7 @@
                                 </Border>
                                 <!-- A channel's post: forward it (and how often it has been). -->
                                 <Border x:Name="ForwardPill" Style="{StaticResource ReactionPillStyle}" Margin="{x:Bind helpers:Ui.ForwardPillMargin(Reaction), Mode=OneWay}" x:Load="{x:Bind IsPost}"
-                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="Forward">
+                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.forward')}">
                                     <StackPanel Orientation="Horizontal" Spacing="4">
                                         <FontIcon Glyph="&#xE97A;" FontSize="11" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5"><FontIcon.RenderTransform><ScaleTransform ScaleX="-1" /></FontIcon.RenderTransform></FontIcon>
                                         <TextBlock Text="{x:Bind ForwardCount}" FontSize="12" Visibility="{x:Bind helpers:Ui.NotEmpty(ForwardCount)}" />
@@ -832,7 +832,7 @@
                                 </Border>
                                 <!-- A channel's post: forward it (and how often it has been). -->
                                 <Border x:Name="ForwardPill" Style="{StaticResource ReactionPillStyle}" Margin="{x:Bind helpers:Ui.ForwardPillMargin(Reaction), Mode=OneWay}" x:Load="{x:Bind IsPost}"
-                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="Forward">
+                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.forward')}">
                                     <StackPanel Orientation="Horizontal" Spacing="4">
                                         <FontIcon Glyph="&#xE97A;" FontSize="11" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5"><FontIcon.RenderTransform><ScaleTransform ScaleX="-1" /></FontIcon.RenderTransform></FontIcon>
                                         <TextBlock Text="{x:Bind ForwardCount}" FontSize="12" Visibility="{x:Bind helpers:Ui.NotEmpty(ForwardCount)}" />
@@ -902,7 +902,7 @@
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <Button Content="Message" Style="{StaticResource BubbleActionButtonStyle}" Tag="{x:Bind}" Click="ContactMessage_Click"
+                                        <Button Content="{x:Bind helpers:Loc.T('text.message')}" Style="{StaticResource BubbleActionButtonStyle}" Tag="{x:Bind}" Click="ContactMessage_Click"
                                                 IsEnabled="{x:Bind HasContactPhone}" />
                                         <Button Grid.Column="1" Content="{x:Bind helpers:Ui.ContactAction(Contacts.Count)}" Style="{StaticResource BubbleActionButtonStyle}"
                                                 Tag="{x:Bind}" Click="ContactMore_Click" IsEnabled="{x:Bind HasContactPhone}" />
@@ -916,7 +916,7 @@
                                 </Border>
                                 <!-- A channel's post: forward it (and how often it has been). -->
                                 <Border x:Name="ForwardPill" Style="{StaticResource ReactionPillStyle}" Margin="{x:Bind helpers:Ui.ForwardPillMargin(Reaction), Mode=OneWay}" x:Load="{x:Bind IsPost}"
-                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="Forward">
+                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.forward')}">
                                     <StackPanel Orientation="Horizontal" Spacing="4">
                                         <FontIcon Glyph="&#xE97A;" FontSize="11" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5"><FontIcon.RenderTransform><ScaleTransform ScaleX="-1" /></FontIcon.RenderTransform></FontIcon>
                                         <TextBlock Text="{x:Bind ForwardCount}" FontSize="12" Visibility="{x:Bind helpers:Ui.NotEmpty(ForwardCount)}" />
@@ -1039,7 +1039,7 @@
                                         </StackPanel>
                                     </Grid>
                                     <Rectangle Height="1" Margin="-10,0" Fill="{ThemeResource FileCardDividerBrush}" />
-                                    <Button Content="View votes" Style="{StaticResource BubbleActionButtonStyle}" HorizontalAlignment="Stretch" Margin="0,-4,0,-4"
+                                    <Button Content="{x:Bind helpers:Loc.T('text.viewVotes')}" Style="{StaticResource BubbleActionButtonStyle}" HorizontalAlignment="Stretch" Margin="0,-4,0,-4"
                                             Tag="{x:Bind}" Click="PollVotes_Click" IsEnabled="{x:Bind HasVotes, Mode=OneWay}" />
                                 </StackPanel>
                             </controls:Bubble>
@@ -1050,7 +1050,7 @@
                                 </Border>
                                 <!-- A channel's post: forward it (and how often it has been). -->
                                 <Border x:Name="ForwardPill" Style="{StaticResource ReactionPillStyle}" Margin="{x:Bind helpers:Ui.ForwardPillMargin(Reaction), Mode=OneWay}" x:Load="{x:Bind IsPost}"
-                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="Forward">
+                                        Tag="{x:Bind}" Tapped="ForwardPill_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.forward')}">
                                     <StackPanel Orientation="Horizontal" Spacing="4">
                                         <FontIcon Glyph="&#xE97A;" FontSize="11" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5"><FontIcon.RenderTransform><ScaleTransform ScaleX="-1" /></FontIcon.RenderTransform></FontIcon>
                                         <TextBlock Text="{x:Bind ForwardCount}" FontSize="12" Visibility="{x:Bind helpers:Ui.NotEmpty(ForwardCount)}" />
@@ -1248,20 +1248,20 @@
                     </Grid.RowDefinitions>
 
                     <Grid Margin="16,10,8,8">
-                        <TextBlock x:Name="ListTitle" Text="Chats" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <TextBlock x:Name="ListTitle" Text="{x:Bind helpers:Loc.T('rail.chats')}" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
                         <StackPanel x:Name="ListActions" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="2">
-                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="New chat" AutomationProperties.Name="New chat"
+                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.newChat')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.newChat')}"
                                     Click="NewChat_Click">
                                 <FontIcon Glyph="&#xE932;" FontSize="16" />
                             </Button>
                         </StackPanel>
                         <!-- Calls: a number pad, and someone to call. -->
                         <StackPanel x:Name="CallsActions" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="2" Visibility="Collapsed">
-                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Call a number" AutomationProperties.Name="Call a number"
+                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.callANumber')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.callANumber')}"
                                     Click="CallsDialpad_Click">
                                 <FontIcon Glyph="&#xE75F;" FontSize="16" />
                             </Button>
-                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="New call" AutomationProperties.Name="New call"
+                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.newCall')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.newCall')}"
                                     Click="CallsNew_Click">
                                 <Grid>
                                     <FontIcon Glyph="&#xE717;" FontSize="16" />
@@ -1273,9 +1273,9 @@
 
                     <StackPanel Grid.Row="1">
                         <AutoSuggestBox x:Name="SearchBox" Margin="16,0,16,8"
-                                        PlaceholderText="Search or start a new chat"
+                                        PlaceholderText="{x:Bind helpers:Loc.T('text.searchOrStartANewChat')}"
                                         QueryIcon="Find"
-                                        AutomationProperties.Name="Search chats"
+                                        AutomationProperties.Name="{x:Bind helpers:Loc.T('text.searchChats')}"
                                         TextChanged="Search_TextChanged" />
                         <!-- All · Unread · Favourites · ⌄ (Groups), like WhatsApp for Windows (MainWindow.ChatMenu.cs). -->
                         <StackPanel x:Name="FilterChips" Orientation="Horizontal" Spacing="8" Margin="16,0,16,8" />
@@ -1289,11 +1289,11 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <Button Width="34" Height="34" Padding="0" CornerRadius="17" BorderThickness="0" VerticalAlignment="Center"
-                                    Background="{ThemeResource ChatAccentBrush}" Click="MiniPlay_Click" AutomationProperties.Name="Play or pause">
+                                    Background="{ThemeResource ChatAccentBrush}" Click="MiniPlay_Click" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.playOrPause')}">
                                 <FontIcon x:Name="MiniPlayIcon" Glyph="&#xE769;" FontSize="14" Foreground="White" />
                             </Button>
                             <Grid Grid.Column="1" Background="Transparent" Tapped="MiniOpen_Tapped" helpers:HandCursor.On="True" VerticalAlignment="Center" RowSpacing="3"
-                                  ToolTipService.ToolTip="Go to message">
+                                  ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.goToMessage')}">
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
@@ -1308,11 +1308,11 @@
                                              Foreground="{ThemeResource ChatAccentBrush}" />
                             </Grid>
                             <Button Grid.Column="2" Style="{StaticResource IconButtonStyle}" Click="MiniRate_Click" VerticalAlignment="Center"
-                                    ToolTipService.ToolTip="Playback speed" AutomationProperties.Name="Playback speed">
+                                    ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.playbackSpeed')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.playbackSpeed')}">
                                 <TextBlock x:Name="MiniRate" Text="1×" FontSize="12" FontWeight="SemiBold" />
                             </Button>
                             <Button Grid.Column="3" Style="{StaticResource IconButtonStyle}" Click="MiniClose_Click" VerticalAlignment="Center"
-                                    ToolTipService.ToolTip="Stop" AutomationProperties.Name="Stop voice message">
+                                    ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.stop')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.stopVoiceMessage')}">
                                 <FontIcon Glyph="&#xE711;" FontSize="12" />
                             </Button>
                         </Grid>
@@ -1407,7 +1407,7 @@
                             </Button.Resources>
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <FontIcon Glyph="&#xF3B1;" FontSize="14" />
-                                <TextBlock Text="Log out" />
+                                <TextBlock Text="{x:Bind helpers:Loc.T('text.logOut')}" />
                             </StackPanel>
                         </Button>
                     </StackPanel>
@@ -1464,8 +1464,8 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
-                        <AutoSuggestBox x:Name="CallsSearch" Margin="16,0,16,8" PlaceholderText="Search name or number" QueryIcon="Find"
-                                        AutomationProperties.Name="Search calls" TextChanged="CallsSearch_TextChanged" />
+                        <AutoSuggestBox x:Name="CallsSearch" Margin="16,0,16,8" PlaceholderText="{x:Bind helpers:Loc.T('text.searchNameOrNumber')}" QueryIcon="Find"
+                                        AutomationProperties.Name="{x:Bind helpers:Loc.T('text.searchCalls')}" TextChanged="CallsSearch_TextChanged" />
                         <ListView x:Name="CallsList" Grid.Row="1" Margin="4,0,0,0" Padding="0,0,6,0" SelectionMode="Single"
                                   SingleSelectionFollowsFocus="False" ItemTemplate="{StaticResource CallRowTemplate}"
                                   SelectionChanged="CallsList_SelectionChanged">
@@ -1478,14 +1478,14 @@
                             <ListView.Header>
                                 <StackPanel Margin="0,0,0,2">
                                     <Grid x:Name="CallsFavouritesHeader" Margin="12,6,2,6">
-                                        <TextBlock Text="Favourites" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                        <Button x:Name="FavouritesViewAll" Content="View all" HorizontalAlignment="Right" Padding="14,5" CornerRadius="16"
+                                        <TextBlock Text="{x:Bind helpers:Loc.T('text.favourites')}" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        <Button x:Name="FavouritesViewAll" Content="{x:Bind helpers:Loc.T('text.viewAll')}" HorizontalAlignment="Right" Padding="14,5" CornerRadius="16"
                                                 Background="Transparent" Foreground="{ThemeResource ChatAccentTextBrush}" FontWeight="SemiBold"
                                                 Click="FavouritesViewAll_Click" />
                                     </Grid>
                                     <!-- Your favourites (or "Add favourite"), built in code. -->
                                     <StackPanel x:Name="CallsFavourites" />
-                                    <TextBlock x:Name="CallsRecentTitle" Text="Recent" FontSize="15" FontWeight="SemiBold" Margin="12,18,0,6" />
+                                    <TextBlock x:Name="CallsRecentTitle" Text="{x:Bind helpers:Loc.T('text.recent')}" FontSize="15" FontWeight="SemiBold" Margin="12,18,0,6" />
                                 </StackPanel>
                             </ListView.Header>
                         </ListView>
@@ -1500,8 +1500,8 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
-                        <AutoSuggestBox x:Name="ChannelsSearch" Margin="16,0,16,8" PlaceholderText="Search channels" QueryIcon="Find"
-                                        AutomationProperties.Name="Search channels" TextChanged="ChannelsSearch_TextChanged" />
+                        <AutoSuggestBox x:Name="ChannelsSearch" Margin="16,0,16,8" PlaceholderText="{x:Bind helpers:Loc.T('text.searchChannels')}" QueryIcon="Find"
+                                        AutomationProperties.Name="{x:Bind helpers:Loc.T('text.searchChannels')}" TextChanged="ChannelsSearch_TextChanged" />
                         <ScrollViewer x:Name="ChannelsScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto">
                             <StackPanel x:Name="ChannelRows" Margin="4,0,6,12" />
                         </ScrollViewer>
@@ -1520,19 +1520,19 @@
                         </Grid.RowDefinitions>
                         <Grid Padding="8,4,8,0">
                             <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Button Style="{StaticResource IconButtonStyle}" Click="CallsSubBack_Click" ToolTipService.ToolTip="Back"
-                                        AutomationProperties.Name="Back">
+                                <Button Style="{StaticResource IconButtonStyle}" Click="CallsSubBack_Click" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.back')}"
+                                        AutomationProperties.Name="{x:Bind helpers:Loc.T('text.back')}">
                                     <FontIcon Glyph="&#xE72B;" FontSize="15" />
                                 </Button>
                                 <TextBlock x:Name="CallsSubTitle" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </StackPanel>
                             <StackPanel x:Name="FavouritesActions" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="2" Visibility="Collapsed">
                                 <ToggleButton x:Name="FavouritesEdit" Width="40" Height="36" Padding="0" BorderThickness="0" Background="Transparent"
-                                              ToolTipService.ToolTip="Edit" AutomationProperties.Name="Edit favourites"
+                                              ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.edit')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.editFavourites')}"
                                               Checked="FavouritesEdit_Changed" Unchecked="FavouritesEdit_Changed">
                                     <FontIcon Glyph="&#xE70F;" FontSize="15" />
                                 </ToggleButton>
-                                <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Add favourite" AutomationProperties.Name="Add favourite"
+                                <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.addFavourite')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.addFavourite')}"
                                         Click="FavouritesAdd_Click">
                                     <FontIcon Glyph="&#xE710;" FontSize="15" />
                                 </Button>
@@ -1541,9 +1541,9 @@
 
                         <!-- A number that isn't saved: type or tap it, then call. -->
                         <StackPanel x:Name="CallsNumberPage" Grid.Row="1" Visibility="Collapsed" Padding="16,4,16,16" Spacing="14">
-                            <TextBox x:Name="CallNumberBox" PlaceholderText="Phone number" FontSize="16" InputScope="TelephoneNumber"
+                            <TextBox x:Name="CallNumberBox" PlaceholderText="{x:Bind helpers:Loc.T('text.phoneNumber')}" FontSize="16" InputScope="TelephoneNumber"
                                      TextChanged="CallNumberBox_TextChanged" />
-                            <TextBlock Text="Enter a phone number with its country code to start a call" TextWrapping="Wrap" TextAlignment="Center"
+                            <TextBlock Text="{x:Bind helpers:Loc.T('text.enterAPhoneNumberWithIts')}" TextWrapping="Wrap" TextAlignment="Center"
                                        FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             <Grid x:Name="CallNumberPad" MaxWidth="340">
                                 <Grid.ColumnDefinitions>
@@ -1567,14 +1567,14 @@
                                         Click="CallNumberVoice_Click">
                                     <StackPanel Orientation="Horizontal" Spacing="8">
                                         <FontIcon Glyph="&#xE717;" FontSize="14" />
-                                        <TextBlock Text="Voice call" />
+                                        <TextBlock Text="{x:Bind helpers:Loc.T('text.voiceCall')}" />
                                     </StackPanel>
                                 </Button>
                                 <Button x:Name="CallNumberVideo" Grid.Column="1" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"
                                         IsEnabled="False" Click="CallNumberVideo_Click">
                                     <StackPanel Orientation="Horizontal" Spacing="8">
                                         <FontIcon Glyph="&#xE714;" FontSize="14" />
-                                        <TextBlock Text="Video call" />
+                                        <TextBlock Text="{x:Bind helpers:Loc.T('text.videoCall')}" />
                                     </StackPanel>
                                 </Button>
                             </Grid>
@@ -1588,11 +1588,11 @@
                                 <RowDefinition Height="*" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
-                            <AutoSuggestBox x:Name="CallsPickSearch" Margin="16,4,16,8" PlaceholderText="Search name or number" QueryIcon="Find"
-                                            AutomationProperties.Name="Search people" TextChanged="CallsPickSearch_TextChanged" />
+                            <AutoSuggestBox x:Name="CallsPickSearch" Margin="16,4,16,8" PlaceholderText="{x:Bind helpers:Loc.T('text.searchNameOrNumber')}" QueryIcon="Find"
+                                            AutomationProperties.Name="{x:Bind helpers:Loc.T('text.searchPeople')}" TextChanged="CallsPickSearch_TextChanged" />
                             <Border x:Name="CallsPickNote" Grid.Row="1" Margin="16,0,16,8" Padding="14,10" CornerRadius="8" Visibility="Collapsed"
                                     Background="{ThemeResource LayerFillColorAltBrush}">
-                                <TextBlock Text="Add as many people or groups as you want. Only you can see who's on your lists." TextWrapping="Wrap"
+                                <TextBlock Text="{x:Bind helpers:Loc.T('text.addAsManyPeopleOrGroups')}" TextWrapping="Wrap"
                                            FontSize="13" />
                             </Border>
                             <ListView x:Name="CallsPickList" Grid.Row="2" Margin="4,0,0,0" Padding="0,0,6,0" SelectionMode="None" IsItemClickEnabled="True"
@@ -1600,7 +1600,7 @@
                                       SelectionChanged="CallsPickList_SelectionChanged" />
                             <TextBlock x:Name="CallsPickEmpty" Grid.Row="2" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Top"
                                        Margin="0,60,0,0" Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsHitTestVisible="False" />
-                            <Button x:Name="CallsPickDone" Grid.Row="3" Visibility="Collapsed" Content="Add to Favourites" Style="{StaticResource AccentButtonStyle}"
+                            <Button x:Name="CallsPickDone" Grid.Row="3" Visibility="Collapsed" Content="{x:Bind helpers:Loc.T('text.addToFavourites')}" Style="{StaticResource AccentButtonStyle}"
                                     HorizontalAlignment="Stretch" Margin="16,8,16,16" Click="CallsPickDone_Click" />
                         </Grid>
 
@@ -1618,14 +1618,14 @@
                         </Grid.RowDefinitions>
                         <Grid Padding="8,4,8,0">
                             <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Button Style="{StaticResource IconButtonStyle}" Click="NewChatBack_Click" ToolTipService.ToolTip="Back"
-                                        AutomationProperties.Name="Back">
+                                <Button Style="{StaticResource IconButtonStyle}" Click="NewChatBack_Click" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.back')}"
+                                        AutomationProperties.Name="{x:Bind helpers:Loc.T('text.back')}">
                                     <FontIcon Glyph="&#xE72B;" FontSize="15" />
                                 </Button>
-                                <TextBlock x:Name="NewChatTitle" Text="New chat" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <TextBlock x:Name="NewChatTitle" Text="{x:Bind helpers:Loc.T('text.newChat')}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </StackPanel>
                             <Button x:Name="NewChatDialpad" Style="{StaticResource IconButtonStyle}" HorizontalAlignment="Right"
-                                    Click="NewChatDialpad_Click" ToolTipService.ToolTip="Phone number" AutomationProperties.Name="Phone number">
+                                    Click="NewChatDialpad_Click" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.phoneNumber')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.phoneNumber')}">
                                 <FontIcon Glyph="&#xE75F;" FontSize="16" />
                             </Button>
                         </Grid>
@@ -1638,8 +1638,8 @@
                                 <RowDefinition Height="*" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
-                            <AutoSuggestBox x:Name="NewChatSearch" Margin="16,4,16,8" PlaceholderText="Search name or number" QueryIcon="Find"
-                                            AutomationProperties.Name="Search contacts" TextChanged="NewChatSearch_TextChanged" />
+                            <AutoSuggestBox x:Name="NewChatSearch" Margin="16,4,16,8" PlaceholderText="{x:Bind helpers:Loc.T('text.searchNameOrNumber')}" QueryIcon="Find"
+                                            AutomationProperties.Name="{x:Bind helpers:Loc.T('text.searchContacts')}" TextChanged="NewChatSearch_TextChanged" />
                             <StackPanel x:Name="GroupChipsArea" Grid.Row="1" Visibility="Collapsed">
                                 <controls:WrapPanel x:Name="GroupChips" Margin="20,4,16,8" HorizontalSpacing="14" VerticalSpacing="8" />
                                 <Rectangle x:Name="GroupChipsDivider" Height="1" Margin="20,4,20,0" Visibility="Collapsed"
@@ -1656,7 +1656,7 @@
                                                     <Ellipse Fill="{ThemeResource ChatAccentBrush}" />
                                                     <FontIcon Glyph="&#xE902;" FontSize="20" Foreground="#0B141A" />
                                                 </Grid>
-                                                <TextBlock Text="New group" FontSize="15" VerticalAlignment="Center" />
+                                                <TextBlock Text="{x:Bind helpers:Loc.T('text.newGroup')}" FontSize="15" VerticalAlignment="Center" />
                                             </StackPanel>
                                         </Button>
                                         <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="12,8" BorderThickness="0"
@@ -1666,7 +1666,7 @@
                                                     <Ellipse Fill="{ThemeResource ChatAccentBrush}" />
                                                     <FontIcon Glyph="&#xE8FA;" FontSize="20" Foreground="#0B141A" />
                                                 </Grid>
-                                                <TextBlock Text="New contact" FontSize="15" VerticalAlignment="Center" />
+                                                <TextBlock Text="{x:Bind helpers:Loc.T('text.newContact')}" FontSize="15" VerticalAlignment="Center" />
                                             </StackPanel>
                                         </Button>
                                         <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="12,8" BorderThickness="0"
@@ -1677,8 +1677,8 @@
                                                                      Source="{x:Bind ViewModel.SelfAvatarPath, Mode=OneWay}" Size="48" />
                                                 </controls:Redact>
                                                 <StackPanel VerticalAlignment="Center" Spacing="1">
-                                                    <TextBlock FontSize="15"><Run Text="{x:Bind ViewModel.SelfName, Mode=OneWay}" /><Run Text=" (You)" /></TextBlock>
-                                                    <TextBlock Text="Message yourself" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                    <TextBlock FontSize="15"><Run Text="{x:Bind ViewModel.SelfName, Mode=OneWay}" /><Run Text="{x:Bind helpers:Loc.T('text.youInParentheses')}" /></TextBlock>
+                                                    <TextBlock Text="{x:Bind helpers:Loc.T('text.messageYourself')}" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                                 </StackPanel>
                                             </StackPanel>
                                         </Button>
@@ -1697,15 +1697,15 @@
                             <TextBlock x:Name="NewChatEmpty" Grid.Row="2" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom"
                                        Margin="0,0,0,120" Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsHitTestVisible="False" />
                             <!-- Group members picked: on to the group's name (a button like Chat and Save). -->
-                            <Button x:Name="GroupNext" Grid.Row="3" Visibility="Collapsed" Content="Next" Style="{StaticResource AccentButtonStyle}"
+                            <Button x:Name="GroupNext" Grid.Row="3" Visibility="Collapsed" Content="{x:Bind helpers:Loc.T('text.next')}" Style="{StaticResource AccentButtonStyle}"
                                     HorizontalAlignment="Stretch" Margin="16,8,16,16" Click="GroupNext_Click" />
                         </Grid>
 
                         <!-- A number you haven't saved: type or tap it, then Chat. -->
                         <StackPanel x:Name="NewChatNumberPage" Grid.Row="1" Visibility="Collapsed" Padding="16,4,16,16" Spacing="14">
-                            <TextBox x:Name="NumberBox" PlaceholderText="Phone number" FontSize="16" InputScope="TelephoneNumber"
+                            <TextBox x:Name="NumberBox" PlaceholderText="{x:Bind helpers:Loc.T('text.phoneNumber')}" FontSize="16" InputScope="TelephoneNumber"
                                      TextChanged="NumberBox_TextChanged" KeyDown="NumberBox_KeyDown" />
-                            <TextBlock Text="Enter a phone number with its country code to start a chat" TextWrapping="Wrap" TextAlignment="Center"
+                            <TextBlock Text="{x:Bind helpers:Loc.T('text.enterAPhoneNumberWithItsx')}" TextWrapping="Wrap" TextAlignment="Center"
                                        FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             <Grid x:Name="NumberPad" MaxWidth="340">
                                 <Grid.ColumnDefinitions>
@@ -1720,35 +1720,35 @@
                                     <RowDefinition />
                                 </Grid.RowDefinitions>
                             </Grid>
-                            <Button x:Name="NumberChat" Content="Chat" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"
+                            <Button x:Name="NumberChat" Content="{x:Bind helpers:Loc.T('text.chat')}" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"
                                     IsEnabled="False" Click="NumberChat_Click" />
                         </StackPanel>
 
                         <!-- New contact: saved to WhatsApp (and the phone's address book, if asked). -->
                         <StackPanel x:Name="NewChatContactPage" Grid.Row="1" Visibility="Collapsed" Padding="16,8,16,16" Spacing="14">
-                            <TextBox x:Name="NewContactFirst" Header="First name" TextChanged="NewContact_TextChanged" />
-                            <TextBox x:Name="NewContactLast" Header="Last name" />
+                            <TextBox x:Name="NewContactFirst" Header="{x:Bind helpers:Loc.T('text.firstName')}" TextChanged="NewContact_TextChanged" />
+                            <TextBox x:Name="NewContactLast" Header="{x:Bind helpers:Loc.T('text.lastName')}" />
                             <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="96" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="NewContactCode" Header="Country" PlaceholderText="Code" TextChanged="NewContact_TextChanged" />
-                                <TextBox x:Name="NewContactPhone" Grid.Column="1" Header="Phone" InputScope="TelephoneNumber"
+                                <TextBox x:Name="NewContactCode" Header="{x:Bind helpers:Loc.T('text.country')}" PlaceholderText="{x:Bind helpers:Loc.T('text.code')}" TextChanged="NewContact_TextChanged" />
+                                <TextBox x:Name="NewContactPhone" Grid.Column="1" Header="{x:Bind helpers:Loc.T('text.phone')}" InputScope="TelephoneNumber"
                                          TextChanged="NewContact_TextChanged" />
                             </Grid>
-                            <ToggleSwitch x:Name="NewContactSync" Header="Sync contact to phone" OffContent="Off" OnContent="On" />
-                            <TextBlock Text="When on, this contact is also added to your phone's address book." TextWrapping="Wrap" FontSize="13"
+                            <ToggleSwitch x:Name="NewContactSync" Header="{x:Bind helpers:Loc.T('text.syncContactToPhone')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" />
+                            <TextBlock Text="{x:Bind helpers:Loc.T('text.whenOnThisContactIsAlso')}" TextWrapping="Wrap" FontSize="13"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="0,-8,0,0" />
-                            <Button x:Name="NewContactSave" Content="Save" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"
+                            <Button x:Name="NewContactSave" Content="{x:Bind helpers:Loc.T('text.save')}" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"
                                     IsEnabled="False" Click="NewContactSave_Click" />
                         </StackPanel>
 
                         <!-- New group: its name, then create. -->
                         <StackPanel x:Name="NewChatSubjectPage" Grid.Row="1" Visibility="Collapsed" Padding="16,8,16,16" Spacing="14">
-                            <TextBox x:Name="GroupSubject" Header="Group name" MaxLength="100" TextChanged="GroupSubject_TextChanged" />
+                            <TextBox x:Name="GroupSubject" Header="{x:Bind helpers:Loc.T('text.groupName')}" MaxLength="100" TextChanged="GroupSubject_TextChanged" />
                             <TextBlock x:Name="GroupSubjectMembers" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <Button x:Name="GroupCreate" Content="Create group" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"
+                            <Button x:Name="GroupCreate" Content="{x:Bind helpers:Loc.T('text.createGroup')}" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"
                                     IsEnabled="False" Click="GroupCreate_Click" />
                         </StackPanel>
                     </Grid>
@@ -1772,13 +1772,13 @@
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
                             <StackPanel Orientation="Horizontal" Spacing="12" Padding="8,0,0,0" VerticalAlignment="Center">
-                                <Button Style="{StaticResource IconButtonStyle}" Click="AttachSheetClose_Click" ToolTipService.ToolTip="Close (Esc)"
-                                        AutomationProperties.Name="Close">
+                                <Button Style="{StaticResource IconButtonStyle}" Click="AttachSheetClose_Click" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.closeEsc')}"
+                                        AutomationProperties.Name="{x:Bind helpers:Loc.T('text.close')}">
                                     <FontIcon Glyph="&#xE711;" FontSize="15" />
                                 </Button>
-                                <TextBlock x:Name="ContactsTitle" Text="Send contacts" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <TextBlock x:Name="ContactsTitle" Text="{x:Bind helpers:Loc.T('text.sendContacts')}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </StackPanel>
-                            <TextBox x:Name="ContactSearch" Grid.Row="1" Margin="16,4,16,8" PlaceholderText="Search name or number"
+                            <TextBox x:Name="ContactSearch" Grid.Row="1" Margin="16,4,16,8" PlaceholderText="{x:Bind helpers:Loc.T('text.searchNameOrNumber')}"
                                      Padding="38,6,12,6" TextChanged="ContactSearch_TextChanged" />
                             <FontIcon Grid.Row="1" Glyph="&#xE721;" FontSize="14" HorizontalAlignment="Left" Margin="30,0,0,4"
                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsHitTestVisible="False" />
@@ -1820,7 +1820,7 @@
                                 <TextBlock x:Name="ContactsPicked" VerticalAlignment="Center" Margin="0,0,80,0" TextTrimming="CharacterEllipsis" FontSize="15" />
                                 <Button x:Name="ContactsSend" Style="{StaticResource SendFabStyle}" HorizontalAlignment="Right"
                                         VerticalAlignment="Center" IsEnabled="False"
-                                        ToolTipService.ToolTip="Send" AutomationProperties.Name="Send contacts" Click="ContactsSend_Click" />
+                                        ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.send')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.sendContacts')}" Click="ContactsSend_Click" />
                             </Grid>
                         </Grid>
 
@@ -1834,28 +1834,28 @@
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
                             <StackPanel Orientation="Horizontal" Spacing="12" Padding="8,0,0,0" VerticalAlignment="Center">
-                                <Button Style="{StaticResource IconButtonStyle}" Click="AttachSheetClose_Click" ToolTipService.ToolTip="Close (Esc)"
-                                        AutomationProperties.Name="Close">
+                                <Button Style="{StaticResource IconButtonStyle}" Click="AttachSheetClose_Click" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.closeEsc')}"
+                                        AutomationProperties.Name="{x:Bind helpers:Loc.T('text.close')}">
                                     <FontIcon Glyph="&#xE711;" FontSize="15" />
                                 </Button>
-                                <TextBlock Text="Create poll" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <TextBlock Text="{x:Bind helpers:Loc.T('text.createPoll')}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </StackPanel>
                             <ScrollViewer Grid.Row="1" Padding="24,4,24,8">
                                 <StackPanel Spacing="6">
-                                    <TextBlock Text="Question" FontSize="16" FontWeight="SemiBold" Margin="0,6,0,0" />
+                                    <TextBlock Text="{x:Bind helpers:Loc.T('text.question')}" FontSize="16" FontWeight="SemiBold" Margin="0,6,0,0" />
                                     <Grid ColumnSpacing="4">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBox x:Name="PollQuestion" Style="{StaticResource UnderlineTextBoxStyle}" PlaceholderText="Ask question"
+                                        <TextBox x:Name="PollQuestion" Style="{StaticResource UnderlineTextBoxStyle}" PlaceholderText="{x:Bind helpers:Loc.T('text.askQuestion')}"
                                                  MaxLength="255" TextWrapping="Wrap" TextChanged="PollInput_Changed" />
                                         <Button Grid.Column="1" Style="{StaticResource IconButtonStyle}" Tag="{x:Bind PollQuestion}"
-                                                Click="PollEmoji_Click" ToolTipService.ToolTip="Emoji" AutomationProperties.Name="Emoji">
+                                                Click="PollEmoji_Click" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.emoji')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.emoji')}">
                                             <FontIcon Glyph="&#xE76E;" FontSize="17" />
                                         </Button>
                                     </Grid>
-                                    <TextBlock Text="Options" FontSize="16" FontWeight="SemiBold" Margin="0,18,0,0" />
+                                    <TextBlock Text="{x:Bind helpers:Loc.T('text.options')}" FontSize="16" FontWeight="SemiBold" Margin="0,18,0,0" />
                                     <!-- Drag an option by its handle to reorder; a new box appears as the last one fills. -->
                                     <ListView x:Name="PollOptionsList" SelectionMode="None" CanReorderItems="True" CanDragItems="True" AllowDrop="True"
                                               ItemsSource="{x:Bind PollOptions}" Padding="0" Margin="-12,0,-12,0">
@@ -1873,30 +1873,30 @@
                                                         <ColumnDefinition Width="Auto" />
                                                         <ColumnDefinition Width="Auto" />
                                                     </Grid.ColumnDefinitions>
-                                                    <TextBox Style="{StaticResource UnderlineTextBoxStyle}" PlaceholderText="Add text" MaxLength="100"
+                                                    <TextBox Style="{StaticResource UnderlineTextBoxStyle}" PlaceholderText="{x:Bind helpers:Loc.T('text.addText')}" MaxLength="100"
                                                              Text="{x:Bind Text, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                              TextChanged="PollInput_Changed" LostFocus="PollOption_LostFocus" />
                                                     <Button Grid.Column="1" Style="{StaticResource IconButtonStyle}" Click="PollEmoji_Click"
-                                                            ToolTipService.ToolTip="Emoji" AutomationProperties.Name="Emoji">
+                                                            ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.emoji')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.emoji')}">
                                                         <FontIcon Glyph="&#xE76E;" FontSize="17" />
                                                     </Button>
                                                     <FontIcon Grid.Column="2" Glyph="&#xE700;" FontSize="14" Width="28"
                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                              ToolTipService.ToolTip="Drag to reorder" />
+                                                              ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.dragToReorder')}" />
                                                 </Grid>
                                             </DataTemplate>
                                         </ListView.ItemTemplate>
                                     </ListView>
                                     <Grid Margin="0,20,0,0">
-                                        <TextBlock Text="Allow multiple answers" FontSize="15" VerticalAlignment="Center" />
+                                        <TextBlock Text="{x:Bind helpers:Loc.T('text.allowMultipleAnswers')}" FontSize="15" VerticalAlignment="Center" />
                                         <ToggleSwitch x:Name="PollMultiple" IsOn="True" OnContent="" OffContent="" MinWidth="0" HorizontalAlignment="Right" />
                                     </Grid>
                                     <Grid>
-                                        <TextBlock Text="Hide voter names" FontSize="15" VerticalAlignment="Center" />
+                                        <TextBlock Text="{x:Bind helpers:Loc.T('text.hideVoterNames')}" FontSize="15" VerticalAlignment="Center" />
                                         <ToggleSwitch x:Name="PollHideVoters" OnContent="" OffContent="" MinWidth="0" HorizontalAlignment="Right" />
                                     </Grid>
                                     <Grid>
-                                        <TextBlock Text="Set end time" FontSize="15" VerticalAlignment="Center" />
+                                        <TextBlock Text="{x:Bind helpers:Loc.T('text.setEndTime')}" FontSize="15" VerticalAlignment="Center" />
                                         <ToggleSwitch x:Name="PollEnds" OnContent="" OffContent="" MinWidth="0" HorizontalAlignment="Right"
                                                       Toggled="PollEnds_Toggled" />
                                     </Grid>
@@ -1908,7 +1908,7 @@
                                 </StackPanel>
                             </ScrollViewer>
                             <Button x:Name="PollSend" Grid.Row="2" Style="{StaticResource SendFabStyle}" HorizontalAlignment="Right" Margin="0,4,20,20"
-                                    IsEnabled="False" ToolTipService.ToolTip="Send" AutomationProperties.Name="Send poll" Click="PollSend_Click" />
+                                    IsEnabled="False" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.send')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.sendPoll')}" Click="PollSend_Click" />
                         </Grid>
                     </Grid>
 
@@ -1920,9 +1920,9 @@
                         <Viewbox Width="64" Height="64">
                             <PathIcon Foreground="{ThemeResource TextFillColorTertiaryBrush}" Data="F0 M1.82,10.89 A7.0,7.0 0 1 1 4.93,13.89 Q3.3,14.5 1.5,14.8 Q2.3,13.3 1.82,10.89 Z M3.23,10.82 A5.75,5.75 0 1 1 4.95,12.48 Q3.9,13.2 3.1,13.5 Q3.3,12.4 3.23,10.82 Z M9.05,7.60 A1.05,1.05 0 1 1 6.95,7.60 A1.05,1.05 0 1 1 9.05,7.60 Z M10.28,4.68 A3.7,3.7 0 0 1 10.28,10.52 L9.60,9.65 A2.6,2.6 0 0 0 9.60,5.55 Z M5.72,10.52 A3.7,3.7 0 0 1 5.72,4.68 L6.40,5.55 A2.6,2.6 0 0 0 6.40,9.65 Z" />
                         </Viewbox>
-                        <TextBlock Text="Discover channels" FontSize="28" HorizontalAlignment="Center" TextAlignment="Center"
+                        <TextBlock Text="{x:Bind helpers:Loc.T('text.discoverChannels')}" FontSize="28" HorizontalAlignment="Center" TextAlignment="Center"
                                    TextWrapping="Wrap" Margin="0,14,0,0" />
-                        <TextBlock Text="Entertainment, sports, news, lifestyle, people and more. Follow the channels that interest you."
+                        <TextBlock Text="{x:Bind helpers:Loc.T('text.entertainmentSportsNewsLifestylePeopleAnd')}"
                                    HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="560"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
@@ -1937,14 +1937,14 @@
                             <PathIcon Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                                       Data="F0 M14.55,3.41 A8.0,8.0 0 0 1 14.55,12.59 L13.49,11.84 A6.7,6.7 0 0 0 13.49,4.16 Z M12.59,14.55 A8.0,8.0 0 0 1 3.41,14.55 L4.16,13.49 A6.7,6.7 0 0 0 11.84,13.49 Z M1.45,12.59 A8.0,8.0 0 0 1 1.45,3.41 L2.51,4.16 A6.7,6.7 0 0 0 2.51,11.84 Z M3.41,1.45 A8.0,8.0 0 0 1 12.59,1.45 L11.84,2.51 A6.7,6.7 0 0 0 4.16,2.51 Z M8,3.4 A4.6,4.6 0 1 1 7.99,3.4 Z M8,4.7 A3.3,3.3 0 1 1 7.99,4.7 Z" />
                         </Viewbox>
-                        <TextBlock Text="Status updates" FontSize="28" HorizontalAlignment="Center" TextAlignment="Center"
+                        <TextBlock Text="{x:Bind helpers:Loc.T('text.statusUpdates')}" FontSize="28" HorizontalAlignment="Center" TextAlignment="Center"
                                    TextWrapping="Wrap" Margin="0,14,0,0" />
-                        <TextBlock Text="Photos, videos and text from your contacts that disappear after 24 hours." HorizontalAlignment="Center"
+                        <TextBlock Text="{x:Bind helpers:Loc.T('text.photosVideosAndTextFromYour')}" HorizontalAlignment="Center"
                                    TextAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,28">
                         <FontIcon Glyph="&#xE72E;" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock Text="Status updates are end-to-end encrypted" FontSize="13"
+                        <TextBlock Text="{x:Bind helpers:Loc.T('text.statusUpdatesAreEndToEnd')}" FontSize="13"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
                 </Grid>
@@ -1957,22 +1957,22 @@
                     <Grid x:Name="CallsIntro">
                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" Margin="24,0">
                             <FontIcon Glyph="&#xE717;" FontSize="64" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
-                            <TextBlock Text="Voice and video calling" FontSize="28" HorizontalAlignment="Center" TextAlignment="Center"
+                            <TextBlock Text="{x:Bind helpers:Loc.T('text.voiceAndVideoCalling')}" FontSize="28" HorizontalAlignment="Center" TextAlignment="Center"
                                        TextWrapping="Wrap" Margin="0,14,0,0" />
-                            <TextBlock Text="Call anyone on WhatsApp from this PC, with voice or video." HorizontalAlignment="Center"
+                            <TextBlock Text="{x:Bind helpers:Loc.T('text.callAnyoneOnWhatsAppFromThis')}" HorizontalAlignment="Center"
                                        TextAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             <StackPanel x:Name="CallsTiles" Orientation="Horizontal" Spacing="36" HorizontalAlignment="Center" Margin="0,24,0,0" />
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,28">
                             <FontIcon Glyph="&#xE72E;" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock Text="Your personal calls are end-to-end encrypted" FontSize="13"
+                            <TextBlock Text="{x:Bind helpers:Loc.T('text.yourPersonalCallsAreEndTo')}" FontSize="13"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
                     </Grid>
                     <!-- A person (or a call) picked: who, the buttons, and the calls with them. -->
                     <Grid x:Name="CallInfo" Visibility="Collapsed">
                         <Button Style="{StaticResource IconButtonStyle}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,10,10,0"
-                                Canvas.ZIndex="1" ToolTipService.ToolTip="Close" AutomationProperties.Name="Close" Click="CallInfoClose_Click">
+                                Canvas.ZIndex="1" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.close')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.close')}" Click="CallInfoClose_Click">
                             <FontIcon Glyph="&#xE711;" FontSize="13" />
                         </Button>
                         <ScrollViewer>
@@ -2041,20 +2041,20 @@
                         <!-- A channel: Follow (until you do), mute, and a menu (MainWindow.Channels.cs). -->
                         <StackPanel x:Name="ChannelHeaderButtons" Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
                                     Visibility="Collapsed">
-                            <Button x:Name="ChannelFollowButton" Content="Follow" Style="{StaticResource AccentButtonStyle}" Padding="16,5" CornerRadius="16"
+                            <Button x:Name="ChannelFollowButton" Content="{x:Bind helpers:Loc.T('text.follow')}" Style="{StaticResource AccentButtonStyle}" Padding="16,5" CornerRadius="16"
                                     Click="ChannelFollow_Click" />
-                            <Button x:Name="ChannelMuteButton" Style="{StaticResource IconButtonStyle}" AutomationProperties.Name="Mute"
+                            <Button x:Name="ChannelMuteButton" Style="{StaticResource IconButtonStyle}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.mute')}"
                                     Click="ChannelMute_Click">
                                 <FontIcon x:Name="ChannelMuteIcon" Glyph="&#xEA8F;" FontSize="16" />
                             </Button>
-                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="More" AutomationProperties.Name="More">
+                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.more')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.more')}">
                                 <FontIcon Glyph="&#xE712;" FontSize="16" />
                                 <Button.Flyout>
                                     <MenuFlyout Placement="BottomEdgeAlignedRight">
-                                        <MenuFlyoutItem Text="Close channel" Click="ChannelClose_Click">
+                                        <MenuFlyoutItem Text="{x:Bind helpers:Loc.T('text.closeChannel')}" Click="ChannelClose_Click">
                                             <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE711;" /></MenuFlyoutItem.Icon>
                                         </MenuFlyoutItem>
-                                        <MenuFlyoutItem x:Name="ChannelUnfollowItem" Text="Unfollow" Click="ChannelUnfollow_Click">
+                                        <MenuFlyoutItem x:Name="ChannelUnfollowItem" Text="{x:Bind helpers:Loc.T('text.unfollow')}" Click="ChannelUnfollow_Click">
                                             <MenuFlyoutItem.Icon><FontIcon Glyph="&#xF3B1;" /></MenuFlyoutItem.Icon>
                                         </MenuFlyoutItem>
                                     </MenuFlyout>
@@ -2062,16 +2062,16 @@
                             </Button>
                         </StackPanel>
                         <StackPanel x:Name="ChatHeaderButtons" Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Video call" AutomationProperties.Name="Video call"
+                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.videoCall')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.videoCall')}"
                                     Click="VideoCall_Click">
                                 <FontIcon Glyph="&#xE714;" FontSize="16" />
                             </Button>
-                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Voice call" AutomationProperties.Name="Voice call"
+                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.voiceCall')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.voiceCall')}"
                                     Click="VoiceCall_Click">
                                 <FontIcon Glyph="&#xE717;" FontSize="16" />
                             </Button>
                             <Rectangle Width="1" Height="18" Margin="6,0" VerticalAlignment="Center" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Search (Ctrl+F)" AutomationProperties.Name="Search in chat"
+                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.searchCtrlF')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.searchInChat')}"
                                     Click="SearchChat_Click">
                                 <Button.KeyboardAccelerators>
                                     <KeyboardAccelerator Modifiers="Control" Key="F" />
@@ -2101,7 +2101,7 @@
                             </FontIcon.RenderTransform>
                         </FontIcon>
                         <StackPanel Grid.Column="2" VerticalAlignment="Center">
-                            <TextBlock x:Name="PinnedTitle" Text="Pinned message" FontSize="12" Foreground="{ThemeResource ChatAccentTextBrush}" />
+                            <TextBlock x:Name="PinnedTitle" Text="{x:Bind helpers:Loc.T('text.pinnedMessage')}" FontSize="12" Foreground="{ThemeResource ChatAccentTextBrush}" />
                             <TextBlock Text="{x:Bind ViewModel.SelectedChat.PinnedMessagePreview, Mode=OneWay}" FontSize="13"
                                        TextTrimming="CharacterEllipsis" MaxLines="1" />
                         </StackPanel>
@@ -2121,7 +2121,7 @@
                                 <Border HorizontalAlignment="Center" MaxWidth="560" Padding="14,6" CornerRadius="8" Background="{ThemeResource DatePillBrush}">
                                     <RichTextBlock FontSize="12.5" TextWrapping="Wrap" TextAlignment="Center" LineHeight="19"
                                                    Foreground="{ThemeResource EncryptionNoticeBrush}" IsTextSelectionEnabled="False">
-                                        <Paragraph><InlineUIContainer><FontIcon Glyph="&#xE72E;" FontSize="11" Margin="0,0,6,-2" Foreground="{ThemeResource EncryptionNoticeBrush}" /></InlineUIContainer><Run Text="Messages and calls are end-to-end encrypted. Only people in this chat can read, listen to, or share them." /></Paragraph>
+                                        <Paragraph><InlineUIContainer><FontIcon Glyph="&#xE72E;" FontSize="11" Margin="0,0,6,-2" Foreground="{ThemeResource EncryptionNoticeBrush}" /></InlineUIContainer><Run Text="{x:Bind helpers:Loc.T('text.messagesAndCallsAreEndTo')}" /></Paragraph>
                                     </RichTextBlock>
                                 </Border>
                                 <Border HorizontalAlignment="Stretch" MaxWidth="430" Padding="28,26,28,24" CornerRadius="24" Background="{ThemeResource DatePillBrush}"
@@ -2151,7 +2151,7 @@
                                             </Button.Resources>
                                             <StackPanel Orientation="Horizontal" Spacing="10">
                                                 <FontIcon Glyph="&#xE8FA;" FontSize="16" Foreground="{ThemeResource ChatAccentTextBrush}" />
-                                                <TextBlock Text="Add members" FontWeight="SemiBold" Foreground="{ThemeResource ChatAccentTextBrush}" />
+                                                <TextBlock Text="{x:Bind helpers:Loc.T('text.addMembers')}" FontWeight="SemiBold" Foreground="{ThemeResource ChatAccentTextBrush}" />
                                             </StackPanel>
                                         </Button>
                                     </StackPanel>
@@ -2161,7 +2161,7 @@
                             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" Margin="0,4,0,8"
                                         Visibility="{x:Bind ViewModel.SelectedChat.LoadingOlder, Mode=OneWay}">
                                 <ProgressRing Width="16" Height="16" IsActive="{x:Bind ViewModel.SelectedChat.LoadingOlder, Mode=OneWay}" />
-                                <TextBlock Text="Loading older messages…" FontSize="12" Foreground="{ThemeResource MetaTextBrush}" />
+                                <TextBlock Text="{x:Bind helpers:Loc.T('text.loadingOlderMessages')}" FontSize="12" Foreground="{ThemeResource MetaTextBrush}" />
                             </StackPanel>
                             <Grid>
                                 <!-- Drag a message to the right to reply (MainWindow.Swipe.cs). -->
@@ -2194,7 +2194,7 @@
                     <Grid x:Name="JumpDown" Grid.Row="2" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,26,14" Visibility="Collapsed">
                         <Button Width="40" Height="40" CornerRadius="20" Padding="0" Click="JumpDown_Click"
                                 Background="{ThemeResource ComposerBrush}" BorderBrush="{ThemeResource PaneDividerBrush}" BorderThickness="1"
-                                ToolTipService.ToolTip="Jump to latest" AutomationProperties.Name="Jump to the latest message">
+                                ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.jumpToLatest')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.jumpToTheLatestMessage')}">
                             <FontIcon Glyph="&#xE70D;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </Button>
                         <InfoBadge x:Name="JumpDownBadge" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-8,-6,0"
@@ -2238,22 +2238,22 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Cancel (Esc)" AutomationProperties.Name="Cancel selection"
+                        <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.cancelEsc')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.cancelSelection')}"
                                 Click="SelectCancel_Click">
                             <FontIcon Glyph="&#xE711;" FontSize="14" />
                         </Button>
                         <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.SelectionText, Mode=OneWay}" VerticalAlignment="Center" Margin="6,0,0,0" />
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2">
-                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Copy" AutomationProperties.Name="Copy selected" Click="SelectCopy_Click">
+                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.copy')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.copySelected')}" Click="SelectCopy_Click">
                                 <FontIcon Glyph="&#xE8C8;" FontSize="16" />
                             </Button>
-                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Star" AutomationProperties.Name="Star selected" Click="SelectStar_Click">
+                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.star')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.starSelected')}" Click="SelectStar_Click">
                                 <FontIcon Glyph="&#xE734;" FontSize="16" />
                             </Button>
-                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Forward" AutomationProperties.Name="Forward selected" Click="SelectForward_Click">
+                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.forward')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.forwardSelected')}" Click="SelectForward_Click">
                                 <FontIcon Glyph="&#xE97A;" FontSize="16" RenderTransformOrigin="0.5,0.5"><FontIcon.RenderTransform><ScaleTransform ScaleX="-1" /></FontIcon.RenderTransform></FontIcon>
                             </Button>
-                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Delete" AutomationProperties.Name="Delete selected" Click="SelectDelete_Click">
+                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.delete')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.deleteSelected')}" Click="SelectDelete_Click">
                                 <FontIcon Glyph="&#xE74D;" FontSize="16" />
                             </Button>
                         </StackPanel>
@@ -2285,9 +2285,9 @@
                                                  Glyph="{x:Bind ViewModel.ReplyingToGlyph, Mode=OneWay}"
                                                  Thumb="{x:Bind ViewModel.ReplyingToThumb, Mode=OneWay}"
                                                  FromMe="{x:Bind ViewModel.ReplyingToFromMe, Mode=OneWay}"
-                                                 Tapped="ComposerQuote_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="Go to message" />
+                                                 Tapped="ComposerQuote_Tapped" helpers:HandCursor.On="True" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.goToMessage')}" />
                             <Button Grid.Column="1" Style="{StaticResource IconButtonStyle}" VerticalAlignment="Center"
-                                    ToolTipService.ToolTip="Cancel reply (Esc)" AutomationProperties.Name="Cancel reply"
+                                    ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.cancelReplyEsc')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.cancelReply')}"
                                     Click="CancelReply_Click">
                                 <FontIcon Glyph="&#xE711;" FontSize="14" />
                             </Button>
@@ -2335,7 +2335,7 @@
                                 </Grid>
                             </Border>
                             <Button Grid.Column="1" Style="{StaticResource IconButtonStyle}" VerticalAlignment="Center"
-                                    ToolTipService.ToolTip="Remove the preview" AutomationProperties.Name="Remove link preview" Click="LinkCardClose_Click">
+                                    ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.removeThePreview')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.removeLinkPreview')}" Click="LinkCardClose_Click">
                                 <FontIcon Glyph="&#xE711;" FontSize="14" />
                             </Button>
                         </Grid>
@@ -2349,27 +2349,27 @@
                                 <StackPanel Spacing="1">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
                                         <FontIcon Glyph="&#xE70F;" FontSize="12" Foreground="{ThemeResource ChatAccentTextBrush}" />
-                                        <TextBlock Text="Editing message" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource ChatAccentTextBrush}" />
+                                        <TextBlock Text="{x:Bind helpers:Loc.T('text.editingMessage')}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource ChatAccentTextBrush}" />
                                     </StackPanel>
                                     <TextBlock x:Name="EditBannerText" FontSize="13" TextTrimming="CharacterEllipsis" MaxLines="1"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 </StackPanel>
                             </Border>
                             <Button Grid.Column="1" Style="{StaticResource IconButtonStyle}" VerticalAlignment="Center"
-                                    ToolTipService.ToolTip="Cancel editing (Esc)" AutomationProperties.Name="Cancel editing" Click="CancelEdit_Click">
+                                    ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.cancelEditingEsc')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.cancelEditing')}" Click="CancelEdit_Click">
                                 <FontIcon Glyph="&#xE711;" FontSize="14" />
                             </Button>
                         </Grid>
                         <!-- + (attach menu), stickers and GIFs, emoji: WhatsApp's order. -->
                         <StackPanel Grid.Row="1" Orientation="Horizontal">
-                            <Button x:Name="AttachButton" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Attach"
-                                    AutomationProperties.Name="Attach" Click="Attach_Click">
+                            <Button x:Name="AttachButton" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.attach')}"
+                                    AutomationProperties.Name="{x:Bind helpers:Loc.T('text.attach')}" Click="Attach_Click">
                                 <FontIcon Glyph="&#xE710;" FontSize="17" />
                             </Button>
                             <!-- Stickers and GIFs (Controls/StickerPanel.cs). -->
-                            <Button x:Name="StickerButton" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Stickers and GIFs"
-                                    AutomationProperties.Name="Stickers and GIFs" Click="Stickers_Click" />
-                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Emoji" AutomationProperties.Name="Emoji"
+                            <Button x:Name="StickerButton" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.stickersAndGIFs')}"
+                                    AutomationProperties.Name="{x:Bind helpers:Loc.T('text.stickersAndGIFs')}" Click="Stickers_Click" />
+                            <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.emoji')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.emoji')}"
                                     Click="Emoji_Click">
                                 <FontIcon Glyph="&#xE76E;" FontSize="17" />
                             </Button>
@@ -2387,7 +2387,7 @@
                             </Grid.ColumnDefinitions>
                             <!-- Like WhatsApp: everything on the right, delete · time · waveform · pause · send. -->
                             <Button Grid.Column="1" Style="{StaticResource IconButtonStyle}" Click="RecordingDelete_Click" VerticalAlignment="Center"
-                                    ToolTipService.ToolTip="Delete (Esc)" AutomationProperties.Name="Delete recording">
+                                    ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.deleteEsc')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.deleteRecording')}">
                                 <FontIcon Glyph="&#xE74D;" FontSize="17" />
                             </Button>
                             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" Margin="4,0,8,0">
@@ -2396,17 +2396,17 @@
                             </StackPanel>
                             <controls:LiveWaveform x:Name="RecordingWave" Grid.Column="3" Margin="0,0,10,0" />
                             <Button x:Name="RecordingPause" Grid.Column="4" Style="{StaticResource IconButtonStyle}" Click="RecordingPause_Click"
-                                    VerticalAlignment="Center" ToolTipService.ToolTip="Pause" AutomationProperties.Name="Pause recording">
+                                    VerticalAlignment="Center" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.pause')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.pauseRecording')}">
                                 <FontIcon x:Name="RecordingPauseIcon" Glyph="&#xE769;" FontSize="16" Foreground="#F15C6D" />
                             </Button>
                             <Button x:Name="RecordingSend" Grid.Column="5" Style="{StaticResource SendFabStyle}" Margin="2,0,2,0"
-                                    Click="RecordingSend_Click" VerticalAlignment="Center" ToolTipService.ToolTip="Send (Enter)"
-                                    AutomationProperties.Name="Send voice message" />
+                                    Click="RecordingSend_Click" VerticalAlignment="Center" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.sendEnter')}"
+                                    AutomationProperties.Name="{x:Bind helpers:Loc.T('text.sendVoiceMessage')}" />
                         </Grid>
                         <TextBox x:Name="ComposerBox" Grid.Row="1" Grid.Column="2"
                                  PlaceholderText="{x:Bind ViewModel.ComposerPlaceholder}"
                                  IsEnabled="{x:Bind ViewModel.CanSend}"
-                                 AutomationProperties.Name="Message"
+                                 AutomationProperties.Name="{x:Bind helpers:Loc.T('text.message')}"
                                  VerticalAlignment="Center" TextWrapping="Wrap" AcceptsReturn="True" MaxHeight="140"
                                  BorderThickness="0" Background="Transparent" Padding="6"
                                  TextChanged="ComposerBox_TextChanged"
@@ -2424,17 +2424,17 @@
                         <Grid Grid.Row="1" Grid.Column="3">
                             <StackPanel x:Name="MicGroup" Orientation="Horizontal">
                                 <Button x:Name="MicButton" Style="{StaticResource IconButtonStyle}" Click="Mic_Click"
-                                        ToolTipService.ToolTip="Record a voice message" AutomationProperties.Name="Record a voice message">
+                                        ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.recordAVoiceMessage')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.recordAVoiceMessage')}">
                                     <FontIcon Glyph="&#xE720;" FontSize="17" />
                                 </Button>
                                 <!-- Which microphone records (MainWindow.Voice.cs): opens upwards. -->
                                 <Button x:Name="MicDeviceButton" Style="{StaticResource IconButtonStyle}" Width="22" MinWidth="22" Padding="0" Margin="-4,0,0,0"
-                                        Click="MicDevice_Click" ToolTipService.ToolTip="Choose microphone" AutomationProperties.Name="Choose microphone">
+                                        Click="MicDevice_Click" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.chooseMicrophone')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.chooseMicrophone')}">
                                     <FontIcon Glyph="&#xE70D;" FontSize="9" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 </Button>
                             </StackPanel>
                             <Button x:Name="SendButton" Style="{StaticResource SendFabStyle}" Width="40" Height="36" Visibility="Collapsed"
-                                    ToolTipService.ToolTip="Send" AutomationProperties.Name="Send" Click="Send_Click" />
+                                    ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.send')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.send')}" Click="Send_Click" />
                         </Grid>
                     </Grid>
 
@@ -2443,15 +2443,15 @@
                     <Grid Grid.RowSpan="4" Background="{ThemeResource ChatPaneBackgroundBrush}" Visibility="{x:Bind helpers:Ui.Collapsed(ViewModel.HasSelection), Mode=OneWay}">
                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" Margin="24,0">
                             <FontIcon Glyph="&#xE8BD;" FontSize="64" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
-                            <TextBlock Text="Start a chat" FontSize="28" HorizontalAlignment="Center" TextAlignment="Center"
+                            <TextBlock Text="{x:Bind helpers:Loc.T('text.startAChat')}" FontSize="28" HorizontalAlignment="Center" TextAlignment="Center"
                                        TextWrapping="Wrap" Margin="0,14,0,0" />
-                            <TextBlock Text="Pick a chat from the list, or start a new one."
+                            <TextBlock Text="{x:Bind helpers:Loc.T('text.pickAChatFromTheList')}"
                                        HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="560"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,28">
                             <FontIcon Glyph="&#xE72E;" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock Text="Your personal messages are end-to-end encrypted" FontSize="13"
+                            <TextBlock Text="{x:Bind helpers:Loc.T('text.yourPersonalMessagesAreEndTo')}" FontSize="13"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
                     </Grid>
@@ -2469,12 +2469,12 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
                         <Button Style="{StaticResource IconButtonStyle}" Margin="12,0,0,0" VerticalAlignment="Center"
-                                ToolTipService.ToolTip="Close (Esc)" AutomationProperties.Name="Close" Click="MediaComposerClose_Click">
+                                ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.closeEsc')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.close')}" Click="MediaComposerClose_Click">
                             <FontIcon Glyph="&#xE711;" FontSize="16" />
                         </Button>
                         <!-- HD or standard quality for the photos and videos (HD only when one is bigger than standard). -->
                         <Button x:Name="HdButton" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,20,0" Padding="10,3,10,4"
-                                CornerRadius="6" BorderThickness="1.5" Click="HdToggle_Click" AutomationProperties.Name="HD quality">
+                                CornerRadius="6" BorderThickness="1.5" Click="HdToggle_Click" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.hdQuality')}">
                             <TextBlock x:Name="HdLabel" Text="HD" FontSize="13" FontWeight="Bold" />
                         </Button>
                         <TextBlock x:Name="MediaComposerTitle" Margin="90,0" HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -2488,7 +2488,7 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="MediaCaptionBox" PlaceholderText="Type a message" TextWrapping="Wrap" AcceptsReturn="True"
+                                <TextBox x:Name="MediaCaptionBox" PlaceholderText="{x:Bind helpers:Loc.T('text.typeAMessage')}" TextWrapping="Wrap" AcceptsReturn="True"
                                          MaxHeight="120" BorderThickness="0" Background="Transparent" Padding="8,10,8,10"
                                          TextChanged="MediaCaption_TextChanged" PreviewKeyDown="MediaCaption_PreviewKeyDown">
                                     <TextBox.Resources>
@@ -2498,7 +2498,7 @@
                                     </TextBox.Resources>
                                 </TextBox>
                                 <Button x:Name="MediaCaptionEmoji" Grid.Column="1" Style="{StaticResource IconButtonStyle}" VerticalAlignment="Center"
-                                        ToolTipService.ToolTip="Emoji" AutomationProperties.Name="Emoji" Click="MediaCaptionEmoji_Click">
+                                        ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.emoji')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.emoji')}" Click="MediaCaptionEmoji_Click">
                                     <FontIcon Glyph="&#xE76E;" FontSize="17" />
                                 </Button>
                             </Grid>
@@ -2511,13 +2511,13 @@
                                     <StackPanel x:Name="MediaComposerStrip" Orientation="Horizontal" Spacing="10" />
                                     <Button Width="60" Height="60" Padding="0" CornerRadius="6" Background="Transparent"
                                             BorderBrush="{ThemeResource ControlStrongStrokeColorDefaultBrush}" BorderThickness="1"
-                                            ToolTipService.ToolTip="Add file" AutomationProperties.Name="Add file" Click="MediaComposerAdd_Click">
+                                            ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.addFile')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.addFile')}" Click="MediaComposerAdd_Click">
                                         <FontIcon Glyph="&#xE710;" FontSize="18" />
                                     </Button>
                                 </StackPanel>
                             </ScrollViewer>
                             <Button Style="{StaticResource SendFabStyle}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,24,0"
-                                    ToolTipService.ToolTip="Send" AutomationProperties.Name="Send" Click="MediaComposerSend_Click" />
+                                    ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.send')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.send')}" Click="MediaComposerSend_Click" />
                         </Grid>
                     </Grid>
 
@@ -2532,8 +2532,8 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
                         <StackPanel Orientation="Horizontal" Spacing="12" Padding="12,0,0,0" VerticalAlignment="Center">
-                            <Button Style="{StaticResource IconButtonStyle}" Click="AlbumViewClose_Click" ToolTipService.ToolTip="Close (Esc)"
-                                    AutomationProperties.Name="Close">
+                            <Button Style="{StaticResource IconButtonStyle}" Click="AlbumViewClose_Click" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.closeEsc')}"
+                                    AutomationProperties.Name="{x:Bind helpers:Loc.T('text.close')}">
                                 <FontIcon Glyph="&#xE711;" FontSize="16" />
                             </Button>
                             <StackPanel VerticalAlignment="Center">
@@ -2557,7 +2557,7 @@
                                 <Ellipse Fill="{ThemeResource ChatAccentBrush}" />
                                 <FontIcon Glyph="&#xE898;" FontSize="26" Foreground="White" />
                             </Grid>
-                            <TextBlock x:Name="DropTitle" Text="Drop files here" FontSize="20" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                            <TextBlock x:Name="DropTitle" Text="{x:Bind helpers:Loc.T('text.dropFilesHere')}" FontSize="20" FontWeight="SemiBold" HorizontalAlignment="Center" />
                             <TextBlock x:Name="DropDetail" FontSize="13" HorizontalAlignment="Center"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
@@ -2573,10 +2573,10 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
                     <StackPanel Orientation="Horizontal" Spacing="12" Padding="10,0,0,0" VerticalAlignment="Center">
-                        <Button Style="{StaticResource IconButtonStyle}" AutomationProperties.Name="Close" Click="InfoClose_Click">
+                        <Button Style="{StaticResource IconButtonStyle}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.close')}" Click="InfoClose_Click">
                             <FontIcon x:Name="InfoCloseIcon" Glyph="&#xE711;" FontSize="14" />
                         </Button>
-                        <TextBlock x:Name="InfoTitle" Text="Contact info" FontSize="16" VerticalAlignment="Center" />
+                        <TextBlock x:Name="InfoTitle" Text="{x:Bind helpers:Loc.T('text.contactInfo')}" FontSize="16" VerticalAlignment="Center" />
                     </StackPanel>
 
                     <!-- Contact info -->
@@ -2596,8 +2596,8 @@
                                 </controls:Redact>
                                 <!-- Groups: the pencil renames; the box and tick take the name's place. -->
                                 <Button x:Name="InfoNameEdit" Style="{StaticResource IconButtonStyle}" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                        Visibility="Collapsed" Click="InfoNameEdit_Click" ToolTipService.ToolTip="Rename group"
-                                        AutomationProperties.Name="Rename group">
+                                        Visibility="Collapsed" Click="InfoNameEdit_Click" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.renameGroup')}"
+                                        AutomationProperties.Name="{x:Bind helpers:Loc.T('text.renameGroup')}">
                                     <FontIcon Glyph="&#xE70F;" FontSize="15" />
                                 </Button>
                                 <Grid x:Name="InfoNameEditor" Visibility="Collapsed" ColumnSpacing="8">
@@ -2606,8 +2606,8 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <TextBox x:Name="GroupNameBox" MaxLength="100" FontSize="18" KeyDown="GroupNameBox_KeyDown" />
-                                    <Button Grid.Column="1" Style="{StaticResource IconButtonStyle}" Click="InfoNameSave_Click" ToolTipService.ToolTip="Save"
-                                            AutomationProperties.Name="Save group name">
+                                    <Button Grid.Column="1" Style="{StaticResource IconButtonStyle}" Click="InfoNameSave_Click" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.save')}"
+                                            AutomationProperties.Name="{x:Bind helpers:Loc.T('text.saveGroupName')}">
                                         <FontIcon Glyph="&#xE73E;" FontSize="15" />
                                     </Button>
                                 </Grid>
@@ -2635,7 +2635,7 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
-                        <TextBox x:Name="ChatStarredSearch" Margin="16,4,16,8" PlaceholderText="Search"
+                        <TextBox x:Name="ChatStarredSearch" Margin="16,4,16,8" PlaceholderText="{x:Bind helpers:Loc.T('text.search')}"
                                  Padding="38,6,12,6" TextChanged="ChatStarredSearch_TextChanged" />
                         <FontIcon Glyph="&#xE721;" FontSize="14" HorizontalAlignment="Left" Margin="30,0,0,4"
                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsHitTestVisible="False" />
@@ -2648,8 +2648,8 @@
                                 <Ellipse Fill="{ThemeResource ChatAccentBrush}" />
                                 <FontIcon Glyph="&#xE735;" FontSize="32" Foreground="White" />
                             </Grid>
-                            <TextBlock Text="No starred messages" FontSize="20" HorizontalAlignment="Center" />
-                            <TextBlock Text="Star messages in this chat to find them here." TextWrapping="Wrap" TextAlignment="Center"
+                            <TextBlock Text="{x:Bind helpers:Loc.T('text.noStarredMessages')}" FontSize="20" HorizontalAlignment="Center" />
+                            <TextBlock Text="{x:Bind helpers:Loc.T('text.starMessagesInThisChatTo')}" TextWrapping="Wrap" TextAlignment="Center"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
                     </Grid>
@@ -2661,9 +2661,9 @@
                                 <Ellipse Fill="{ThemeResource ChatAccentBrush}" />
                                 <FontIcon Glyph="&#xE916;" FontSize="54" Foreground="White" />
                             </Grid>
-                            <TextBlock Text="Make messages in this chat disappear" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock Text="{x:Bind helpers:Loc.T('text.makeMessagesInThisChatDisappear')}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
                             <TextBlock FontSize="14" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                       Text="For more privacy and storage, all new messages will disappear from this chat for everyone after the selected duration. Anyone in the chat can change this setting." />
+                                       Text="{x:Bind helpers:Loc.T('text.forMorePrivacyAndStorageAll')}" />
                             <RadioButtons x:Name="DisappearingChoices" SelectionChanged="DisappearingChoices_SelectionChanged" Margin="0,4,0,0">
                                 <x:String>Off</x:String>
                                 <x:String>24 hours</x:String>
@@ -2671,7 +2671,7 @@
                                 <x:String>90 days</x:String>
                             </RadioButtons>
                             <TextBlock FontSize="13" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                       Text="Messages already in the chat stay. Starred messages are kept on this PC." />
+                                       Text="{x:Bind helpers:Loc.T('text.messagesAlreadyInTheChatStay')}" />
                         </StackPanel>
                     </ScrollViewer>
 
@@ -2682,9 +2682,9 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
                         <SelectorBar x:Name="GalleryTabs" Margin="8,0,8,4" SelectionChanged="GalleryTabs_SelectionChanged">
-                            <SelectorBarItem Text="Media" IsSelected="True" />
-                            <SelectorBarItem Text="Docs" />
-                            <SelectorBarItem Text="Links" />
+                            <SelectorBarItem Text="{x:Bind helpers:Loc.T('text.media')}" IsSelected="True" />
+                            <SelectorBarItem Text="{x:Bind helpers:Loc.T('text.docs')}" />
+                            <SelectorBarItem Text="{x:Bind helpers:Loc.T('text.links')}" />
                         </SelectorBar>
                         <ScrollViewer x:Name="GalleryScroll" Grid.Row="1">
                             <StackPanel x:Name="GalleryContent" Padding="12,4,12,16" />
@@ -2704,7 +2704,7 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <Button x:Name="SearchDateButton" Style="{StaticResource IconButtonStyle}" VerticalAlignment="Center"
-                                    ToolTipService.ToolTip="Go to date" AutomationProperties.Name="Go to date">
+                                    ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.goToDate')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.goToDate')}">
                                 <FontIcon Glyph="&#xE787;" FontSize="17" />
                                 <Button.Flyout>
                                     <Flyout x:Name="SearchDateFlyout" Placement="BottomEdgeAlignedLeft">
@@ -2712,7 +2712,7 @@
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
-                            <TextBox x:Name="MessageSearchBox" Grid.Column="1" PlaceholderText="Search" Padding="38,6,12,6"
+                            <TextBox x:Name="MessageSearchBox" Grid.Column="1" PlaceholderText="{x:Bind helpers:Loc.T('text.search')}" Padding="38,6,12,6"
                                      TextChanged="MessageSearchBox_TextChanged" />
                             <FontIcon Grid.Column="1" Glyph="&#xE721;" FontSize="14" HorizontalAlignment="Left" Margin="14,0,0,0"
                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsHitTestVisible="False" />
@@ -2751,8 +2751,8 @@
                                 </Grid.RowDefinitions>
                                 <FontIcon Glyph="&#xE77B;" FontSize="18" VerticalAlignment="Bottom" Margin="0,0,0,8"
                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBox x:Name="FirstNameBox" Grid.Column="1" Header="First name" TextChanged="ContactName_TextChanged" />
-                                <TextBox x:Name="LastNameBox" Grid.Row="1" Grid.Column="1" Header="Last name" />
+                                <TextBox x:Name="FirstNameBox" Grid.Column="1" Header="{x:Bind helpers:Loc.T('text.firstName')}" TextChanged="ContactName_TextChanged" />
+                                <TextBox x:Name="LastNameBox" Grid.Row="1" Grid.Column="1" Header="{x:Bind helpers:Loc.T('text.lastName')}" />
 
                                 <FontIcon Grid.Row="2" Glyph="&#xE717;" FontSize="18" VerticalAlignment="Top" Margin="0,34,0,0"
                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -2763,14 +2763,14 @@
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
                                         <!-- The chat's own number: its country is fixed. -->
-                                        <ComboBox x:Name="CountryBox" Header="Country" HorizontalAlignment="Stretch" IsEnabled="False" />
+                                        <ComboBox x:Name="CountryBox" Header="{x:Bind helpers:Loc.T('text.country')}" HorizontalAlignment="Stretch" IsEnabled="False" />
                                         <Grid Grid.Column="1">
-                                            <TextBox x:Name="PhoneBox" Header="Phone" IsReadOnly="True" />
+                                            <TextBox x:Name="PhoneBox" Header="{x:Bind helpers:Loc.T('text.phone')}" IsReadOnly="True" />
                                             <FontIcon Glyph="&#xE73E;" FontSize="14" HorizontalAlignment="Right" VerticalAlignment="Bottom"
                                                       Margin="0,0,10,9" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                                         </Grid>
                                     </Grid>
-                                    <TextBlock Text="This phone number is on WhatsApp." FontSize="13"
+                                    <TextBlock Text="{x:Bind helpers:Loc.T('text.thisPhoneNumberIsOnWhatsApp')}" FontSize="13"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 </StackPanel>
 
@@ -2782,16 +2782,16 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Spacing="2">
-                                        <TextBlock Text="Sync contact to phone" />
-                                        <TextBlock Text="This contact will be added to your phone's address book." FontSize="13" TextWrapping="Wrap"
+                                        <TextBlock Text="{x:Bind helpers:Loc.T('text.syncContactToPhone')}" />
+                                        <TextBlock Text="{x:Bind helpers:Loc.T('text.thisContactWillBeAddedTo')}" FontSize="13" TextWrapping="Wrap"
                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     </StackPanel>
                                     <ToggleSwitch x:Name="SyncToPhoneSwitch" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
-                                                  VerticalAlignment="Center" AutomationProperties.Name="Sync contact to phone" />
+                                                  VerticalAlignment="Center" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.syncContactToPhone')}" />
                                 </Grid>
                             </Grid>
                         </ScrollViewer>
-                        <Button x:Name="SaveContactButton" Grid.Row="1" Content="Save" Style="{StaticResource AccentButtonStyle}"
+                        <Button x:Name="SaveContactButton" Grid.Row="1" Content="{x:Bind helpers:Loc.T('text.save')}" Style="{StaticResource AccentButtonStyle}"
                                 HorizontalAlignment="Stretch" Height="40" IsEnabled="False" Click="SaveContact_Click" />
                     </Grid>
                 </Grid>
@@ -2819,7 +2819,7 @@
                         <!-- Linked: the steps are done with, and what's happening is said instead. -->
                         <TextBlock Visibility="{x:Bind ViewModel.FirstSync, Mode=OneWay}" TextWrapping="Wrap"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                   Text="Your phone is sending your recent chats. This can take a few minutes the first time. Older messages keep arriving after the app opens." />
+                                   Text="{x:Bind helpers:Loc.T('text.yourPhoneIsSendingYourRecent')}" />
                         <StackPanel Spacing="14" Visibility="{x:Bind ViewModel.ShowLinkSteps, Mode=OneWay}">
                             <Grid ColumnSpacing="14">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
@@ -2852,7 +2852,7 @@
                             <Grid>
                                 <Image Source="{x:Bind ViewModel.QrImage, Mode=OneWay}" Stretch="Uniform"
                                        Visibility="{x:Bind ViewModel.ShowQr, Mode=OneWay}"
-                                       AutomationProperties.Name="Pairing QR code" />
+                                       AutomationProperties.Name="{x:Bind helpers:Loc.T('text.pairingQRCode')}" />
                                 <ProgressRing Width="44" Height="44" Foreground="{ThemeResource AccentFillColorDefaultBrush}"
                                               IsActive="{x:Bind ViewModel.ShowLinkProgress, Mode=OneWay}"
                                               Visibility="{x:Bind ViewModel.ShowLinkProgress, Mode=OneWay}" />
@@ -2864,7 +2864,7 @@
                         <ProgressBar Maximum="100" Value="{x:Bind ViewModel.SyncBarValue, Mode=OneWay}"
                                      IsIndeterminate="{x:Bind ViewModel.SyncBarIndeterminate, Mode=OneWay}"
                                      Visibility="{x:Bind ViewModel.FirstSync, Mode=OneWay}"
-                                     AutomationProperties.Name="Loading your chats" />
+                                     AutomationProperties.Name="{x:Bind helpers:Loc.T('text.loadingYourChats')}" />
                     </StackPanel>
                 </Grid>
             </Border>
@@ -2896,7 +2896,7 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <Slider x:Name="VideoSeek" Minimum="0" Maximum="1" StepFrequency="0.01" IsThumbToolTipEnabled="False"
-                            ValueChanged="VideoSeek_ValueChanged" AutomationProperties.Name="Seek" />
+                            ValueChanged="VideoSeek_ValueChanged" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.seek')}" />
                     <Grid Grid.Row="1" ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -2906,27 +2906,27 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <Button x:Name="VideoPlayButton" Style="{StaticResource IconButtonStyle}" Click="VideoPlay_Click"
-                                ToolTipService.ToolTip="Play/Pause (Space)" AutomationProperties.Name="Play or pause">
+                                ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.playPauseSpace')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.playOrPause')}">
                             <FontIcon x:Name="VideoPlayIcon" Glyph="&#xE769;" FontSize="16" />
                         </Button>
                         <TextBlock x:Name="VideoTime" Grid.Column="1" VerticalAlignment="Center" FontSize="12"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="0:00 / 0:00" />
                         <Button x:Name="VideoMuteButton" Grid.Column="2" Style="{StaticResource IconButtonStyle}" Click="VideoMute_Click"
-                                ToolTipService.ToolTip="Mute" AutomationProperties.Name="Mute">
+                                ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.mute')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.mute')}">
                             <FontIcon x:Name="VideoVolumeIcon" Glyph="&#xE767;" FontSize="16" />
                         </Button>
                         <Slider x:Name="VideoVolume" Grid.Column="3" Width="96" Minimum="0" Maximum="100" Value="100"
                                 VerticalAlignment="Center" IsThumbToolTipEnabled="False" ValueChanged="VideoVolume_ValueChanged"
-                                AutomationProperties.Name="Volume" />
+                                AutomationProperties.Name="{x:Bind helpers:Loc.T('text.volume')}" />
                         <Button x:Name="VideoFullScreenButton" Grid.Column="4" Style="{StaticResource IconButtonStyle}" Margin="6,0,0,0"
-                                Click="VideoFullScreen_Click" ToolTipService.ToolTip="Full screen (F)" AutomationProperties.Name="Full screen">
+                                Click="VideoFullScreen_Click" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.fullScreenF')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.fullScreen')}">
                             <FontIcon x:Name="VideoFullScreenIcon" Glyph="&#xE740;" FontSize="15" />
                         </Button>
                     </Grid>
                 </Grid>
             </Grid>
             <Button x:Name="VideoCloseButton" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="12" Style="{StaticResource IconButtonStyle}"
-                    Click="VideoClose_Click" ToolTipService.ToolTip="Close (Esc)" AutomationProperties.Name="Close video">
+                    Click="VideoClose_Click" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.closeEsc')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.closeVideo')}">
                 <FontIcon Glyph="&#xE711;" />
             </Button>
         </Grid>
@@ -2961,34 +2961,34 @@
                           SizeChanged="LightboxScroller_SizeChanged">
                 <Image x:Name="LightboxImage" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
                        DoubleTapped="LightboxImage_DoubleTapped" Tapped="LightboxEat_Tapped"
-                       AutomationProperties.Name="Photo">
+                       AutomationProperties.Name="{x:Bind helpers:Loc.T('text.photo')}">
                     <!-- Right-click actions; shortcuts are handled in MainWindow.Lightbox.cs. -->
                     <Image.ContextFlyout>
                         <MenuFlyout Opening="LightboxMenu_Opening">
-                            <MenuFlyoutItem x:Name="LightboxZoomInItem" Text="Zoom in" KeyboardAcceleratorTextOverride="Ctrl++"
+                            <MenuFlyoutItem x:Name="LightboxZoomInItem" Text="{x:Bind helpers:Loc.T('text.zoomIn')}" KeyboardAcceleratorTextOverride="Ctrl++"
                                             Click="LightboxZoomIn_Click">
                                 <MenuFlyoutItem.Icon>
                                     <FontIcon Glyph="&#xE8A3;" />
                                 </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
-                            <MenuFlyoutItem x:Name="LightboxZoomOutItem" Text="Zoom out" KeyboardAcceleratorTextOverride="Ctrl+−"
+                            <MenuFlyoutItem x:Name="LightboxZoomOutItem" Text="{x:Bind helpers:Loc.T('text.zoomOut')}" KeyboardAcceleratorTextOverride="Ctrl+−"
                                             Click="LightboxZoomOut_Click">
                                 <MenuFlyoutItem.Icon>
                                     <FontIcon Glyph="&#xE71F;" />
                                 </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
                             <MenuFlyoutSeparator />
-                            <MenuFlyoutItem Text="Copy" KeyboardAcceleratorTextOverride="Ctrl+C" Click="LightboxCopy_Click">
+                            <MenuFlyoutItem Text="{x:Bind helpers:Loc.T('text.copy')}" KeyboardAcceleratorTextOverride="Ctrl+C" Click="LightboxCopy_Click">
                                 <MenuFlyoutItem.Icon>
                                     <FontIcon Glyph="&#xE8C8;" />
                                 </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
-                            <MenuFlyoutItem Text="Save as…" KeyboardAcceleratorTextOverride="Ctrl+S" Click="LightboxSave_Click">
+                            <MenuFlyoutItem Text="{x:Bind helpers:Loc.T('text.saveAsx')}" KeyboardAcceleratorTextOverride="Ctrl+S" Click="LightboxSave_Click">
                                 <MenuFlyoutItem.Icon>
                                     <FontIcon Glyph="&#xE74E;" />
                                 </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
-                            <MenuFlyoutItem Text="Open in Photos" Click="LightboxOpen_Click">
+                            <MenuFlyoutItem Text="{x:Bind helpers:Loc.T('text.openInPhotos')}" Click="LightboxOpen_Click">
                                 <MenuFlyoutItem.Icon>
                                     <FontIcon Glyph="&#xE8A7;" />
                                 </MenuFlyoutItem.Icon>
@@ -3001,7 +3001,7 @@
             <!-- Previous / next photo in this chat -->
             <Button x:Name="LightboxPrev" Grid.Row="0" HorizontalAlignment="Left" Margin="16,0" Width="44" Height="44"
                     CornerRadius="22" Background="{ThemeResource LightboxBarBrush}" BorderThickness="0" Opacity="0"
-                    AutomationProperties.Name="Previous photo" Click="LightboxPrev_Click" Tapped="LightboxEat_Tapped">
+                    AutomationProperties.Name="{x:Bind helpers:Loc.T('text.previousPhoto')}" Click="LightboxPrev_Click" Tapped="LightboxEat_Tapped">
                 <Button.OpacityTransition>
                     <ScalarTransition Duration="0:0:0.2" />
                 </Button.OpacityTransition>
@@ -3009,7 +3009,7 @@
             </Button>
             <Button x:Name="LightboxNext" Grid.Row="0" HorizontalAlignment="Right" Margin="16,0" Width="44" Height="44"
                     CornerRadius="22" Background="{ThemeResource LightboxBarBrush}" BorderThickness="0" Opacity="0"
-                    AutomationProperties.Name="Next photo" Click="LightboxNext_Click" Tapped="LightboxEat_Tapped">
+                    AutomationProperties.Name="{x:Bind helpers:Loc.T('text.nextPhoto')}" Click="LightboxNext_Click" Tapped="LightboxEat_Tapped">
                 <Button.OpacityTransition>
                     <ScalarTransition Duration="0:0:0.2" />
                 </Button.OpacityTransition>
@@ -3066,7 +3066,7 @@
                                    HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
                     <ProgressRing x:Name="StatusLoading" Width="56" Height="56" IsActive="False" Foreground="White" />
-                    <TextBlock x:Name="StatusFailed" Visibility="Collapsed" Text="This update couldn't be loaded" Foreground="White"
+                    <TextBlock x:Name="StatusFailed" Visibility="Collapsed" Text="{x:Bind helpers:Loc.T('text.thisUpdateCouldnTBeLoaded')}" Foreground="White"
                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                     <Border VerticalAlignment="Top" Height="130" IsHitTestVisible="False">
                         <Border.Background>
@@ -3101,37 +3101,37 @@
                             </controls:Redact>
                             <TextBlock x:Name="StatusTime" Foreground="#CCFFFFFF" FontSize="13" />
                         </StackPanel>
-                        <Button x:Name="StatusPause" Grid.Column="2" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Pause"
-                                AutomationProperties.Name="Pause" UseSystemFocusVisuals="False" Click="StatusPause_Click">
+                        <Button x:Name="StatusPause" Grid.Column="2" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.pause')}"
+                                AutomationProperties.Name="{x:Bind helpers:Loc.T('text.pause')}" UseSystemFocusVisuals="False" Click="StatusPause_Click">
                             <FontIcon x:Name="StatusPauseIcon" Glyph="&#xE769;" FontSize="16" Foreground="White" />
                         </Button>
-                        <Button x:Name="StatusMute" Grid.Column="3" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Mute"
-                                AutomationProperties.Name="Mute" Click="StatusMute_Click">
+                        <Button x:Name="StatusMute" Grid.Column="3" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.mute')}"
+                                AutomationProperties.Name="{x:Bind helpers:Loc.T('text.mute')}" Click="StatusMute_Click">
                             <FontIcon x:Name="StatusMuteIcon" Glyph="&#xE767;" FontSize="16" Foreground="White" />
                         </Button>
                     </Grid>
                 </StackPanel>
                 <!-- Shown while you're typing a reply: one click sends the emoji as the reply. -->
                 <StackPanel x:Name="StatusQuick" Visibility="Collapsed" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,14" Spacing="8">
-                    <TextBlock Text="Click to send" Foreground="White" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                    <TextBlock Text="{x:Bind helpers:Loc.T('text.clickToSend')}" Foreground="White" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" />
                     <StackPanel x:Name="StatusEmojis" Orientation="Horizontal" Spacing="2" HorizontalAlignment="Center" />
                 </StackPanel>
             </Grid>
 
             <Button HorizontalAlignment="Left" VerticalAlignment="Top" Margin="20,16" Style="{StaticResource IconButtonStyle}"
-                    ToolTipService.ToolTip="Back" AutomationProperties.Name="Back" Click="StatusClose_Click">
+                    ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.back')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.back')}" Click="StatusClose_Click">
                 <FontIcon Glyph="&#xE72B;" FontSize="16" Foreground="White" />
             </Button>
             <Button HorizontalAlignment="Right" VerticalAlignment="Top" Margin="20,16" Style="{StaticResource IconButtonStyle}"
-                    ToolTipService.ToolTip="Close" AutomationProperties.Name="Close" Click="StatusClose_Click">
+                    ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.close')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.close')}" Click="StatusClose_Click">
                 <FontIcon Glyph="&#xE711;" FontSize="16" Foreground="White" />
             </Button>
             <Button x:Name="StatusPrev" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="48,0" Width="48" Height="48" Padding="0"
-                    CornerRadius="24" Background="#33FFFFFF" BorderThickness="0" AutomationProperties.Name="Previous" Click="StatusPrev_Click">
+                    CornerRadius="24" Background="#33FFFFFF" BorderThickness="0" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.previous')}" Click="StatusPrev_Click">
                 <FontIcon Glyph="&#xE76B;" FontSize="16" Foreground="White" />
             </Button>
             <Button x:Name="StatusNext" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="48,0" Width="48" Height="48" Padding="0"
-                    CornerRadius="24" Background="#33FFFFFF" BorderThickness="0" AutomationProperties.Name="Next" Click="StatusNext_Click">
+                    CornerRadius="24" Background="#33FFFFFF" BorderThickness="0" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.next')}" Click="StatusNext_Click">
                 <FontIcon Glyph="&#xE76C;" FontSize="16" Foreground="White" />
             </Button>
 
@@ -3140,9 +3140,9 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBox x:Name="StatusReply" PlaceholderText="Type a reply…" MaxLength="4096" Height="40" VerticalContentAlignment="Center"
-                         AutomationProperties.Name="Reply" GotFocus="StatusReply_GotFocus" KeyDown="StatusReply_KeyDown" />
-                <Button Grid.Column="1" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Send" AutomationProperties.Name="Send"
+                <TextBox x:Name="StatusReply" PlaceholderText="{x:Bind helpers:Loc.T('text.typeAReply')}" MaxLength="4096" Height="40" VerticalContentAlignment="Center"
+                         AutomationProperties.Name="{x:Bind helpers:Loc.T('text.reply')}" GotFocus="StatusReply_GotFocus" KeyDown="StatusReply_KeyDown" />
+                <Button Grid.Column="1" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.send')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.send')}"
                         Click="StatusSend_Click">
                     <FontIcon Glyph="&#xE724;" FontSize="18" Foreground="White" />
                 </Button>
