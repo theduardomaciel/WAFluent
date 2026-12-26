@@ -1,0 +1,120 @@
+# Cuts a release from a tag: builds the app and its Rust core, wraps them in the Inno Setup
+# installer, and attaches it to a GitHub Release named after the tag.
+#
+#   tools\release.ps1 -Version 0.2.0
+#
+# writes the version into the files that carry it, commits, tags v0.2.0 and pushes; pushing the
+# tag is what starts this. Running it by hand from the Actions tab re-releases an existing tag —
+# a failed build, a lost asset — without moving the tag.
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release, e.g. v0.2.0'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: Read the version from the tag
+        shell: pwsh
+        run: |
+          if ($env:TAG -notmatch '^v(\d+\.\d+\.\d+)$') {
+            throw "Tag '$env:TAG' is not v<major>.<minor>.<patch>."
+          }
+          "VERSION=$($Matches[1])" >> $env:GITHUB_ENV
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      # Same build as the README and the installer describe, with the tag as its version.
+      - name: Build
+        shell: pwsh
+        run: dotnet build src -c Release -p:Platform=x64 --self-contained true -p:Version=$env:VERSION
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+
+      # The app folder is found rather than spelled out: its name carries the target framework,
+      # which moves with the .NET SDK.
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          $app = Get-ChildItem src\bin\x64\Release -Recurse -Filter WAFluent.exe |
+            Where-Object { $_.Directory.Name -eq 'win-x64' } |
+            Select-Object -First 1
+          if (-not $app) { throw 'No WAFluent.exe was built under src\bin\x64\Release.' }
+
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc "/DVersion=$env:VERSION" "/DSource=$($app.Directory.FullName)" "/DOutput=$env:GITHUB_WORKSPACE\dist" tools\installer.iss
+          if (-not (Test-Path "dist\WAFluent-$env:VERSION-setup.exe")) { throw 'ISCC ran but left no installer.' }
+
+      # What the release says: how to install, then the commits that came since the last tag.
+      - name: Write the release notes
+        shell: pwsh
+        run: |
+          $version = $env:VERSION
+          $previous = git describe --tags --abbrev=0 "$env:TAG^" 2>$null
+          $range = if ($previous) { "$previous..$env:TAG" } else { $env:TAG }
+          $commits = git log --no-merges --pretty='- %s' $range
+
+          @"
+          Native WhatsApp for Windows, built with WinUI 3. No browser engine.
+
+          ## Install
+
+          1. Download **WAFluent-$version-setup.exe** below and run it.
+          2. Windows may show "Windows protected your PC" because the installer isn't signed. Choose **More info → Run anyway**.
+          3. Open WAFluent and scan the QR code with your phone: **WhatsApp → Settings → Linked devices → Link a device**.
+
+          It installs for your user only, with no admin prompt, and needs nothing else installed.
+          Requires Windows 10 version 2004 or later, 64-bit.
+
+          > [!WARNING]
+          > WAFluent is unofficial and not affiliated with WhatsApp or Meta. Unofficial clients can get accounts suspended.
+          > Use a spare number while trying it.
+
+          ## Changes
+
+          $commits
+          "@ | Set-Content -Path release-notes.md -Encoding utf8
+
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $asset = "dist\WAFluent-$env:VERSION-setup.exe"
+          gh release view $env:TAG --repo $env:GITHUB_REPOSITORY 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG $asset --repo $env:GITHUB_REPOSITORY --clobber
+          } else {
+            gh release create $env:TAG $asset --repo $env:GITHUB_REPOSITORY `
+              --title "WAFluent $env:VERSION" --notes-file release-notes.md --verify-tag
+          }

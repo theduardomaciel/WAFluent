@@ -10,7 +10,11 @@
 ; The build's output folder is what ships, with .NET and the Windows App SDK in it. `dotnet publish`
 ; isn't used: its folder lacks the app's compiled pages (WAFluent.pri, *.xbf) and crashes on start.
 
-#define Version "0.1.0"
+; /DVersion=<x.y.z> names the release this installer was built for; the release workflow passes
+; the version from the tag, so the fallback below is only read by a plain ISCC run.
+#ifndef Version
+  #define Version "0.1.0"
+#endif
 #ifndef Source
   #define Source "..\src\bin\x64\Release\net10.0-windows10.0.26100.0\win-x64"
 #endif
