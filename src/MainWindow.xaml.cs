@@ -60,6 +60,8 @@ public sealed partial class MainWindow : Window
         SetupDownloads();
         SystemAccentSwitch.IsOn = _ui.UseSystemAccent;
         SmoothScrollSwitch.IsOn = _ui.SmoothScroll;
+        StickerHoverSwitch.IsOn = _ui.StickersOnHover;
+        Controls.StickerView.AnimateOnHover = _ui.StickersOnHover;
         SmoothScroll.Enabled = _ui.SmoothScroll;
         Helpers.AppColors.Changed += RefreshTheme;
         ApplyDeveloperMode();

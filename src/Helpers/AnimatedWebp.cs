@@ -36,6 +36,10 @@ public static class AnimatedWebp
         public required BitmapDecoder Decoder;
         public required IRandomAccessStream Stream;
         public required byte[] Canvas;   // premultiplied BGRA, the size of the canvas
+        public required WriteableBitmap Picture;   // what the Image shows, written into each frame
+        public required byte[] Output;             // the canvas sampled down to it
+        public int Scale = 1;                      // canvas pixels per pixel shown
+        public int OutWidth, OutHeight;
         public int Index = -1;           // the frame on the canvas
         public DateTime Created = DateTime.UtcNow;
         public DateTime Due;
@@ -86,6 +90,7 @@ public static class AnimatedWebp
     public static async Task<bool> AttachAsync(Image image, string path)
     {
         Detach(image);
+        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
         var now = DateTime.UtcNow;
         Prune(now);
         // The sticker being asked for now is the one on screen: it plays even when the group is
@@ -113,6 +118,11 @@ public static class AnimatedWebp
         // However many the file and the codec agree on; one of them may count a frame less.
         if (animation.Frames.Length != (int)decoder.FrameCount) animation.Frames = [.. animation.Frames[..(int)Math.Min(animation.Frames.Length, decoder.FrameCount)]];
 
+        // A sticker is shown at 150-200 px: a 320 px canvas is enough, and the rest is bytes that
+        // never reach the screen. The canvas keeps the file's own size for its frame rectangles.
+        var scale = Math.Max(1, (int)Math.Ceiling(Math.Max(animation.Width, animation.Height) / 320.0));
+        var outWidth = Math.Max(1, animation.Width / scale);
+        var outHeight = Math.Max(1, animation.Height / scale);
         var player = new Player
         {
             Target = image,
@@ -120,6 +130,11 @@ public static class AnimatedWebp
             Stream = stream,
             Decoder = decoder,
             Canvas = new byte[animation.Width * animation.Height * 4],
+            Scale = scale,
+            OutWidth = outWidth,
+            OutHeight = outHeight,
+            Output = new byte[outWidth * outHeight * 4],
+            Picture = new WriteableBitmap(outWidth, outHeight),
         };
         Playing.Add(player);
         (_ticker ??= NewTicker()).Start();
@@ -173,7 +188,8 @@ public static class AnimatedWebp
 
     private static DispatcherTimer NewTicker()
     {
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(15) };
+        // Sticker frames dwell 50-100 ms: a 15 ms wake-up mostly found nothing to do.
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
         timer.Tick += (_, _) => Tick();
         return timer;
     }
@@ -210,11 +226,7 @@ public static class AnimatedWebp
             Composite(player.Canvas, animation.Width, animation.Frames[index], data.DetachPixelData());
             player.Index = index;
 
-            var bitmap = SoftwareBitmap.CreateCopyFromBuffer(player.Canvas.AsBuffer(), BitmapPixelFormat.Bgra8,
-                                                            animation.Width, animation.Height, BitmapAlphaMode.Premultiplied);
-            var source = new SoftwareBitmapSource();
-            await source.SetBitmapAsync(bitmap);
-            player.Target.Source = source;
+            Present(player);
             player.LastUsed = DateTime.UtcNow;
 
             var delay = animation.Frames[index].Delay;
@@ -229,6 +241,48 @@ public static class AnimatedWebp
         {
             player.Busy = false;
         }
+    }
+
+    /// <summary>
+    /// Shows the canvas. One bitmap per sticker is kept and written into — a canvas-sized one per
+    /// frame was a megabyte of garbage sixteen times a second — and it is sampled down to the
+    /// sticker's size on screen first: a chat bubble shows 150-200 px, so a 320 px canvas crosses
+    /// at a quarter of the bytes, the canvas itself staying whole for the frames' own coordinates.
+    /// </summary>
+    private static void Present(Player player)
+    {
+        var (width, canvas) = (player.Animation.Width, player.Canvas);
+        var (outWidth, outHeight, output) = (player.OutWidth, player.OutHeight, player.Output);
+        if (player.Scale > 1)
+        {
+            for (var y = 0; y < outHeight; y++)
+            {
+                var from = y * player.Scale * width * 4;
+                var to = y * outWidth * 4;
+                for (var x = 0; x < outWidth; x++, to += 4, from += player.Scale * 4)
+                {
+                    output[to] = canvas[from];
+                    output[to + 1] = canvas[from + 1];
+                    output[to + 2] = canvas[from + 2];
+                    output[to + 3] = canvas[from + 3];
+                }
+            }
+        }
+        if (player.Scale == 1) Write(player.Picture, canvas, canvas.Length);
+        else
+        {
+            Write(player.Picture, output, output.Length);
+        }
+        // The same bitmap every frame; the Image is pointed at it once.
+        if (!ReferenceEquals(player.Target.Source, player.Picture)) player.Target.Source = player.Picture;
+    }
+
+    private static void Write(WriteableBitmap picture, byte[] pixels, int length)
+    {
+        using var buffer = picture.PixelBuffer.AsStream();
+        buffer.Seek(0, SeekOrigin.Begin);
+        buffer.Write(pixels, 0, length);
+        picture.Invalidate();
     }
 
     /// <summary>Draws one frame's rectangle onto the canvas, in premultiplied alpha.</summary>

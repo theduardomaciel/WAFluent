@@ -119,6 +119,9 @@
   <data name="settings.quickReactions.slot" xml:space="preserve">
     <value>Quick reaction {0}: {1}</value>
   </data>
+  <data name="settings.stickersOnHover" xml:space="preserve">
+    <value>Animate stickers only on hover</value>
+  </data>
   <data name="settings.smoothScroll" xml:space="preserve">
     <value>Smooth scrolling</value>
   </data>

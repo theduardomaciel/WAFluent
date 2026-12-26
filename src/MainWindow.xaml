@@ -1487,6 +1487,7 @@
                             <ToggleSwitch x:Name="HandCursorSwitch" Header="{x:Bind helpers:Loc.T('settings.handCursor')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" Toggled="HandCursor_Toggled" />
                             <ToggleSwitch x:Name="SystemAccentSwitch" Header="{x:Bind helpers:Loc.T('settings.accent')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" Toggled="SystemAccent_Toggled" />
                             <ToggleSwitch x:Name="SmoothScrollSwitch" Header="{x:Bind helpers:Loc.T('settings.smoothScroll')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" Toggled="SmoothScroll_Toggled" />
+                            <ToggleSwitch x:Name="StickerHoverSwitch" Header="{x:Bind helpers:Loc.T('settings.stickersOnHover')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" Toggled="StickerHover_Toggled" />
                             <ToggleSwitch x:Name="MinimizeToTraySwitch" Header="{x:Bind helpers:Loc.T('settings.minimizeToTray')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" />
                             <StackPanel Spacing="8">
                                 <Grid>

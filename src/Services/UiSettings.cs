@@ -55,6 +55,9 @@ public sealed class UiSettings
     /// <summary>The wheel glides instead of stepping (Helpers/SmoothScroll).</summary>
     public bool SmoothScroll { get; set; } = true;
 
+    /// <summary>Chats: only the sticker under the pointer moves (its first frame otherwise).</summary>
+    public bool StickersOnHover { get; set; }
+
     /// <summary>Times as "18:27" (off: "6:27 pm").</summary>
     public bool Use24Hour { get; set; } = true;
 

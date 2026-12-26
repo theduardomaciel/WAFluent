@@ -27,6 +27,18 @@ pub struct StoredMessage {
     pub status: u8,
 }
 
+/// A message with everything its bubble shows, read along with it (see `messages`).
+struct Loaded {
+    m: StoredMessage,
+    starred: bool,
+    edited: bool,
+    forwarded: u32,
+    media: Option<MediaDto>,
+    /// The sender's preview and the details, as they were stored.
+    thumb: Option<Vec<u8>>,
+    data: String,
+}
+
 /// Pseudo chat id the favourite stickers' files are stored under.
 pub const FAVORITES: &str = "favorites";
 
@@ -1604,26 +1616,53 @@ impl Store {
     /// The newest `limit` messages of a chat, oldest first.
     pub fn messages(&self, chat_id: &str, limit: u32) -> Vec<MessageDto> {
         let Ok(mut stmt) = self.db.prepare(
-            "SELECT id, from_me, sender, push_name, ts, kind, text, file_name, status
-             FROM messages WHERE chat_id = ?1 ORDER BY ts DESC, rowid DESC LIMIT ?2",
+            "SELECT m.id, m.from_me, m.sender, m.push_name, m.ts, m.kind, m.text, m.file_name, m.status,
+                     m.starred, m.edited, m.forwarded,
+                     x.mimetype, x.width, x.height, x.seconds, x.waveform, x.path,
+                     e.thumb, e.data
+             FROM messages m
+             LEFT JOIN media x ON x.chat_id = m.chat_id AND x.message_id = m.id
+             LEFT JOIN extras e ON e.chat_id = m.chat_id AND e.message_id = m.id
+             WHERE m.chat_id = ?1 ORDER BY m.ts DESC, m.rowid DESC LIMIT ?2",
         ) else {
             return Vec::new();
         };
         let rows = stmt.query_map(params![chat_id, limit], |r| {
-            Ok(StoredMessage {
-                id: r.get(0)?,
-                from_me: r.get(1)?,
-                sender: r.get(2)?,
-                push_name: r.get(3)?,
-                ts: r.get(4)?,
-                kind: r.get(5)?,
-                text: r.get(6)?,
-                file_name: r.get(7)?,
-                status: r.get(8)?,
-            })
-        });
+                // NULL when the message has no attachment (it is a LEFT JOIN).
+                let path: Option<String> = r.get(17)?;
+                Ok(Loaded {
+                    m: StoredMessage {
+                        id: r.get(0)?,
+                        from_me: r.get(1)?,
+                        sender: r.get(2)?,
+                        push_name: r.get(3)?,
+                        ts: r.get(4)?,
+                        kind: r.get(5)?,
+                        text: r.get(6)?,
+                        file_name: r.get(7)?,
+                        status: r.get(8)?,
+                    },
+                    starred: r.get(9)?,
+                    edited: r.get(10)?,
+                    forwarded: r.get(11)?,
+                    // A cleared cache folder shouldn't point at missing files.
+                    media: match r.get::<_, Option<String>>(12)? {
+                        Some(mime) => Some(MediaDto {
+                            mime,
+                            width: r.get(13)?,
+                            height: r.get(14)?,
+                            seconds: r.get(15)?,
+                            waveform: r.get::<_, Option<Vec<u8>>>(16)?.unwrap_or_default(),
+                            path: path.filter(|p| !p.is_empty() && std::path::Path::new(p).exists()),
+                        }),
+                        None => None,
+                    },
+                    thumb: r.get::<_, Option<Vec<u8>>>(18)?,
+                    data: r.get::<_, Option<String>>(19)?.unwrap_or_default(),
+                })
+            });
         let Ok(rows) = rows else { return Vec::new() };
-        let mut out: Vec<MessageDto> = rows.flatten().map(|m| self.to_dto(chat_id, m)).collect();
+        let mut out: Vec<MessageDto> = rows.flatten().map(|l| self.to_dto_loaded(chat_id, l)).collect();
         out.reverse();
         out
     }
@@ -1705,29 +1744,55 @@ impl Store {
 
     pub fn messages_before(&self, chat_id: &str, before_ts: i64, before_id: &str, limit: u32) -> Vec<MessageDto> {
         let Ok(mut stmt) = self.db.prepare(
-            "SELECT id, from_me, sender, push_name, ts, kind, text, file_name, status
-             FROM messages
-             WHERE chat_id = ?1
-               AND (ts < ?2 OR (ts = ?2 AND rowid < IFNULL((SELECT rowid FROM messages WHERE chat_id = ?1 AND id = ?3), -1)))
-             ORDER BY ts DESC, rowid DESC LIMIT ?4",
+            "SELECT m.id, m.from_me, m.sender, m.push_name, m.ts, m.kind, m.text, m.file_name, m.status,
+                     m.starred, m.edited, m.forwarded,
+                     x.mimetype, x.width, x.height, x.seconds, x.waveform, x.path,
+                     e.thumb, e.data
+             FROM messages m
+             LEFT JOIN media x ON x.chat_id = m.chat_id AND x.message_id = m.id
+             LEFT JOIN extras e ON e.chat_id = m.chat_id AND e.message_id = m.id
+             WHERE m.chat_id = ?1
+               AND (m.ts < ?2 OR (m.ts = ?2 AND m.rowid < IFNULL((SELECT rowid FROM messages WHERE chat_id = ?1 AND id = ?3), -1)))
+             ORDER BY m.ts DESC, m.rowid DESC LIMIT ?4",
         ) else {
             return Vec::new();
         };
         let rows = stmt.query_map(params![chat_id, before_ts, before_id, limit], |r| {
-            Ok(StoredMessage {
-                id: r.get(0)?,
-                from_me: r.get(1)?,
-                sender: r.get(2)?,
-                push_name: r.get(3)?,
-                ts: r.get(4)?,
-                kind: r.get(5)?,
-                text: r.get(6)?,
-                file_name: r.get(7)?,
-                status: r.get(8)?,
-            })
-        });
+                // NULL when the message has no attachment (it is a LEFT JOIN).
+                let path: Option<String> = r.get(17)?;
+                Ok(Loaded {
+                    m: StoredMessage {
+                        id: r.get(0)?,
+                        from_me: r.get(1)?,
+                        sender: r.get(2)?,
+                        push_name: r.get(3)?,
+                        ts: r.get(4)?,
+                        kind: r.get(5)?,
+                        text: r.get(6)?,
+                        file_name: r.get(7)?,
+                        status: r.get(8)?,
+                    },
+                    starred: r.get(9)?,
+                    edited: r.get(10)?,
+                    forwarded: r.get(11)?,
+                    // A cleared cache folder shouldn't point at missing files.
+                    media: match r.get::<_, Option<String>>(12)? {
+                        Some(mime) => Some(MediaDto {
+                            mime,
+                            width: r.get(13)?,
+                            height: r.get(14)?,
+                            seconds: r.get(15)?,
+                            waveform: r.get::<_, Option<Vec<u8>>>(16)?.unwrap_or_default(),
+                            path: path.filter(|p| !p.is_empty() && std::path::Path::new(p).exists()),
+                        }),
+                        None => None,
+                    },
+                    thumb: r.get::<_, Option<Vec<u8>>>(18)?,
+                    data: r.get::<_, Option<String>>(19)?.unwrap_or_default(),
+                })
+            });
         let Ok(rows) = rows else { return Vec::new() };
-        let mut out: Vec<MessageDto> = rows.flatten().map(|m| self.to_dto(chat_id, m)).collect();
+        let mut out: Vec<MessageDto> = rows.flatten().map(|l| self.to_dto_loaded(chat_id, l)).collect();
         out.reverse();
         out
     }
@@ -1781,6 +1846,40 @@ impl Store {
             .optional()
             .ok()
             .flatten()
+    }
+
+    /// The bubble of a message whose parts came with it: nothing is asked per message.
+    fn to_dto_loaded(&self, chat_id: &str, loaded: Loaded) -> MessageDto {
+        let m = loaded.m;
+        let sender_name = if m.from_me { String::new() } else { self.person_label(&m.sender, &m.push_name) };
+        let from_a_group = !m.from_me && chat_id.ends_with("@g.us");
+        let avatar = from_a_group.then(|| self.picture_of(&m.sender)).flatten();
+        let phone = from_a_group.then(|| self.phone_number(&m.sender).map(|n| format_phone(&n))).flatten();
+        let reply = self.reply_dto(chat_id, &m.id);
+        let (reactions, my_reaction) = self.reactions(chat_id, &m.id);
+        let (thumb, extra) = self.extra_from(chat_id, &m.id, loaded.thumb, &loaded.data);
+        MessageDto {
+            thumb,
+            extra,
+            avatar,
+            phone,
+            starred: loaded.starred,
+            edited: loaded.edited,
+            forwarded: loaded.forwarded,
+            media: loaded.media,
+            reply,
+            reactions,
+            my_reaction,
+            id: m.id,
+            from_me: m.from_me,
+            sender: m.sender,
+            sender_name,
+            ts: m.ts,
+            kind: m.kind,
+            text: self.render_mentions(&m.text),
+            file_name: m.file_name,
+            status: if m.from_me && self.is_me(chat_id) { m.status.max(3) } else { m.status },
+        }
     }
 
     pub fn to_dto(&self, chat_id: &str, m: StoredMessage) -> MessageDto {
@@ -1847,15 +1946,29 @@ impl Store {
 
     /// (preview as base64, details) for the UI. Polls get their current results too.
     fn extra(&self, chat_id: &str, message_id: &str) -> (Option<String>, Option<serde_json::Value>) {
-        let (thumb, mut extra) = self
+        let (thumb, data) = self
             .db
             .query_row(
                 "SELECT thumb, data FROM extras WHERE chat_id = ?1 AND message_id = ?2",
                 [chat_id, message_id],
                 |r| Ok((r.get::<_, Option<Vec<u8>>>(0)?, r.get::<_, String>(1)?)),
             )
-            .map(|(thumb, data)| (thumb.filter(|t| !t.is_empty()).map(|t| base64(&t)), serde_json::from_str::<serde_json::Value>(&data).ok()))
-            .unwrap_or((None, None));
+            .unwrap_or((None, String::new()));
+        self.extra_from(chat_id, message_id, thumb, &data)
+    }
+
+    /// The same, from columns that came with the message.
+    fn extra_from(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        thumb: Option<Vec<u8>>,
+        data: &str,
+    ) -> (Option<String>, Option<serde_json::Value>) {
+        let (thumb, mut extra) = (
+            thumb.filter(|t| !t.is_empty()).map(|t| base64(&t)),
+            serde_json::from_str::<serde_json::Value>(data).ok(),
+        );
         if let Some(obj) = extra.as_mut().and_then(|e| e.as_object_mut()).filter(|o| o.contains_key("options")) {
             let (votes, mine) = self.poll_results(chat_id, message_id);
             obj.insert("votes".into(), votes);
@@ -2604,6 +2717,41 @@ mod tests {
 
         let recents: Vec<String> = s.recent_stickers(10).into_iter().map(|s| s.message_id).collect();
         assert_eq!(recents, ["D", "C"]);   // A is the same file as D: one tile, at its newest place
+    }
+
+    /// A page of a chat carries what every bubble needs — its attachment, its preview, its
+    /// flags — read with the message rather than asked for once per row.
+    #[test]
+    fn a_page_carries_what_each_bubble_needs() {
+        let s = store();
+        let chat_id = "5511999990005@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        let mut m = message("A", chat_id, 10);
+        m.kind = "image".into();
+        s.insert_message(chat_id, &m);
+        s.insert_media(
+            chat_id,
+            "A",
+            &Media {
+                media_type: "image",
+                direct_path: "/cdn/a".into(),
+                mimetype: "image/jpeg".into(),
+                width: 800,
+                height: 600,
+                ..Default::default()
+            },
+        );
+        s.insert_extra(chat_id, "A", &[1, 2, 3], Some(&serde_json::json!({ "pages": 2 })));
+        s.set_forwarded(chat_id, "A", 3);
+
+        let page = s.messages(chat_id, 10);
+        assert_eq!(page.len(), 1);
+        let dto = &page[0];
+        let media = dto.media.as_ref().expect("its attachment");
+        assert_eq!((media.width, media.height, media.mime.as_str()), (800, 600, "image/jpeg"));
+        assert_eq!(dto.thumb.as_deref(), Some("AQID"));           // the preview, base64
+        assert_eq!(dto.extra.as_ref().and_then(|e| e["pages"].as_u64()), Some(2));
+        assert_eq!(dto.forwarded, 3);
     }
 
     /// A sticker whose file hash the phone didn't send can't be compared with anything, so it

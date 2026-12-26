@@ -320,7 +320,7 @@ public sealed partial class StickerPanel : Grid
     {
         var cell = new Grid { Width = Cell - 12, Height = Cell - 12 };
         Image? picture = null;
-        if (item.Path is { } path)
+        if (item.Path is { Length: > 0 } path && File.Exists(path))
         {
             picture = new Image { Source = new BitmapImage(new Uri(path)) { DecodePixelWidth = 180 }, Stretch = Stretch.Uniform };
             cell.Children.Add(picture);

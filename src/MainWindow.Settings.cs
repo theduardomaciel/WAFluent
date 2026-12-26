@@ -181,6 +181,15 @@ public sealed partial class MainWindow
         SmoothScroll.Enabled = _ui.SmoothScroll;
     }
 
+    /// <summary>Settings › Customization › Stickers: only the one under the pointer moves.</summary>
+    private void StickerHover_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_ui.StickersOnHover == StickerHoverSwitch.IsOn) return;
+        _ui.StickersOnHover = StickerHoverSwitch.IsOn;
+        _ui.Save();
+        Controls.StickerView.AnimateOnHover = _ui.StickersOnHover;
+    }
+
     /// <summary>Brushes that took the accent when they were created pick up the new one on a theme refresh.</summary>
     private void RefreshTheme()
     {
