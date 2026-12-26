@@ -34,6 +34,7 @@
             <SolidColorBrush x:Key="SentTickBrush" Color="#8696A0" />
             <SolidColorBrush x:Key="ReadTickBrush" Color="#2F9AE0" />
             <SolidColorBrush x:Key="FileCardBrush" Color="#80FFFFFF" />
+            <SolidColorBrush x:Key="FileCardHoverBrush" Color="#14000000" />
             <SolidColorBrush x:Key="FileCardDividerBrush" Color="#140B141A" />
             <SolidColorBrush x:Key="BubbleButtonBrush" Color="#0D000000" />
             <SolidColorBrush x:Key="BubbleButtonBorderBrush" Color="#00000000" />
@@ -80,6 +81,7 @@
             <SolidColorBrush x:Key="SentTickBrush" Color="#A8A8A8" />
             <SolidColorBrush x:Key="ReadTickBrush" Color="#53BDEB" />
             <SolidColorBrush x:Key="FileCardBrush" Color="#26000000" />
+            <SolidColorBrush x:Key="FileCardHoverBrush" Color="#14FFFFFF" />
             <SolidColorBrush x:Key="FileCardDividerBrush" Color="#14FFFFFF" />
             <SolidColorBrush x:Key="BubbleButtonBrush" Color="#1AFFFFFF" />
             <SolidColorBrush x:Key="BubbleButtonBorderBrush" Color="#00FFFFFF" />
@@ -127,6 +129,7 @@
             <SolidColorBrush x:Key="SentTickBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="ReadTickBrush" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="FileCardBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="FileCardHoverBrush" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="FileCardDividerBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="BubbleButtonBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
             <SolidColorBrush x:Key="BubbleButtonBorderBrush" Color="{ThemeResource SystemColorButtonTextColor}" />

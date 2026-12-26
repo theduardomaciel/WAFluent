@@ -3,6 +3,7 @@ using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Xaml.Input;
 using WhatsAppNative.Models;
 
 namespace WhatsAppNative;
@@ -113,6 +114,25 @@ public sealed partial class MainWindow
         if (e.Element is not Grid { Tag: Message { AnimateIn: true } message } row) return;
         message.AnimateIn = false;
         if (row.Children.OfType<StackPanel>().FirstOrDefault() is { } column) SpringIn(column, message.IsOutgoing);
+    }
+
+    /// <summary>
+    /// The pointer over a link's card: it takes a shade of its own fill (Ui.CardFill), which is how a
+    /// message says the card is a link you can open. The card sits on the bubble, so at rest the two
+    /// fills are nearly the same and the card would otherwise look like part of the message.
+    /// </summary>
+    private void LinkCard_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: Message message }) message.IsLinkHovered = true;
+    }
+
+    private void LinkCard_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: Message message } card) return;
+        // Its picture and text raise this on the way out of themselves: only a pointer off the card ends it.
+        var at = e.GetCurrentPoint(card).Position;
+        if (at.X >= 0 && at.Y >= 0 && at.X <= card.ActualWidth && at.Y <= card.ActualHeight) return;
+        message.IsLinkHovered = false;
     }
 
     private static void SpringIn(FrameworkElement bubble, bool outgoing)

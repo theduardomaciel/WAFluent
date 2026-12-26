@@ -236,8 +236,9 @@
                                          reads evenly around the words. (TextLineBounds="Tight" trims every line and makes
                                          wrapped lines overlap.) -->
                                     <!-- Link preview: the sender's card (picture, title, description, site). Click opens the link. -->
-                                    <Border Grid.Row="2" Margin="-6,-6,-6,10" CornerRadius="{x:Bind LinkCardCorners}" Background="{ThemeResource FileCardBrush}"
-                                            x:Name="LinkPreview" x:Load="{x:Bind HasLink}" Tag="{x:Bind}" Tapped="Link_Tapped" helpers:HandCursor.On="True" MaxWidth="{x:Bind helpers:Ui.LinkCardWidth(IsPost)}" HorizontalAlignment="Stretch">
+                                    <Border Grid.Row="2" Margin="-6,-6,-6,10" CornerRadius="{x:Bind LinkCardCorners}" Background="{x:Bind helpers:Ui.CardFill(IsLinkHovered), Mode=OneWay}"
+                                            x:Name="LinkPreview" x:Load="{x:Bind HasLink}" Tag="{x:Bind}" Tapped="Link_Tapped" helpers:HandCursor.On="True" MaxWidth="{x:Bind helpers:Ui.LinkCardWidth(IsPost)}" HorizontalAlignment="Stretch"
+                                            PointerEntered="LinkCard_PointerEntered" PointerExited="LinkCard_PointerExited">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="Auto" />

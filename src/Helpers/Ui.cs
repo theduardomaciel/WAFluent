@@ -54,6 +54,12 @@ public static class Ui
     public static Brush SelectionTint(bool selected) =>
         new SolidColorBrush(selected ? Windows.UI.Color.FromArgb(0x33, 0x00, 0xA8, 0x84) : Microsoft.UI.Colors.Transparent);
 
+    /// <summary>
+    /// A link's card: its own fill, or a shade of it under the pointer — the only way it says it's a
+    /// link, since the card sits on the bubble and its fill is nearly the bubble's.
+    /// </summary>
+    public static Brush CardFill(bool hovered) => Themed.Brush(hovered ? "FileCardHoverBrush" : "FileCardBrush");
+
     /// <summary>The bubble colour: green for yours (time pills under stickers and big emoji match).</summary>
     /// <summary>Red for a missed call, the usual grey otherwise.</summary>
     /// <summary>The icon on a call's card in a chat: red for one you missed.</summary>

@@ -319,6 +319,10 @@ public sealed class Message : Observable
     private bool _selecting;
     /// <summary>Picked in select mode (the row is tinted and its circle ticked).</summary>
     public bool IsSelected { get => _isSelected; set => Set(ref _isSelected, value); }
+
+    private bool _isLinkHovered;
+    /// <summary>The pointer is over its link's card, which darkens (or lightens) to say it's a link.</summary>
+    public bool IsLinkHovered { get => _isLinkHovered; set => Set(ref _isLinkHovered, value); }
     /// <summary>Select mode is on: every message shows its circle.</summary>
     public bool Selecting { get => _selecting; set => Set(ref _selecting, value); }
     /// <summary>A notice about disappearing messages ("… turned on disappearing messages", "… updated the message timer").</summary>
