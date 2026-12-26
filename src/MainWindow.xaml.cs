@@ -53,6 +53,7 @@ public sealed partial class MainWindow : Window
         SetupChatMenus();
         SetupInfoPanel();
         SetupTheme();
+        SetupLanguage();
         SetupTray();
         SetupBubbleMotion();
         SetupStickers();

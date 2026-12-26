@@ -25,7 +25,12 @@ public sealed partial class MainWindow
 
     private void SetupTheme()
     {
-        ThemeBox.ItemsSource = new[] { "System (default)", "Light", "Dark" };
+        ThemeBox.ItemsSource = new[]
+        {
+            Helpers.Loc.T("settings.theme.system"),
+            Helpers.Loc.T("settings.theme.light"),
+            Helpers.Loc.T("settings.theme.dark"),
+        };
         ThemeBox.SelectedIndex = Math.Max(0, Array.IndexOf(Themes, _ui.Theme));
         ThemeBox.SelectionChanged += (_, _) =>
         {

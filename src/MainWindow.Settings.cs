@@ -12,6 +12,40 @@ namespace WhatsAppNative;
 /// </summary>
 public sealed partial class MainWindow
 {
+    // ───────────── Settings: language ─────────────
+
+    /// <summary>
+    /// The choices in Settings › Language: what ui.json keeps, and the name it reads as. The two
+    /// languages are named in themselves, so they read the same whichever one is on; only "follow
+    /// Windows" has to be translated.
+    /// </summary>
+    private static readonly (string Value, string Label)[] Languages =
+    [
+        ("", Helpers.Loc.T("settings.language.system")),
+        ("en-US", "English"),
+        ("pt-BR", "Português (Brasil)"),
+    ];
+
+    /// <summary>
+    /// Language is picked here and read at the next start (Helpers/Loc.Apply in App.OnLaunched):
+    /// every label on screen was made once, in the language the app started in, so a live swap
+    /// would have to rebuild the window.
+    /// </summary>
+    private void SetupLanguage()
+    {
+        LanguageBox.ItemsSource = Languages.Select(language => language.Label).ToArray();
+        LanguageBox.SelectedIndex = Math.Max(0, Array.FindIndex(Languages, language => language.Value == _ui.Language));
+        LanguageBox.SelectionChanged += (_, _) =>
+        {
+            var language = Languages[Math.Max(0, LanguageBox.SelectedIndex)].Value;
+            if (language == _ui.Language) return;
+            _ui.Language = language;
+            _ui.Save();
+            LanguageRestartHint.Visibility = Visibility.Visible;
+        };
+        LanguageRestartHint.Visibility = Visibility.Collapsed;
+    }
+
     // ───────────── Settings: quick reactions ─────────────
 
     private static readonly string[] DefaultQuickReactions = ["❤️", "👍", "😂", "😮", "😢"];
@@ -31,8 +65,9 @@ public sealed partial class MainWindow
                 CornerRadius = new CornerRadius(8),
                 Content = new TextBlock { Text = _ui.QuickReactions[i], FontSize = 26, FontFamily = Controls.EmojiPicker.EmojiFont },
             };
-            ToolTipService.SetToolTip(slot, index == 0 ? "First: also used when you double-click a message" : "Click to change");
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(slot, $"Quick reaction {index + 1}: {_ui.QuickReactions[i]}");
+            ToolTipService.SetToolTip(slot, Helpers.Loc.T(index == 0 ? "settings.quickReactions.first" : "settings.quickReactions.change"));
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(slot,
+                Helpers.Loc.T("settings.quickReactions.slot", index + 1, _ui.QuickReactions[i]));
             slot.Click += (_, _) => OpenEmojiPicker(slot, emoji =>
             {
                 var list = _ui.QuickReactions.ToList();
@@ -51,7 +86,11 @@ public sealed partial class MainWindow
 
     /// <summary>The three choices, in the order the boxes show them: the stored value and its label.</summary>
     private static readonly (string Value, string Label)[] DownloadChoices =
-        [("always", "As they arrive"), ("open", "When I open the chat"), ("never", "Only when I ask")];
+    [
+        ("always", Helpers.Loc.T("settings.downloads.always")),
+        ("open", Helpers.Loc.T("settings.downloads.open")),
+        ("never", Helpers.Loc.T("settings.downloads.never")),
+    ];
 
     /// <summary>Fills the four boxes from the settings, each showing the choice it holds.</summary>
     private void SetupDownloads()

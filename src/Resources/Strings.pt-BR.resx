@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <!-- Português (Brasil). Follows the wording WhatsApp uses in its own Brazilian client where it has one. -->
+  <data name="rail.chats" xml:space="preserve">
+    <value>Conversas</value>
+  </data>
+  <data name="rail.calls" xml:space="preserve">
+    <value>Ligações</value>
+  </data>
+  <data name="rail.status" xml:space="preserve">
+    <value>Status</value>
+  </data>
+  <data name="rail.channels" xml:space="preserve">
+    <value>Canais</value>
+  </data>
+  <data name="rail.starred" xml:space="preserve">
+    <value>Mensagens favoritas</value>
+  </data>
+  <data name="rail.archived" xml:space="preserve">
+    <value>Conversas arquivadas</value>
+  </data>
+  <data name="rail.settings" xml:space="preserve">
+    <value>Configurações</value>
+  </data>
+  <data name="rail.profile" xml:space="preserve">
+    <value>Perfil</value>
+  </data>
+  <data name="settings.language" xml:space="preserve">
+    <value>Idioma</value>
+  </data>
+  <data name="settings.language.system" xml:space="preserve">
+    <value>Seguir o Windows</value>
+  </data>
+  <data name="settings.language.restart" xml:space="preserve">
+    <value>Feche e abra o WAFluent de novo para ver a mudança.</value>
+  </data>
+  <data name="settings.customization" xml:space="preserve">
+    <value>Personalização</value>
+  </data>
+  <data name="settings.theme" xml:space="preserve">
+    <value>Tema</value>
+  </data>
+  <data name="settings.theme.system" xml:space="preserve">
+    <value>Sistema (padrão)</value>
+  </data>
+  <data name="settings.theme.light" xml:space="preserve">
+    <value>Claro</value>
+  </data>
+  <data name="settings.theme.dark" xml:space="preserve">
+    <value>Escuro</value>
+  </data>
+  <data name="settings.handCursor" xml:space="preserve">
+    <value>Cursor de mão</value>
+  </data>
+  <data name="settings.accent" xml:space="preserve">
+    <value>Usar a cor de destaque do Windows</value>
+  </data>
+  <data name="settings.smoothScroll" xml:space="preserve">
+    <value>Rolagem suave</value>
+  </data>
+  <data name="settings.minimizeToTray" xml:space="preserve">
+    <value>Minimizar e fechar para a bandeja</value>
+  </data>
+  <data name="settings.quickReactions" xml:space="preserve">
+    <value>Reações rápidas</value>
+  </data>
+  <data name="settings.quickReactions.help" xml:space="preserve">
+    <value>Aparecem ao clicar com o botão direito em uma mensagem. Clique duas vezes em uma mensagem para usar a primeira. Clique em uma para trocá-la.</value>
+  </data>
+  <data name="settings.quickReactions.reset" xml:space="preserve">
+    <value>Restaurar o padrão</value>
+  </data>
+  <data name="settings.quickReactions.first" xml:space="preserve">
+    <value>A primeira: também é usada ao clicar duas vezes em uma mensagem</value>
+  </data>
+  <data name="settings.quickReactions.change" xml:space="preserve">
+    <value>Clique para trocar</value>
+  </data>
+  <data name="settings.quickReactions.slot" xml:space="preserve">
+    <value>Reação rápida {0}: {1}</value>
+  </data>
+  <data name="settings.use24Hour" xml:space="preserve">
+    <value>Usar horário de 24 horas</value>
+  </data>
+  <data name="settings.notifications" xml:space="preserve">
+    <value>Notificações</value>
+  </data>
+  <data name="settings.hdMedia" xml:space="preserve">
+    <value>Enviar fotos e vídeos em HD por padrão</value>
+  </data>
+  <data name="settings.downloads" xml:space="preserve">
+    <value>Baixar anexos</value>
+  </data>
+  <data name="settings.downloads.photos" xml:space="preserve">
+    <value>Fotos</value>
+  </data>
+  <data name="settings.downloads.videos" xml:space="preserve">
+    <value>Vídeos</value>
+  </data>
+  <data name="settings.downloads.voice" xml:space="preserve">
+    <value>Mensagens de voz</value>
+  </data>
+  <data name="settings.downloads.documents" xml:space="preserve">
+    <value>Documentos</value>
+  </data>
+  <data name="settings.downloads.metered" xml:space="preserve">
+    <value>Pausar downloads automáticos em conexão limitada</value>
+  </data>
+  <data name="settings.downloads.always" xml:space="preserve">
+    <value>Assim que chegarem</value>
+  </data>
+  <data name="settings.downloads.open" xml:space="preserve">
+    <value>Ao abrir a conversa</value>
+  </data>
+  <data name="settings.downloads.never" xml:space="preserve">
+    <value>Só quando eu pedir</value>
+  </data>
+  <data name="settings.off" xml:space="preserve">
+    <value>Desativado</value>
+  </data>
+  <data name="settings.on" xml:space="preserve">
+    <value>Ativado</value>
+  </data>
+</root>

@@ -27,7 +27,9 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        Helpers.AppColors.Apply(Services.UiSettings.Load().UseSystemAccent);
+        var settings = Services.UiSettings.Load();
+        Helpers.Loc.Apply(settings.Language);   // before any text is made
+        Helpers.AppColors.Apply(settings.UseSystemAccent);
         Helpers.AppColors.FollowWindows(Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread());
         Helpers.TempCache.ClearStale();   // pictures left behind by a crash
         _window = new MainWindow();

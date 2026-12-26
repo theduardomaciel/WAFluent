@@ -1160,7 +1160,7 @@
                         SelectionChanged="Nav_SelectionChanged"
                         ItemInvoked="Nav_ItemInvoked">
             <NavigationView.MenuItems>
-                <NavigationViewItem Content="Chats" Tag="Chats" IsSelected="True">
+                <NavigationViewItem Content="{x:Bind helpers:Loc.T('rail.chats')}" Tag="Chats" IsSelected="True">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE8BD;" />
                     </NavigationViewItem.Icon>
@@ -1169,7 +1169,7 @@
                                    Visibility="{x:Bind helpers:Ui.Positive(ViewModel.UnreadChats), Mode=OneWay}" />
                     </NavigationViewItem.InfoBadge>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Calls" Tag="Calls">
+                <NavigationViewItem Content="{x:Bind helpers:Loc.T('rail.calls')}" Tag="Calls">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE717;" />
                     </NavigationViewItem.Icon>
@@ -1179,7 +1179,7 @@
                                    Visibility="{x:Bind helpers:Ui.Positive(ViewModel.MissedCalls), Mode=OneWay}" />
                     </NavigationViewItem.InfoBadge>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Status" Tag="Status">
+                <NavigationViewItem Content="{x:Bind helpers:Loc.T('rail.status')}" Tag="Status">
                     <NavigationViewItem.Icon>
                         <!-- A circle in a ring of four pieces, drawn as an outline like the other icons: the icon font has no status glyph. -->
                         <PathIcon Margin="-1" Data="F0 M14.55,3.41 A8.0,8.0 0 0 1 14.55,12.59 L13.49,11.84 A6.7,6.7 0 0 0 13.49,4.16 Z M12.59,14.55 A8.0,8.0 0 0 1 3.41,14.55 L4.16,13.49 A6.7,6.7 0 0 0 11.84,13.49 Z M1.45,12.59 A8.0,8.0 0 0 1 1.45,3.41 L2.51,4.16 A6.7,6.7 0 0 0 2.51,11.84 Z M3.41,1.45 A8.0,8.0 0 0 1 12.59,1.45 L11.84,2.51 A6.7,6.7 0 0 0 4.16,2.51 Z M8,3.4 A4.6,4.6 0 1 1 7.99,3.4 Z M8,4.7 A3.3,3.3 0 1 1 7.99,4.7 Z" />
@@ -1190,7 +1190,7 @@
                                    Visibility="{x:Bind ViewModel.HasNewStatus, Mode=OneWay}" />
                     </NavigationViewItem.InfoBadge>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Channels" Tag="Channels">
+                <NavigationViewItem Content="{x:Bind helpers:Loc.T('rail.channels')}" Tag="Channels">
                     <NavigationViewItem.Icon>
                         <!-- A speech bubble with a broadcast mark in it, drawn as an outline: the icon font has no channels glyph. -->
                         <PathIcon Margin="-1" Data="F0 M1.82,10.89 A7.0,7.0 0 1 1 4.93,13.89 Q3.3,14.5 1.5,14.8 Q2.3,13.3 1.82,10.89 Z M3.23,10.82 A5.75,5.75 0 1 1 4.95,12.48 Q3.9,13.2 3.1,13.5 Q3.3,12.4 3.23,10.82 Z M9.05,7.60 A1.05,1.05 0 1 1 6.95,7.60 A1.05,1.05 0 1 1 9.05,7.60 Z M10.28,4.68 A3.7,3.7 0 0 1 10.28,10.52 L9.60,9.65 A2.6,2.6 0 0 0 9.60,5.55 Z M5.72,10.52 A3.7,3.7 0 0 1 5.72,4.68 L6.40,5.55 A2.6,2.6 0 0 0 6.40,9.65 Z" />
@@ -1204,23 +1204,23 @@
             </NavigationView.MenuItems>
 
             <NavigationView.FooterMenuItems>
-                <NavigationViewItem Content="Starred messages" Tag="Starred">
+                <NavigationViewItem Content="{x:Bind helpers:Loc.T('rail.starred')}" Tag="Starred">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE734;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Archived chats" Tag="Archived">
+                <NavigationViewItem Content="{x:Bind helpers:Loc.T('rail.archived')}" Tag="Archived">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE7B8;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Settings" Tag="Settings">
+                <NavigationViewItem Content="{x:Bind helpers:Loc.T('rail.settings')}" Tag="Settings">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE713;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <!-- Profile photo; the placeholder is swapped for the real picture once linked. -->
-                <NavigationViewItem Content="Profile" Tag="Profile">
+                <NavigationViewItem Content="{x:Bind helpers:Loc.T('rail.profile')}" Tag="Profile">
                     <NavigationViewItem.Resources>
                         <x:Double x:Key="NavigationViewItemOnLeftIconBoxHeight">24</x:Double>
                     </NavigationViewItem.Resources>
@@ -1415,20 +1415,26 @@
                     <!-- Settings (MainWindow.Settings.cs) -->
                     <ScrollViewer x:Name="SettingsPanel" Grid.Row="1" Grid.RowSpan="3" Visibility="Collapsed" Padding="16,4,16,16">
                         <StackPanel Spacing="20">
-                            <TextBlock Text="Customization" FontWeight="SemiBold" />
-                            <ComboBox x:Name="ThemeBox" Header="Theme" MinWidth="200" />
-                            <ToggleSwitch x:Name="HandCursorSwitch" Header="Hand pointer" OffContent="Off" OnContent="On" Toggled="HandCursor_Toggled" />
-                            <ToggleSwitch x:Name="SystemAccentSwitch" Header="Use Windows accent colour" OffContent="Off" OnContent="On" Toggled="SystemAccent_Toggled" />
-                            <ToggleSwitch x:Name="SmoothScrollSwitch" Header="Smooth scrolling" OffContent="Off" OnContent="On" Toggled="SmoothScroll_Toggled" />
-                            <ToggleSwitch x:Name="MinimizeToTraySwitch" Header="Minimize and close to tray" OffContent="Off" OnContent="On" />
+                            <TextBlock Text="{x:Bind helpers:Loc.T('settings.customization')}" FontWeight="SemiBold" />
+                            <ComboBox x:Name="ThemeBox" Header="{x:Bind helpers:Loc.T('settings.theme')}" MinWidth="200" />
+                            <StackPanel Spacing="4">
+                                <ComboBox x:Name="LanguageBox" Header="{x:Bind helpers:Loc.T('settings.language')}" MinWidth="200" />
+                                <!-- Shown once a language is picked: the labels on screen were made at startup. -->
+                                <TextBlock x:Name="LanguageRestartHint" Text="{x:Bind helpers:Loc.T('settings.language.restart')}"
+                                           Style="{StaticResource MetaTextStyle}" TextWrapping="Wrap" Visibility="Collapsed" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="HandCursorSwitch" Header="{x:Bind helpers:Loc.T('settings.handCursor')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" Toggled="HandCursor_Toggled" />
+                            <ToggleSwitch x:Name="SystemAccentSwitch" Header="{x:Bind helpers:Loc.T('settings.accent')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" Toggled="SystemAccent_Toggled" />
+                            <ToggleSwitch x:Name="SmoothScrollSwitch" Header="{x:Bind helpers:Loc.T('settings.smoothScroll')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" Toggled="SmoothScroll_Toggled" />
+                            <ToggleSwitch x:Name="MinimizeToTraySwitch" Header="{x:Bind helpers:Loc.T('settings.minimizeToTray')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" />
                             <StackPanel Spacing="8">
                                 <Grid>
-                                    <TextBlock Text="Quick reactions" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,36,0" />
+                                    <TextBlock Text="{x:Bind helpers:Loc.T('settings.quickReactions')}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,36,0" />
                                     <!-- Hover it to read what these are. A button only so the tip shows; it does nothing when clicked,
                                          and doesn't light up or press in. -->
                                     <Button HorizontalAlignment="Right" VerticalAlignment="Center" Width="28" Height="28" Padding="0" MinWidth="0" MinHeight="0"
-                                            Background="Transparent" BorderThickness="0" IsTabStop="False" ToolTipService.ToolTip="Shown when you right-click a message. Double-click a message to use the first. Click one to change it."
-                                            AutomationProperties.Name="Shown when you right-click a message. Double-click a message to use the first. Click one to change it.">
+                                            Background="Transparent" BorderThickness="0" IsTabStop="False" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('settings.quickReactions.help')}"
+                                            AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.quickReactions.help')}">
                                         <Button.Resources>
                                             <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="Transparent" />
                                             <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="Transparent" />
@@ -1439,17 +1445,17 @@
                                     </Button>
                                 </Grid>
                                 <StackPanel x:Name="QuickReactionSlots" Orientation="Horizontal" Spacing="6" />
-                                <HyperlinkButton Content="Reset to default" Padding="0" Click="ResetQuickReactions_Click" />
+                                <HyperlinkButton Content="{x:Bind helpers:Loc.T('settings.quickReactions.reset')}" Padding="0" Click="ResetQuickReactions_Click" />
                             </StackPanel>
-                            <ToggleSwitch x:Name="Use24HourSwitch" Header="Use 24-hour time" OffContent="Off" OnContent="On" Toggled="Use24Hour_Toggled" />
-                            <ToggleSwitch x:Name="NotificationsSwitch" Header="Notifications" OffContent="Off" OnContent="On" Toggled="Notifications_Toggled" />
-                            <ToggleSwitch x:Name="HdMediaSwitch" Header="Send photos and videos in HD by default" OffContent="Off" OnContent="On" Toggled="HdMedia_Toggled" />
-                            <TextBlock Text="Download attachments" FontWeight="SemiBold" Margin="0,10,0,0" />
-                            <ComboBox x:Name="DownloadPhotosBox" Header="Photos" MinWidth="300" SelectionChanged="Downloads_Changed" />
-                            <ComboBox x:Name="DownloadVideosBox" Header="Videos" MinWidth="300" SelectionChanged="Downloads_Changed" />
-                            <ComboBox x:Name="DownloadAudioBox" Header="Voice messages" MinWidth="300" SelectionChanged="Downloads_Changed" />
-                            <ComboBox x:Name="DownloadDocumentsBox" Header="Documents" MinWidth="300" SelectionChanged="Downloads_Changed" />
-                            <ToggleSwitch x:Name="PauseDownloadsSwitch" Header="Pause automatic downloads on a metered connection" OffContent="Off" OnContent="On" Toggled="PauseDownloads_Toggled" />
+                            <ToggleSwitch x:Name="Use24HourSwitch" Header="{x:Bind helpers:Loc.T('settings.use24Hour')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" Toggled="Use24Hour_Toggled" />
+                            <ToggleSwitch x:Name="NotificationsSwitch" Header="{x:Bind helpers:Loc.T('settings.notifications')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" Toggled="Notifications_Toggled" />
+                            <ToggleSwitch x:Name="HdMediaSwitch" Header="{x:Bind helpers:Loc.T('settings.hdMedia')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" Toggled="HdMedia_Toggled" />
+                            <TextBlock Text="{x:Bind helpers:Loc.T('settings.downloads')}" FontWeight="SemiBold" Margin="0,10,0,0" />
+                            <ComboBox x:Name="DownloadPhotosBox" Header="{x:Bind helpers:Loc.T('settings.downloads.photos')}" MinWidth="300" SelectionChanged="Downloads_Changed" />
+                            <ComboBox x:Name="DownloadVideosBox" Header="{x:Bind helpers:Loc.T('settings.downloads.videos')}" MinWidth="300" SelectionChanged="Downloads_Changed" />
+                            <ComboBox x:Name="DownloadAudioBox" Header="{x:Bind helpers:Loc.T('settings.downloads.voice')}" MinWidth="300" SelectionChanged="Downloads_Changed" />
+                            <ComboBox x:Name="DownloadDocumentsBox" Header="{x:Bind helpers:Loc.T('settings.downloads.documents')}" MinWidth="300" SelectionChanged="Downloads_Changed" />
+                            <ToggleSwitch x:Name="PauseDownloadsSwitch" Header="{x:Bind helpers:Loc.T('settings.downloads.metered')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" Toggled="PauseDownloads_Toggled" />
                         </StackPanel>
                     </ScrollViewer>
                     <!-- ───── Calls (MainWindow.CallsPage.cs): search, Favourites, Recent ───── -->

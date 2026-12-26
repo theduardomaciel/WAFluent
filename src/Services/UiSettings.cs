@@ -31,6 +31,9 @@ public sealed class UiSettings
     /// <summary>System (follows Windows), Light or Dark.</summary>
     public string Theme { get; set; } = "System";
 
+    /// <summary>The language the app's own words are in: "" follows Windows, or "en-US", "pt-BR" (Helpers/Loc).</summary>
+    public string Language { get; set; } = "";
+
     /// <summary>Minimizing hides the window to a tray icon.</summary>
     public bool MinimizeToTray { get; set; }
 
