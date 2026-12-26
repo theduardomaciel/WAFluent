@@ -28,7 +28,7 @@ use crate::protocol::Event as Out;
 const WORKERS: usize = 3;
 
 /// Marks an attachment the phone no longer has, so it isn't asked again every launch.
-const GONE: &str = "!gone";
+pub(crate) const GONE: &str = "!gone";
 
 pub struct Request {
     pub chat_id: String,

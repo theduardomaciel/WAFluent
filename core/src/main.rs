@@ -27,7 +27,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, mpsc};
 use whatsapp_rust::prelude::*;
 
-use protocol::{Command, Event as Out};
+use protocol::{Command, DownloadWhen, Event as Out};
 use store::{ChatMeta, Store, StoredMessage};
 
 type Tx = mpsc::UnboundedSender<Out>;
@@ -62,6 +62,51 @@ struct FirstSync {
 /// Kept in the store while the first sync runs, so closing the app half-way doesn't lose it.
 const FIRST_SYNC_FLAG: &str = "first_sync_pending";
 
+/// Settings › Download attachments: when each kind is saved as its message arrives, and whether the
+/// automatic ones pause on a connection Windows charges for.
+#[derive(Clone, Copy)]
+pub(crate) struct Downloads {
+    photos: DownloadWhen,
+    videos: DownloadWhen,
+    audio: DownloadWhen,
+    documents: DownloadWhen,
+    metered: bool,
+}
+
+impl Default for Downloads {
+    /// Nothing is fetched unasked until the app says otherwise (it does, as it starts).
+    fn default() -> Self {
+        Self {
+            photos: DownloadWhen::Open,
+            videos: DownloadWhen::Open,
+            audio: DownloadWhen::Open,
+            documents: DownloadWhen::Open,
+            metered: false,
+        }
+    }
+}
+
+/// The biggest attachment saved without being asked, whatever its kind: one clip can be most of a
+/// gigabyte, and the disk is the user's.
+const AUTOMATIC_LIMIT: u64 = 16 * 1024 * 1024;
+
+impl Downloads {
+    /// Whether an attachment is saved as it arrives: its kind is set to "always", the connection
+    /// isn't metered, and it isn't too big. Everything else waits for its chat to be opened.
+    fn automatic(&self, media_type: &str, bytes: u64) -> bool {
+        if self.metered || bytes > AUTOMATIC_LIMIT {
+            return false;
+        }
+        let when = match media_type {
+            "image" | "sticker" => self.photos,
+            "video" => self.videos,
+            "audio" => self.audio,
+            _ => self.documents,
+        };
+        when == DownloadWhen::Always
+    }
+}
+
 /// Everything the event handlers share.
 #[derive(Clone)]
 pub(crate) struct Ctx {
@@ -90,6 +135,8 @@ pub(crate) struct Ctx {
     pub(crate) calls: Arc<Mutex<calls::Calls>>,
     /// Where the first sync after linking has got to.
     sync: Arc<Mutex<FirstSync>>,
+    /// How attachments are saved as they arrive (Settings › Download attachments).
+    downloads: Arc<Mutex<Downloads>>,
     /// Pinged on logging out: this process ends, and the app starts another on a clean session.
     quit: Arc<Notify>,
 }
@@ -109,6 +156,10 @@ impl Ctx {
 
     fn sync(&self) -> std::sync::MutexGuard<'_, FirstSync> {
         self.sync.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn downloads(&self) -> std::sync::MutexGuard<'_, Downloads> {
+        self.downloads.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub(crate) fn db(&self) -> std::sync::MutexGuard<'_, Store> {
@@ -194,6 +245,7 @@ async fn run(dir: PathBuf) {
             started: first_sync.then(std::time::Instant::now),
             ..Default::default()
         })),
+        downloads: Arc::default(),
         quit: Arc::new(Notify::new()),
     };
     ctx.status("starting", None);
@@ -282,8 +334,10 @@ async fn run(dir: PathBuf) {
                         poll_vote(&ctx, &m.client, &m.info, vote).await;
                     } else {
                         on_message(&ctx, &m.message, &m.info);
-                        // A group this PC hasn't a name for (it wasn't in the phone's history): ask for it.
                         let chat_id = m.info.source.chat.to_non_ad_string();
+                        // Settings › Download attachments: its file is saved now, when its kind says so.
+                        auto_download(&ctx, &chat_id, &m.info.id);
+                        // A group this PC hasn't a name for (it wasn't in the phone's history): ask for it.
                         if ctx.db().group_is_nameless(&chat_id) {
                             name_group(&ctx, &m.client, chat_id);
                         }
@@ -702,6 +756,12 @@ async fn on_command(ctx: &Ctx, client: &Arc<Client>, cmd: Command) {
         Command::DownloadMedia { chat_id, message_id, force } => {
             let _ = ctx.media.send(media::Request { chat_id, message_id, force });
         }
+        Command::StorageUsage => storage_usage(&ctx),
+        Command::SetDownloads { photos, videos, audio, documents, metered } => {
+            *ctx.downloads() = Downloads { photos, videos, audio, documents, metered };
+            info!("downloads: photos {photos:?}, videos {videos:?}, audio {audio:?}, documents {documents:?}, metered {metered}");
+        }
+        Command::DeleteMedia { chat_id, message_id } => delete_media(&ctx, &chat_id, message_id.as_deref()),
         Command::BackfillMedia { chat_id, before_id } => {
             let anchor = {
                 let db = ctx.db();
@@ -1390,6 +1450,58 @@ fn send_reactions(ctx: &Ctx, chat_id: String, message_id: String) {
 }
 
 /// Logged out: the local copy of chats, names and pictures goes too.
+/// Settings › Storage: the room the saved attachments take, and what the stores themselves take.
+fn storage_usage(ctx: &Ctx) {
+    let (kinds, chats) = ctx.db().storage();
+    let size = |name: &str| std::fs::metadata(ctx.data_dir.join(name)).map(|m| m.len()).unwrap_or(0);
+    ctx.send(Out::Storage {
+        database: size("wafluent.db") + size("wafluent.db-wal"),
+        session: size("whatsapp.db") + size("whatsapp.db-wal"),
+        avatars: dir_size(&ctx.data_dir.join("avatars")),
+        kinds: kinds
+            .into_iter()
+            .map(|(kind, bytes, count)| protocol::StorageKind { kind, bytes, count })
+            .collect(),
+        chats: chats
+            .into_iter()
+            .map(|(chat_id, bytes, count)| protocol::StorageChat { chat_id, bytes, count })
+            .collect(),
+    });
+}
+
+fn dir_size(dir: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut total = 0;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        total += if meta.is_dir() { dir_size(&entry.path()) } else { meta.len() };
+    }
+    total
+}
+
+/// Settings › Storage: delete the saved copies of a chat's attachments. They stay on your phone,
+/// and the messages themselves stay: their thumbnails come back in their place.
+fn delete_media(ctx: &Ctx, chat_id: &str, message_id: Option<&str>) {
+    let (message_ids, freed) = ctx.db().clear_media(chat_id, message_id);
+    info!("storage: deleted {} saved attachment(s), {freed} bytes freed", message_ids.len());
+    ctx.send(Out::MediaDeleted { chat_id: chat_id.to_string(), message_ids, freed });
+}
+
+/// Settings › Download attachments: saves the file of a message that just arrived, when its kind is
+/// set to be saved without asking. Only live messages reach here: history from the phone waits for
+/// its chat however the settings read, so a new link never sets a year of pictures downloading.
+fn auto_download(ctx: &Ctx, chat_id: &str, message_id: &str) {
+    // Statuses and channels are read on their own screens, which ask for what they show.
+    if chat_id == "status@broadcast" || channels::is_channel(chat_id) {
+        return;
+    }
+    let Some((media, path)) = ctx.db().media(chat_id, message_id) else { return };
+    if !path.is_empty() || !ctx.downloads().automatic(media.media_type, media.file_length) {
+        return;
+    }
+    let _ = ctx.media.send(media::Request { chat_id: chat_id.into(), message_id: message_id.into(), force: false });
+}
+
 fn forget_everything(ctx: &Ctx) {
     ctx.db().clear();
     ctx.db().remove_flag(FIRST_SYNC_FLAG);
@@ -2350,4 +2462,36 @@ async fn resolve_number(ctx: &Ctx, client: &Arc<Client>, phone: &str) -> Option<
     let _ = ctx.avatars.send(avatars::Request { chat_id: chat_id.clone(), force: false });
     send_chat(ctx, &chat_id);
     Some(chat_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy(photos: DownloadWhen, videos: DownloadWhen, metered: bool) -> Downloads {
+        Downloads { photos, videos, audio: DownloadWhen::Open, documents: DownloadWhen::Open, metered }
+    }
+
+    #[test]
+    fn automatic_follows_each_kind() {
+        let p = policy(DownloadWhen::Always, DownloadWhen::Open, false);
+        assert!(p.automatic("image", 1_000));
+        assert!(p.automatic("sticker", 1_000));
+        assert!(!p.automatic("video", 1_000));
+        assert!(!p.automatic("document", 1_000));
+    }
+
+    #[test]
+    fn automatic_pauses_on_a_metered_connection() {
+        let p = policy(DownloadWhen::Always, DownloadWhen::Always, true);
+        assert!(!p.automatic("image", 1_000));
+        assert!(!p.automatic("video", 1_000));
+    }
+
+    #[test]
+    fn automatic_stops_at_the_size_limit() {
+        let p = policy(DownloadWhen::Always, DownloadWhen::Always, false);
+        assert!(p.automatic("video", AUTOMATIC_LIMIT));
+        assert!(!p.automatic("video", AUTOMATIC_LIMIT + 1));
+    }
 }

@@ -64,6 +64,12 @@ pub enum Event {
     Media { chat_id: String, message_id: String, path: String },
     /// `downloadMedia` failed (e.g. the phone deleted it from WhatsApp's servers).
     MediaFailed { chat_id: String, message_id: String, reason: String },
+    /// What the saved attachments take: the stores themselves (`database`, `session`), the cached
+    /// pictures, and the attachments by kind and by chat, largest first. Settings › Storage.
+    Storage { database: u64, session: u64, avatars: u64, kinds: Vec<StorageKind>, chats: Vec<StorageChat> },
+    /// Saved copies were deleted from this PC (they're still on your phone): the app shows those
+    /// messages' thumbnails again. `freed` is the room that came back.
+    MediaDeleted { chat_id: String, message_ids: Vec<String>, freed: u64 },
     /// Reply to `sendText`: the message as stored, with its real id.
     Sent { chat_id: String, temp_id: String, message: MessageDto },
     /// `sendText` failed; the UI marks its pending bubble.
@@ -396,6 +402,19 @@ fn yes() -> bool {
     true
 }
 
+/// When attachments of a kind are saved as their message arrives (Settings › Download attachments).
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum DownloadWhen {
+    /// As the message arrives, while the app is running.
+    Always,
+    /// When the chat is opened and the app asks for it (what a PC that has just been linked does).
+    #[default]
+    Open,
+    /// Only when the file itself is opened.
+    Never,
+}
+
 /// UI -> Core.
 #[derive(Deserialize, Debug)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -427,6 +446,25 @@ pub enum Command {
     /// messages before `before_id` (default: the newest) from the phone. Each message that
     /// gains its details comes back as `messageUpdated`.
     BackfillMedia { chat_id: String, before_id: Option<String> },
+    /// What the saved attachments take, by kind and by chat; answered by `storage`.
+    StorageUsage,
+    /// How attachments are saved as they arrive (Settings › Download attachments): "always",
+    /// "open" or "never" by kind; `metered` pauses the automatic ones on a connection Windows
+    /// charges for. Only messages that arrive while the app is running are affected.
+    SetDownloads {
+        photos: DownloadWhen,
+        videos: DownloadWhen,
+        audio: DownloadWhen,
+        documents: DownloadWhen,
+        metered: bool,
+    },
+    /// Delete the saved copies of a chat's attachments — all of them, or one message's — so they
+    /// can be downloaded again. Nothing leaves your phone; answered by `mediaDeleted`.
+    DeleteMedia {
+        chat_id: String,
+        #[serde(default)]
+        message_id: Option<String>,
+    },
     /// Vote in a poll: the option names you now choose (none = take your vote back).
     VotePoll { chat_id: String, message_id: String, options: Vec<String> },
     /// Open (or start) the 1:1 chat with a phone number, e.g. from a shared contact card.
@@ -581,6 +619,25 @@ pub enum Command {
     /// Local only for now: clears the unread badge, sends no read receipts.
     MarkRead { chat_id: String },
     Logout,
+}
+
+/// One kind of attachment and the room its saved copies take.
+#[derive(Serialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageKind {
+    /// "image", "video", "audio", "document" or "sticker".
+    pub kind: String,
+    pub bytes: u64,
+    pub count: u32,
+}
+
+/// What one chat's saved attachments take.
+#[derive(Serialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageChat {
+    pub chat_id: String,
+    pub bytes: u64,
+    pub count: u32,
 }
 
 /// A sticker or GIF for the panel: the message it came in (to download and resend it).
