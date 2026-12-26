@@ -1185,20 +1185,20 @@ public sealed partial class MainWindow : Window
             return;
         }
         _ignoreScrollUntil = DateTime.Now.AddMilliseconds(800);
+        // The first go runs now, before the frame draws: queued for a later turn, the chat was drawn
+        // at the position it had in the one you left, then went down to the band.
+        Jump(2);
         void Jump(int triesLeft)
         {
-            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-            {
-                var index = ViewModel.UnreadDividerIndex;
-                if (index < 0) return;
-                MessagesScroller.UpdateLayout();
-                var band = Messages.GetOrCreateElement(index);
-                band.UpdateLayout();
-                band.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0.1, AnimationDesired = false });
-                if (triesLeft > 0) Jump(triesLeft - 1);   // rows measured on the way settle the position
-            });
+            var index = ViewModel.UnreadDividerIndex;
+            if (index < 0) return;
+            MessagesScroller.UpdateLayout();
+            var band = Messages.GetOrCreateElement(index);
+            band.UpdateLayout();
+            band.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0.1, AnimationDesired = false });
+            // rows measured on the way settle the position
+            if (triesLeft > 0) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => Jump(triesLeft - 1));
         }
-        Jump(2);
     }
 
     // ───────────── Calls ─────────────
@@ -1323,18 +1323,19 @@ public sealed partial class MainWindow : Window
     {
         HoldBottom();
         _ignoreScrollUntil = DateTime.Now.AddMilliseconds(800);
-        // Wait for the repeater to measure the new items, then jump to the end. Rows measured on
-        // the way down can make the list taller than guessed, so check again until it's settled.
+        // The end is reached now, in this turn, so the frame that first draws the conversation is
+        // already there: queued for a later turn, a chat you had just opened was drawn where the
+        // previous one had been scrolled, then snapped to the end a few milliseconds later.
+        // Rows measured on the way down can still make the list taller than guessed, so check
+        // again until it's settled.
+        Jump(3);
         void Jump(int triesLeft)
         {
-            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-            {
-                MessagesScroller.UpdateLayout();
-                MessagesScroller.ChangeView(null, MessagesScroller.ScrollableHeight, null, disableAnimation: true);
-                MessagesScroller.UpdateLayout();
-                if (triesLeft > 0 && MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset > 1) Jump(triesLeft - 1);
-            });
+            MessagesScroller.UpdateLayout();
+            MessagesScroller.ChangeView(null, MessagesScroller.ScrollableHeight, null, disableAnimation: true);
+            MessagesScroller.UpdateLayout();
+            if (triesLeft > 0 && MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset > 1)
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => Jump(triesLeft - 1));
         }
-        Jump(3);
     }
 }
