@@ -288,6 +288,10 @@ public sealed partial class MainWindow
         int Find() => chat.Messages.ToList().FindIndex(m => m.Id == messageId || m.AlbumItems?.Any(x => x.Id == messageId) == true);
         var index = Find();
         if (index < 0) return;
+        // Up the conversation to find it: the end is neither held there nor yours to return to.
+        _holdBottomUntil = default;
+        _scrolledThisChat = true;
+        TraceScroll($"reveal {messageId} (row {index})");
 
         UIElement? target = null;
         for (var pass = 0; pass < 3; pass++)

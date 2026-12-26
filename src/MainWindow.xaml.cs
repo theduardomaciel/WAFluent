@@ -82,6 +82,8 @@ public sealed partial class MainWindow : Window
         ViewModel.MessageArrived += m =>
         {
             // Follow new messages only when you're already at the bottom, not while reading older ones.
+            var whom = m.IsOutgoing ? "mine" : "theirs";
+            TraceScroll($"arrived {whom}, short of the end by {MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset:0}");
             if (m.IsOutgoing || MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset < 160) ScrollToBottom();
             else if (!m.IsOutgoing) { _missedWhileUp++; UpdateJumpDown(); }   // count it on the jump button
         };
@@ -1176,14 +1178,36 @@ public sealed partial class MainWindow : Window
         ScrollToStart();
     }
 
+    private Chat? _startedChat;        // the chat whose end (or band) the view was last put at
+    private bool _scrolledThisChat;    // you have taken the scroll since that chat opened
+
     /// <summary>A chat opens at its "unread messages" band when it has one, else at the bottom.</summary>
     private void ScrollToStart()
     {
+        var chat = ViewModel.SelectedChat;
+        TraceScroll($"start of {chat?.Name}: {chat?.Messages.Count} rows, band {ViewModel.UnreadDividerIndex},"
+                    + $" at {MessagesScroller.VerticalOffset:0} of {MessagesScroller.ScrollableHeight:0}");
+        if (!ReferenceEquals(chat, _startedChat))
+        {
+            (_startedChat, _scrolledThisChat) = (chat, false);
+        }
+        else if (_scrolledThisChat && MessagesScroller.ScrollableHeight > 0
+                 && MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset > MessagesScroller.ViewportHeight / 2)
+        {
+            // The chat you're already reading was handed over again (its messages came back a second
+            // time), and you're a good way up it: it stays where you left it, instead of going back to
+            // the end under your scroll. A settle's few pixels don't count — the end is still wanted.
+            TraceScroll("the same chat again: left where you put it");
+            return;
+        }
         if (ViewModel.UnreadDividerIndex < 0)
         {
             ScrollToBottom();
             return;
         }
+        // At the band, not the end: no hold, and the jump to it isn't the pointer's doing.
+        _holdBottomUntil = default;
+        _landingUntil = DateTime.Now.AddMilliseconds(250);
         _ignoreScrollUntil = DateTime.Now.AddMilliseconds(800);
         // The first go runs now, before the frame draws: queued for a later turn, the chat was drawn
         // at the position it had in the one you left, then went down to the band.
@@ -1279,10 +1303,63 @@ public sealed partial class MainWindow : Window
 
     private DateTime _ignoreScrollUntil;
 
+#if DEBUG
+    private static readonly bool _scrollTrace = Environment.GetEnvironmentVariable("WAFLUENT_SCROLL_TRACE") != "0";
+#else
+    private static readonly bool _scrollTrace = Environment.GetEnvironmentVariable("WAFLUENT_SCROLL_TRACE") == "1";
+#endif
+
+    private static readonly string _scrollTracePath = Path.Combine(Path.GetTempPath(), "wafluent-scroll.txt");
+
+    /// <summary>
+    /// The conversation's view, move by move, and every ask to move it, into
+    /// %TEMP%\wafluent-scroll.txt — on in a Debug build, or with WAFLUENT_SCROLL_TRACE=1: enough to
+    /// tell which of them takes the scroll back down after a chat opens.
+    /// </summary>
+    private void TraceScroll(string what)
+    {
+        if (!_scrollTrace) return;
+        try
+        {
+            File.AppendAllText(_scrollTracePath, $"{DateTime.Now:HH:mm:ss.fff} {what}" + Environment.NewLine);
+        }
+        catch (Exception)
+        {
+            // Tracing must never break the app.
+        }
+    }
+
+    /// <summary>
+    /// The view has been taken off the end: a gesture (a trackpad's two fingers, a touch pan), a key,
+    /// or a scroll animated to an older message. The end stops being held there — otherwise every row
+    /// that measures in below pulls the view back down. Judged from the move being an intermediate
+    /// one: our own pins are instant, and so never are, while the layout measuring rows does move the
+    /// offset with the extent and must not be read as a scroll.
+    /// </summary>
+    private void Taken()
+    {
+        _scrolledThisChat = true;
+        if (_holdBottomUntil == default) return;
+        TraceScroll("yours");
+        _holdBottomUntil = default;
+    }
+
+    /// <summary>
+    /// A jump to the end is on its way, and its own travel is reported as an intermediate move too —
+    /// from where the chat you left had been scrolled to the new chat's end — so for this long after
+    /// one it isn't read as the pointer taking the view.
+    /// </summary>
+    private DateTime _landingUntil;
+
     /// <summary>Near the top of the conversation: fetch older messages.</summary>
     private void MessagesScroller_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
     {
         UpdateJumpDown();
+        TraceScroll($"view {MessagesScroller.VerticalOffset:0} of {MessagesScroller.ScrollableHeight:0}"
+                    + $" (viewport {MessagesScroller.ViewportHeight:0}, intermediate {e.IsIntermediate})");
+        // Away from the end by more than a settle's few pixels, and moving of its own accord: yours.
+        if (e.IsIntermediate && DateTime.Now >= _landingUntil
+            && MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset > 24) Taken();
         if (DateTime.Now < _ignoreScrollUntil) return;   // our own jump to the bottom
         if (MessagesScroller.ScrollableHeight > 0 && MessagesScroller.VerticalOffset < 400)
             ViewModel.LoadOlder(ViewModel.SelectedChat);
@@ -1309,6 +1386,7 @@ public sealed partial class MainWindow : Window
         void Settle()
         {
             if (DateTime.Now > _holdBottomUntil) return;
+            TraceScroll($"height changed, short of the end by {MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset:0}");
             Pin();
             // The scroll view can't always be moved in the pass it is measuring in: ask again.
             if (MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset > 1)
@@ -1316,23 +1394,27 @@ public sealed partial class MainWindow : Window
         }
         void Pin()
         {
+            if (DateTime.Now > _holdBottomUntil) return;   // released since it was asked for
             if (MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset <= 1) return;
+            TraceScroll($"pin {MessagesScroller.VerticalOffset:0} to {MessagesScroller.ScrollableHeight:0}");
             _ignoreScrollUntil = DateTime.Now.AddMilliseconds(800);
             MessagesScroller.ChangeView(null, MessagesScroller.ScrollableHeight, null, disableAnimation: true);
         }
         if (MessagesScroller.Content is FrameworkElement content) content.SizeChanged += (_, _) => Settle();
         MessagesScroller.SizeChanged += (_, _) => Settle();   // the composer growing, the reply bar opening
 
-        // Yours to scroll: the wheel, a press (the scroll bar, a drag), a key.
-        void Release() => _holdBottomUntil = default;
-        MessagesScroller.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler((_, _) => Release()), handledEventsToo: true);
-        MessagesScroller.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => Release()), handledEventsToo: true);
-        MessagesScroller.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => Release()), handledEventsToo: true);
+        // For a mouse's wheel, a press on the conversation (the bar, a drag) or a key. A trackpad's
+        // two fingers raise none of these: those are read off the view itself, above.
+        Root.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler((_, _) => Taken()), handledEventsToo: true);
+        MessagesScroller.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => Taken()), handledEventsToo: true);
+        MessagesScroller.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => Taken()), handledEventsToo: true);
     }
 
     private void ScrollToBottom()
     {
         HoldBottom();
+        TraceScroll("to the end");
+        _landingUntil = DateTime.Now.AddMilliseconds(250);
         _ignoreScrollUntil = DateTime.Now.AddMilliseconds(800);
         // The end is reached now, in this turn, so the frame that first draws the conversation is
         // already there: queued for a later turn, a chat you had just opened was drawn where the
@@ -1342,6 +1424,7 @@ public sealed partial class MainWindow : Window
         Jump(3);
         void Jump(int triesLeft)
         {
+            if (DateTime.Now > _holdBottomUntil) return;   // you've taken the scroll: the end can wait
             MessagesScroller.UpdateLayout();
             MessagesScroller.ChangeView(null, MessagesScroller.ScrollableHeight, null, disableAnimation: true);
             MessagesScroller.UpdateLayout();

@@ -32,6 +32,7 @@ public sealed partial class MainWindow
     private void JumpDown_Click(object sender, RoutedEventArgs e)
     {
         _missedWhileUp = 0;
+        _landingUntil = DateTime.Now.AddMilliseconds(500);   // the animation to the end is this click's
         MessagesScroller.ChangeView(null, MessagesScroller.ScrollableHeight, null, disableAnimation: false);
     }
 
