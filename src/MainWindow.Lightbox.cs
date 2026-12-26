@@ -75,6 +75,7 @@ public sealed partial class MainWindow
     {
         Lightbox.Visibility = Visibility.Collapsed;
         FlyImage.Visibility = Visibility.Collapsed;
+        Helpers.AnimatedWebp.Detach(LightboxImage);   // an animated sticker stops with the viewer
         LightboxImage.Source = null;   // release the full-size bitmap
         FlyImage.Source = null;
         if (_viewerSource is not null) _viewerSource.Opacity = 1;
@@ -100,6 +101,7 @@ public sealed partial class MainWindow
         var m = _viewerItems[_viewerIndex];
 
         // Full resolution here (bubbles decode small copies) so zooming stays sharp.
+        AnimatedWebp.Detach(LightboxImage);   // the last sticker's frames stop when the viewer moves on
         var bitmap = new BitmapImage();
         LightboxImage.Source = bitmap;
         LightboxScroller.ChangeView(0, 0, 1, disableAnimation: true);
@@ -126,6 +128,8 @@ public sealed partial class MainWindow
             LightboxImage.Opacity = 1;
         }
         bitmap.UriSource = new Uri(m.MediaPath!);
+        // An animated sticker plays here too: once its still is up, the frames take over.
+        if (m.Kind == MessageKind.Sticker) _ = AnimatedWebp.AttachAsync(LightboxImage, m.MediaPath!);
     }
 
     /// <summary>

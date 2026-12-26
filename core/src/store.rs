@@ -1922,6 +1922,16 @@ impl Store {
         );
     }
 
+    /// Whether the sticker arrived animated: the details kept with the message say so.
+    pub fn animated(&self, chat_id: &str, message_id: &str) -> bool {
+        self.db
+            .query_row("SELECT data FROM extras WHERE chat_id = ?1 AND message_id = ?2", [chat_id, message_id], |r| {
+                r.get::<_, String>(0)
+            })
+            .ok()
+            .is_some_and(|data| data.contains("\"animated\":true"))
+    }
+
     /// Stickers you sent, newest first, each file once. WhatsApp's Recents are the ones you
     /// used: the stickers other people send stay out, or they'd push yours off the panel.
     pub fn recent_stickers(&self, limit: usize) -> Vec<crate::protocol::StickerDto> {

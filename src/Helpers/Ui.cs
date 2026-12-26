@@ -112,10 +112,6 @@ public static class Ui
     public static string VideoTileGlyph(bool gif) => gif ? "" : "\uE714";
     public static string VideoTileText(bool gif, int seconds) => gif ? "GIF" : $"{seconds / 60}:{seconds % 60:00}";
 
-    /// <summary>A sticker: shown at 150 px, so decoded at 320 (sharp at 200 % scaling) rather than 640.</summary>
-    public static ImageSource? Sticker(string? path) =>
-        path is null ? null : new BitmapImage(new Uri(path)) { DecodePixelWidth = 320 };
-
     /// <summary>Previews already turned into images, by the text they came from (a bubble asks more than once).</summary>
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<string, BitmapImage> Thumbs = new();
 

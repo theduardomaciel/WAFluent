@@ -319,9 +319,11 @@ public sealed partial class StickerPanel : Grid
     private Button ItemButton(StickerDto item)
     {
         var cell = new Grid { Width = Cell - 12, Height = Cell - 12 };
+        Image? picture = null;
         if (item.Path is { } path)
         {
-            cell.Children.Add(new Image { Source = new BitmapImage(new Uri(path)) { DecodePixelWidth = 180 }, Stretch = Stretch.Uniform });
+            picture = new Image { Source = new BitmapImage(new Uri(path)) { DecodePixelWidth = 180 }, Stretch = Stretch.Uniform };
+            cell.Children.Add(picture);
         }
         else
         {
@@ -341,6 +343,13 @@ public sealed partial class StickerPanel : Grid
             BorderThickness = new Thickness(0),
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
         };
+        // An animated sticker plays while the pointer is on it: the grid is a picker, and a wall
+        // of a hundred animations isn't worth the window's time.
+        if (picture is not null && item.Path is { } animated && AnimatedWebp.LooksAnimated(animated))
+        {
+            button.PointerEntered += (_, _) => { if (!AnimatedWebp.IsPlaying(picture)) _ = AnimatedWebp.AttachAsync(picture, animated); };
+            button.PointerExited += (_, _) => AnimatedWebp.Detach(picture);
+        }
         ToolTipService.SetToolTip(button, Loc.T("text.sendSticker"));
         button.Click += (_, _) => Picked?.Invoke(item);
         return button;

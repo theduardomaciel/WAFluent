@@ -481,7 +481,7 @@
                                   Tag="{x:Bind}" Tapped="Media_Tapped" helpers:HandCursor.On="True"
                                           CanDrag="True" DragStarting="Media_DragStarting">
                                 <ProgressRing Width="28" Height="28" IsActive="{x:Bind IsMediaLoading, Mode=OneWay}" />
-                                <Image Source="{x:Bind helpers:Ui.Sticker(MediaPath), Mode=OneWay}" Stretch="Uniform" />
+                                <controls:StickerView Source="{x:Bind MediaPath, Mode=OneWay}" />
                             </Grid>
                             <Border HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing)}" Padding="6,1,6,2" CornerRadius="9"
                                     Background="{x:Bind helpers:Ui.BubbleBrush(IsOutgoing)}">

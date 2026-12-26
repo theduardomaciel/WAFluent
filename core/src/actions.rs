@@ -348,7 +348,10 @@ pub async fn forward(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_i
     // Like WhatsApp: forwarding what you wrote yourself isn't labelled; anything else counts one more.
     let before = ctx.db().forwarded(&chat_id, &message_id);
     let score = if !as_forward || (m.from_me && before == 0) { 0 } else { before + 1 };
-    let Some(message) = extract::forwarded(&m.kind, &m.text, &m.file_name, media.as_ref().map(|(x, _)| x), score) else {
+    // An animated sticker is sent as one: the file says so even when the message didn't.
+    let animated = ctx.db().animated(&chat_id, &message_id)
+        || media.as_ref().is_some_and(|(_, path)| extract::animated_file(path));
+    let Some(message) = extract::forwarded(&m.kind, &m.text, &m.file_name, media.as_ref().map(|(x, _)| x), score, animated) else {
         notice(ctx, false, "This message can't be forwarded yet.");
         return;
     };

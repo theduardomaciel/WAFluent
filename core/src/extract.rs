@@ -61,6 +61,16 @@ fn bytes(b: &Option<Vec<u8>>) -> Vec<u8> {
     b.clone().unwrap_or_default()
 }
 
+/// Whether a downloaded sticker is an animation: an animated WebP carries an `ANIM` chunk right
+/// after its header, so a look at the first few KB is enough.
+pub fn animated_file(path: &str) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    let mut head = [0u8; 8192];
+    let Ok(read) = file.read(&mut head) else { return false };
+    head[..read].windows(4).any(|w| w == b"ANIM")
+}
+
 /// The message inside the wrappers: device-sent, disappearing, view-once, document with
 /// caption, edited (all `get_base_message`), and the newer ones it doesn't know: album
 /// items, lottie stickers, @group mentions, spoilers, messages to Meta AI.
@@ -503,7 +513,7 @@ fn context_info(message: &wa::Message) -> Option<&wa::ContextInfo> {
 /// A stored message rebuilt for sending again from its CDN reference (no upload): marked
 /// forwarded when `score` > 0 (how many times it has been forwarded, this time included),
 /// or plain (your own message forwarded, a sticker or GIF picked from the panel).
-pub fn forwarded(kind: &str, text: &str, file_name: &str, media: Option<&Media>, score: u32) -> Option<wa::Message> {
+pub fn forwarded(kind: &str, text: &str, file_name: &str, media: Option<&Media>, score: u32, animated: bool) -> Option<wa::Message> {
     let context = if score > 0 {
         MessageField::some(wa::ContextInfo { is_forwarded: Some(true), forwarding_score: Some(score), ..Default::default() })
     } else {
@@ -583,6 +593,8 @@ pub fn forwarded(kind: &str, text: &str, file_name: &str, media: Option<&Media>,
         }
         ("sticker", Some(x)) => {
             m.sticker_message = MessageField::some(wa::message::StickerMessage {
+                // Without this WhatsApp takes an animated sticker for a still one.
+                is_animated: animated.then_some(true),
                 direct_path: Some(x.direct_path.clone()),
                 media_key: some(&x.media_key),
                 file_sha256: some(&x.file_sha256),
