@@ -57,8 +57,7 @@ public sealed partial class MainWindow
                 Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.TopEdgeAlignedLeft,
             };
         }
-        _stickerPanel!.GiphyKey = _ui.GiphyKey.Trim() is { Length: > 0 } own ? own : Services.Giphy.BuiltInKey;
-        _stickerPanel.Prefetch();
+        _stickerPanel!.GiphyKey = _ui.GiphyKey.Trim() is { Length: > 0 } own ? own : Services.Giphy.Key();
         _core?.LoadStickers();   // fresh recents each time
         _stickerFlyout.ShowAt(StickerButton);
     }

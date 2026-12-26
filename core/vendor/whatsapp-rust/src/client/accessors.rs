@@ -50,7 +50,7 @@ impl Client {
     pub fn acquire_raw_node_forwarding(self: &Arc<Self>) -> RawNodeLease {
         let incremented = self
             .raw_node_forwarding
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
                 count.checked_add(1)
             })
             .is_ok();

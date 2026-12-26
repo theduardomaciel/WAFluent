@@ -1,6 +1,8 @@
 //! Local chat/message store. WhatsApp only sends history once (right after
 //! linking), so everything shown in the UI is persisted here.
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::extract::{Media, Quote};
@@ -2073,6 +2075,76 @@ impl Store {
             "UPDATE media SET path = ?3 WHERE chat_id = ?1 AND message_id = ?2",
             params![chat_id, message_id, path],
         );
+    }
+
+    /// The room the saved attachments take, by kind and by chat, largest first (Settings › Storage).
+    /// The files are measured on disk, so a row whose file is gone counts for nothing.
+    pub fn storage(&self) -> (Vec<(String, u64, u32)>, Vec<(String, u64, u32)>) {
+        let Ok(mut stmt) =
+            self.db
+                .prepare("SELECT chat_id, media_type, path FROM media WHERE path != '' AND path != ?1")
+        else {
+            return (Vec::new(), Vec::new());
+        };
+        let Ok(rows) = stmt.query_map([crate::media::GONE], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        }) else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut kinds: HashMap<String, (u64, u32)> = HashMap::new();
+        let mut chats: HashMap<String, (u64, u32)> = HashMap::new();
+        for (chat_id, kind, path) in rows.flatten() {
+            let Ok(meta) = std::fs::metadata(&path) else { continue };
+            let bytes = meta.len();
+            let k = kinds.entry(kind).or_default();
+            k.0 += bytes;
+            k.1 += 1;
+            let c = chats.entry(chat_id).or_default();
+            c.0 += bytes;
+            c.1 += 1;
+        }
+        fn largest(totals: HashMap<String, (u64, u32)>) -> Vec<(String, u64, u32)> {
+            let mut out: Vec<(String, u64, u32)> = totals.into_iter().map(|(k, (bytes, count))| (k, bytes, count)).collect();
+            out.sort_by(|a, b| b.1.cmp(&a.1));
+            out
+        }
+        (largest(kinds), largest(chats))
+    }
+
+    /// Deletes the saved copies of a chat's attachments (all of them, or one message's), so they can
+    /// be downloaded again: the files go, their rows keep their download details without a path.
+    /// Answers the messages that lost theirs and the room that came back.
+    pub fn clear_media(&self, chat_id: &str, message_id: Option<&str>) -> (Vec<String>, u64) {
+        let Ok(mut stmt) =
+            self.db
+                .prepare("SELECT message_id, path FROM media WHERE chat_id = ?1 AND path != '' AND path != ?2")
+        else {
+            return (Vec::new(), 0);
+        };
+        let rows: Vec<(String, String)> = stmt
+            .query_map(params![chat_id, crate::media::GONE], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default();
+        let mut cleared = Vec::new();
+        let mut freed = 0u64;
+        for (id, path) in rows {
+            if message_id.is_some_and(|only| only != id) {
+                continue;
+            }
+            if let Ok(meta) = std::fs::metadata(&path) {
+                freed += meta.len();
+            }
+            let _ = std::fs::remove_file(&path);
+            if let Some(folder) = std::path::Path::new(&path).parent() {
+                let _ = std::fs::remove_dir(folder);   // only when that chat's folder is empty now
+            }
+            let _ = self.db.execute(
+                "UPDATE media SET path = '' WHERE chat_id = ?1 AND message_id = ?2",
+                params![chat_id, id],
+            );
+            cleared.push(id);
+        }
+        (cleared, freed)
     }
 
     /// The quote shown on top of a reply. Prefers our own copy of the quoted

@@ -29,6 +29,12 @@ public sealed partial class MainWindow : Window
         ViewModel.LinkedChanged += () =>
         {
             _ui.Linked = ViewModel.Linked;
+            // Unlinked (here or from the phone): the favourite chats, which are phone numbers, go too.
+            if (!ViewModel.Linked)
+            {
+                _ui.Favourites.Clear();
+                _ui.FavouritesMerged = false;   // a new link starts from the phone's list again
+            }
             _ui.Save();
         };
         Helpers.Ui.IMessage = true;   // the round bubbles (classic ones were a setting once)
@@ -50,7 +56,10 @@ public sealed partial class MainWindow : Window
         SetupTray();
         SetupBubbleMotion();
         SetupStickers();
+        SetupDownloads();
         SystemAccentSwitch.IsOn = _ui.UseSystemAccent;
+        SmoothScrollSwitch.IsOn = _ui.SmoothScroll;
+        SmoothScroll.Enabled = _ui.SmoothScroll;
         Helpers.AppColors.Changed += RefreshTheme;
         ApplyDeveloperMode();
 
@@ -1003,7 +1012,7 @@ public sealed partial class MainWindow : Window
                 var items = pictures.Select((p, i) => new StickerDto("sample", $"s{i}", 512, 512, p, null)).ToList();
                 _stickerPanel?.SetItems(items[..2], items[2..], []);
             };
-        // WAFLUENT_SELFTEST=gifs: the GIF side, searching with WAFLUENT_GIPHY or the built-in key.
+        // WAFLUENT_SELFTEST=gifs: the GIF side, searching with WAFLUENT_GIPHY or a giphy.key on disk.
         if (Environment.GetEnvironmentVariable("WAFLUENT_SELFTEST") == "gifs")
             Messages.Loaded += async (_, _) =>
             {
@@ -1011,7 +1020,7 @@ public sealed partial class MainWindow : Window
                 Stickers_Click(StickerButton, new RoutedEventArgs());
                 var pictures = Directory.GetFiles(@"C:\Windows\Web\Screen", "*.jpg").Take(3).ToList();
                 var items = pictures.Select((p, i) => new StickerDto("sample", $"g{i}", 512, 512, null, null)).ToList();
-                _stickerPanel!.GiphyKey = Environment.GetEnvironmentVariable("WAFLUENT_GIPHY") ?? Services.Giphy.BuiltInKey;
+                _stickerPanel!.GiphyKey = Environment.GetEnvironmentVariable("WAFLUENT_GIPHY") ?? Services.Giphy.Key();
                 _stickerPanel.SetItems([], [], items);
                 _stickerPanel.ShowTab(gifs: true);
             };
@@ -1043,6 +1052,7 @@ public sealed partial class MainWindow : Window
         {
             _call?.Close();
             _core?.Dispose();
+            Helpers.TempCache.Clear();   // the pictures the app showed are not left in %TEMP%
         };
 
         if (_core is not null)
@@ -1050,7 +1060,7 @@ public sealed partial class MainWindow : Window
             if (!CoreClient.IsAvailable)
                 ViewModel.ReportError($"The WhatsApp connection ({CoreClient.ExecutablePath}) is missing. Rebuild WAFluent. Your login and chats are safe.");
             else
-                try { _core.Start(); }
+                try { _core.Start(); SendDownloads(); }
                 catch (Exception e) { ViewModel.ReportError($"Couldn't start the WhatsApp connection: {e.Message}"); }
         }
     }

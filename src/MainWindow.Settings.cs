@@ -47,12 +47,99 @@ public sealed partial class MainWindow
         }
     }
 
+    // ───────────── Settings: automatic downloads ─────────────
+
+    /// <summary>The three choices, in the order the boxes show them: the stored value and its label.</summary>
+    private static readonly (string Value, string Label)[] DownloadChoices =
+        [("always", "As they arrive"), ("open", "When I open the chat"), ("never", "Only when I ask")];
+
+    /// <summary>Fills the four boxes from the settings, each showing the choice it holds.</summary>
+    private void SetupDownloads()
+    {
+        FillDownloadBox(DownloadPhotosBox, _ui.DownloadPhotos);
+        FillDownloadBox(DownloadVideosBox, _ui.DownloadVideos);
+        FillDownloadBox(DownloadAudioBox, _ui.DownloadAudio);
+        FillDownloadBox(DownloadDocumentsBox, _ui.DownloadDocuments);
+        PauseDownloadsSwitch.IsOn = _ui.PauseDownloadsOnMetered;
+        WatchMetered();
+    }
+
+    /// <summary>What the core was last told the connection costs (null: nothing yet).</summary>
+    private bool? _meteredSent;
+    private DispatcherTimer? _meteredTimer;
+
+    /// <summary>
+    /// Tells the core how to save attachments as they arrive: at start, and after every change.
+    /// Only messages that arrive while the app runs are affected; history waits for its chat.
+    /// </summary>
+    private void SendDownloads()
+    {
+        var metered = Helpers.Network.IsMetered();
+        _meteredSent = metered;
+        _core?.SetDownloads(_ui.DownloadPhotos, _ui.DownloadVideos, _ui.DownloadAudio, _ui.DownloadDocuments,
+                            _ui.PauseDownloadsOnMetered && metered);
+    }
+
+    /// <summary>
+    /// A laptop that moves onto a hotspot in the middle of a session: what the connection costs is
+    /// looked at once a minute, and the core is told again when it changes, so the automatic
+    /// downloads pause there and pick up again on Wi-Fi.
+    /// </summary>
+    private void WatchMetered()
+    {
+        if (_meteredTimer is not null) return;
+        _meteredTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
+        _meteredTimer.Tick += (_, _) =>
+        {
+            if (Helpers.Network.IsMetered() != _meteredSent) SendDownloads();
+        };
+        _meteredTimer.Start();
+    }
+
+    private static void FillDownloadBox(ComboBox box, string value)
+    {
+        box.Items.Clear();
+        foreach (var (choice, label) in DownloadChoices)
+            box.Items.Add(new ComboBoxItem { Content = label, Tag = choice });
+        box.SelectedIndex = Math.Max(0, Array.FindIndex(DownloadChoices, c => c.Value == value));
+    }
+
+    private void Downloads_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (sender is not ComboBox box || (box.SelectedItem as ComboBoxItem)?.Tag is not string choice) return;
+        // Filling the boxes comes back here; the choice is the stored one, so nothing is saved.
+        if (box == DownloadPhotosBox) { if (_ui.DownloadPhotos == choice) return; _ui.DownloadPhotos = choice; }
+        else if (box == DownloadVideosBox) { if (_ui.DownloadVideos == choice) return; _ui.DownloadVideos = choice; }
+        else if (box == DownloadAudioBox) { if (_ui.DownloadAudio == choice) return; _ui.DownloadAudio = choice; }
+        else if (box == DownloadDocumentsBox) { if (_ui.DownloadDocuments == choice) return; _ui.DownloadDocuments = choice; }
+        else return;
+        _ui.Save();
+        SendDownloads();
+    }
+
+    private void PauseDownloads_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_ui.PauseDownloadsOnMetered == PauseDownloadsSwitch.IsOn) return;
+        _ui.PauseDownloadsOnMetered = PauseDownloadsSwitch.IsOn;
+        _ui.Save();
+        SendDownloads();
+    }
+
     private void SystemAccent_Toggled(object sender, RoutedEventArgs e)
     {
         if (_ui.UseSystemAccent == SystemAccentSwitch.IsOn) return;
         _ui.UseSystemAccent = SystemAccentSwitch.IsOn;
         _ui.Save();
         Helpers.AppColors.Apply(_ui.UseSystemAccent);
+    }
+
+    /// <summary>Settings › Customization › Smooth scrolling: the wheel glides instead of stepping.</summary>
+    private void SmoothScroll_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_ui.SmoothScroll == SmoothScrollSwitch.IsOn) return;
+        _ui.SmoothScroll = SmoothScrollSwitch.IsOn;
+        _ui.Save();
+        SmoothScroll.Enabled = _ui.SmoothScroll;
     }
 
     /// <summary>Brushes that took the accent when they were created pick up the new one on a theme refresh.</summary>

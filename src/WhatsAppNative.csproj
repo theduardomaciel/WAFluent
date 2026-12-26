@@ -18,13 +18,26 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- Services/CallAudio.cs fills Windows' audio frames through their raw buffer. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!--
+      Visual Studio's fast up-to-date check only looks at C# inputs, so a change to the Rust core
+      skipped both the cargo build below and the copy of wafluent-core.exe: F5 ran an old core.
+      Every build now goes through MSBuild; cargo is incremental, so the usual build is quick.
+    -->
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
   </PropertyGroup>
 
   <ItemGroup>
     <Content Include="Assets\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <!-- The app's GIPHY key (Services/Giphy.cs): a one-line file kept out of git, built in when present. -->
+  <!--
+    The GIPHY key (Services/Giphy.cs), built in when src\giphy.key exists: a one-line file kept out
+    of git. This is due to go, and only waits for a way to give the key to the app without shipping
+    it: one key in every copy is a shared identifier, it travels in the request URL, and every copy's
+    requests count against the same allowance. Removing this ItemGroup is not enough on its own —
+    Giphy.Key() falls back to Giphy.BuiltInKey, which would then simply be empty. Written down so it
+    is looked at again rather than forgotten.
+  -->
   <ItemGroup Condition="Exists('giphy.key')">
     <EmbeddedResource Include="giphy.key" LogicalName="giphy.key" />
   </ItemGroup>

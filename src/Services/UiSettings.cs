@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace WhatsAppNative.Services;
 
@@ -48,17 +49,50 @@ public sealed class UiSettings
     /// <summary>The pointer is a hand over anything clickable (Helpers/HandCursor).</summary>
     public bool HandCursor { get; set; } = true;
 
+    /// <summary>The wheel glides instead of stepping (Helpers/SmoothScroll).</summary>
+    public bool SmoothScroll { get; set; } = true;
+
     /// <summary>Times as "18:27" (off: "6:27 pm").</summary>
     public bool Use24Hour { get; set; } = true;
 
     /// <summary>Photos and videos go in HD by default (when they're bigger than standard).</summary>
     public bool HdMedia { get; set; }
 
+    /// <summary>
+    /// When an attachment of that kind is saved to this PC: "always" (as it arrives), "open" (when
+    /// you open the chat) or "never" (only when you ask). Photos and voice messages come as
+    /// WhatsApp's own app does it; history from the phone is always fetched when you open a chat.
+    /// </summary>
+    public string DownloadPhotos { get; set; } = "always";
+    public string DownloadVideos { get; set; } = "open";
+    public string DownloadAudio { get; set; } = "always";
+    public string DownloadDocuments { get; set; } = "open";
+
+    /// <summary>Hold automatic downloads on a connection Windows charges for (a phone hotspot).</summary>
+    public bool PauseDownloadsOnMetered { get; set; } = true;
+
     /// <summary>Windows notifications for new messages (not for muted chats).</summary>
     public bool Notifications { get; set; } = true;
 
-    /// <summary>A GIPHY API key to use instead of the built-in one (no UI; empty: built-in).</summary>
-    public string GiphyKey { get; set; } = "";
+    /// <summary>
+    /// Your GIPHY API key, sealed with Windows' DPAPI for this account (Helpers/Secret), so ui.json
+    /// never holds it in the clear. Nothing is built into the app: a key three shipped with would be
+    /// shared by everybody and could be traced back to them.
+    /// </summary>
+    [JsonIgnore]
+    public string GiphyKey
+    {
+        get => Helpers.Secret.Open(GiphyKeySealed);
+        set => GiphyKeySealed = Helpers.Secret.Seal(value);
+    }
+
+    /// <summary>The sealed key as ui.json keeps it.</summary>
+    public string GiphyKeySealed { get; set; } = "";
+
+    /// <summary>A key an older ui.json kept in the open: moved into the sealed field as it is read.</summary>
+    [JsonPropertyName("GiphyKey")]   // the name it had in that file
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? GiphyKeyInTheOpen { get; set; }
 
     /// <summary>Blur profile photos, names and numbers (Controls/Redact).</summary>
     public bool DeveloperMode { get; set; }
@@ -88,8 +122,16 @@ public sealed class UiSettings
     {
         try
         {
-            if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<UiSettings>(File.ReadAllText(FilePath)) ?? new();
+            if (!File.Exists(FilePath)) return new();
+            var settings = JsonSerializer.Deserialize<UiSettings>(File.ReadAllText(FilePath)) ?? new();
+            // A key written before it was sealed: sealed now, and the file rewritten without it.
+            if (settings.GiphyKeyInTheOpen is { Length: > 0 } open)
+            {
+                settings.GiphyKey = open;
+                settings.GiphyKeyInTheOpen = null;
+                settings.Save();
+            }
+            return settings;
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { }
         return new();

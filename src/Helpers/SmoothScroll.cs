@@ -24,6 +24,12 @@ namespace WhatsAppNative.Helpers;
 /// </summary>
 public static class SmoothScroll
 {
+    /// <summary>
+    /// Whether the wheel glides (Settings › Customization › Smooth scrolling). Off, a turn of the wheel is
+    /// left where it was found, and the view steps it the way it does everywhere else in Windows.
+    /// </summary>
+    public static bool Enabled { get; set; } = true;
+
     /// <summary>How far one notch of the wheel moves the view.</summary>
     private const double NotchPixels = 120;
 
@@ -78,15 +84,23 @@ public static class SmoothScroll
         // view's own offset, and stepping on from a stale reading loses distance.
         private double _at;
 
+        /// <summary>Where the view was last frame, to tell a move of something else's from one of the glide's.</summary>
+        private double? _was;
+
+        /// <summary>How much room it had, to tell a move of the offset from the list changing under it.</summary>
+        private double? _room;
+
         public void Add(double pixels)
         {
-            // The other way: what was left of the old direction is dropped, so it turns at once.
-            if (Math.Sign(pixels) != Math.Sign(_left)) _left = 0;
+            // The other way: what was left of the old direction is dropped, so it turns at once. Where the
+            // view was is dropped too: it has just been moving the old way, which is not something else
+            // having moved it.
+            if (Math.Sign(pixels) != Math.Sign(_left)) (_left, _was) = (0, null);
             _left += pixels;
             if (_running) return;
             _running = true;
             _then = System.Diagnostics.Stopwatch.GetTimestamp();
-            _at = view.VerticalOffset;
+            (_at, _was, _room) = (view.VerticalOffset, null, null);
             _held = null;
             if (!_looked)
             {
@@ -108,7 +122,7 @@ public static class SmoothScroll
         private void Stop()
         {
             if (!_running) return;
-            (_running, _left, _held) = (false, 0, null);
+            (_running, _left, _held, _was, _room) = (false, 0, null, null, null);
             CompositionTarget.Rendering -= Frame;
         }
 
@@ -139,6 +153,25 @@ public static class SmoothScroll
                 Stop();
                 return;
             }
+            // The view went the other way since the last frame: something else moved it — a conversation
+            // following its last message, a pane bringing a control back into sight. Going on would pull
+            // against it and it would pull back, and the two tugging is the back and forth that shows. The
+            // glide stands down instead, and the next turn of the wheel starts afresh. (A move of the
+            // glide's own never counts: it only ever goes the way the wheel was turned, and a move that
+            // hasn't shown yet isn't a move the other way.)
+            var shown = view.VerticalOffset;
+            var room = view.ScrollableHeight;
+            // The list grew or shrank under the view (older messages loaded above, rows measured for real):
+            // the offset moved because the ruler did, not because something dragged the view, so the glide
+            // carries on from there. Only a move with the ruler unchanged is somebody else taking it.
+            var regrown = _room is { } had && Math.Abs(had - room) > 0.5;
+            _room = room;
+            if (!regrown && _was is { } was && Math.Sign(_left) != 0 && Math.Sign(was - shown) == Math.Sign(_left) && Math.Abs(was - shown) > 2.5)
+            {
+                Stop();
+                return;
+            }
+            _was = shown;
             var step = Math.Abs(_left) < 0.5 ? _left : _left * (1 - Math.Exp(-seconds / EaseSeconds));
             _left -= step;
 
@@ -238,6 +271,7 @@ public static class SmoothScroll
 
     private static void OnWheel(ScrollViewer view, State state, PointerRoutedEventArgs e)
     {
+        if (!Enabled) return;   // not taken: the view steps it, as it does without this file
         if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse || view.ScrollableHeight <= 0) return;
         var wheel = e.GetCurrentPoint(view).Properties;
         var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);

@@ -1415,7 +1415,11 @@
                     <!-- Settings (MainWindow.Settings.cs) -->
                     <ScrollViewer x:Name="SettingsPanel" Grid.Row="1" Grid.RowSpan="3" Visibility="Collapsed" Padding="16,4,16,16">
                         <StackPanel Spacing="20">
+                            <TextBlock Text="Customization" FontWeight="SemiBold" />
                             <ComboBox x:Name="ThemeBox" Header="Theme" MinWidth="200" />
+                            <ToggleSwitch x:Name="HandCursorSwitch" Header="Hand pointer" OffContent="Off" OnContent="On" Toggled="HandCursor_Toggled" />
+                            <ToggleSwitch x:Name="SystemAccentSwitch" Header="Use Windows accent colour" OffContent="Off" OnContent="On" Toggled="SystemAccent_Toggled" />
+                            <ToggleSwitch x:Name="SmoothScrollSwitch" Header="Smooth scrolling" OffContent="Off" OnContent="On" Toggled="SmoothScroll_Toggled" />
                             <ToggleSwitch x:Name="MinimizeToTraySwitch" Header="Minimize and close to tray" OffContent="Off" OnContent="On" />
                             <StackPanel Spacing="8">
                                 <Grid>
@@ -1438,10 +1442,14 @@
                                 <HyperlinkButton Content="Reset to default" Padding="0" Click="ResetQuickReactions_Click" />
                             </StackPanel>
                             <ToggleSwitch x:Name="Use24HourSwitch" Header="Use 24-hour time" OffContent="Off" OnContent="On" Toggled="Use24Hour_Toggled" />
-                            <ToggleSwitch x:Name="HandCursorSwitch" Header="Hand pointer" OffContent="Off" OnContent="On" Toggled="HandCursor_Toggled" />
                             <ToggleSwitch x:Name="NotificationsSwitch" Header="Notifications" OffContent="Off" OnContent="On" Toggled="Notifications_Toggled" />
                             <ToggleSwitch x:Name="HdMediaSwitch" Header="Send photos and videos in HD by default" OffContent="Off" OnContent="On" Toggled="HdMedia_Toggled" />
-                            <ToggleSwitch x:Name="SystemAccentSwitch" Header="Use Windows accent colour" OffContent="Off" OnContent="On" Toggled="SystemAccent_Toggled" />
+                            <TextBlock Text="Download attachments" FontWeight="SemiBold" Margin="0,10,0,0" />
+                            <ComboBox x:Name="DownloadPhotosBox" Header="Photos" MinWidth="300" SelectionChanged="Downloads_Changed" />
+                            <ComboBox x:Name="DownloadVideosBox" Header="Videos" MinWidth="300" SelectionChanged="Downloads_Changed" />
+                            <ComboBox x:Name="DownloadAudioBox" Header="Voice messages" MinWidth="300" SelectionChanged="Downloads_Changed" />
+                            <ComboBox x:Name="DownloadDocumentsBox" Header="Documents" MinWidth="300" SelectionChanged="Downloads_Changed" />
+                            <ToggleSwitch x:Name="PauseDownloadsSwitch" Header="Pause automatic downloads on a metered connection" OffContent="Off" OnContent="On" Toggled="PauseDownloads_Toggled" />
                         </StackPanel>
                     </ScrollViewer>
                     <!-- ───── Calls (MainWindow.CallsPage.cs): search, Favourites, Recent ───── -->

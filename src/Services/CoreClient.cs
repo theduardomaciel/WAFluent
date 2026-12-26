@@ -54,6 +54,18 @@ public sealed record MessageDto(
 /// <summary>A sticker or GIF for the sticker panel: the message it came in.</summary>
 public sealed record StickerDto(string ChatId, string MessageId, int Width, int Height, string? Path, string? Thumb);
 
+/// <summary>What one kind of saved attachment takes ("image", "video", "audio", "document", "sticker").</summary>
+public sealed record StorageKindDto(string Kind, long Bytes, int Count);
+
+/// <summary>What one chat's saved attachments take. Large first, as the core sorts them.</summary>
+public sealed record StorageChatDto(string ChatId, long Bytes, int Count);
+
+/// <summary>
+/// Settings › Storage: the stores themselves (your chats, the session), the cached pictures, and
+/// the saved attachments by kind and by chat.
+/// </summary>
+public sealed record StorageDto(long Database, long Session, long Avatars, StorageKindDto[] Kinds, StorageChatDto[] Chats);
+
 /// <summary>A group member for @mentions: the JID to mention, name, their 1:1 chat, number.</summary>
 public sealed record MemberDto(string Jid, string Name, string ChatId, string Phone);
 
@@ -100,6 +112,10 @@ public sealed class CoreClient : IDisposable
     public event Action<string, string?>? AvatarReceived;            // chat id ("self" = you), JPEG path or null
     public event Action<string, string, string>? MediaReceived;      // chat, message, file path
     public event Action<string, string, string>? MediaFailed;        // chat, message, reason
+    /// <summary>Settings › Storage: how the saved files are using the disk (never asked for unasked).</summary>
+    public event Action<StorageDto>? Storage;
+    /// <summary>Saved copies deleted: chat, the messages that lost theirs, the room freed.</summary>
+    public event Action<string, IReadOnlyList<string>, long>? MediaDeleted;
     public event Action<string, string, MessageDto>? Sent;           // chat, temp id, stored message
     public event Action<string, string, string>? SendFailed;         // chat, temp id, reason
     public event Action<string, string, IReadOnlyList<string>, string?>? ReactionsReceived;   // chat, message, all, yours
@@ -238,6 +254,25 @@ public sealed class CoreClient : IDisposable
     public void DownloadMedia(string chatId, string messageId, bool force = false) =>
         Send(new { cmd = "downloadMedia", chatId, messageId, force });
 
+    /// <summary>Settings › Storage: what the saved files take, by kind and by chat (answered by <see cref="Storage"/>).</summary>
+    public void StorageUsage() => Send(new { cmd = "storageUsage" });
+
+    /// <summary>
+    /// Delete the saved copies of a chat's attachments, all or one message's, so they download
+    /// again when opened. Nothing leaves your phone. Answered by <see cref="MediaDeleted"/>.
+    /// </summary>
+    public void DeleteMedia(string chatId, string? messageId = null) =>
+        Send(new { cmd = "deleteMedia", chatId, messageId });
+
+    /// <summary>
+    /// How attachments are saved as they arrive (Settings › Download attachments): "always", "open"
+    /// or "never" by kind. `metered` holds the automatic ones back on a connection Windows charges
+    /// for. It applies to messages that arrive while the app runs; history from the phone always
+    /// waits for its chat to be opened.
+    /// </summary>
+    public void SetDownloads(string photos, string videos, string audio, string documents, bool metered) =>
+        Send(new { cmd = "setDownloads", photos, videos, audio, documents, metered });
+
     /// <summary>
     /// Fill in media details for messages stored before media support existed: the phone
     /// resends the 50 messages before <paramref name="beforeId"/> (default: the newest).
@@ -349,7 +384,11 @@ public sealed class CoreClient : IDisposable
     /// <summary>Your microphone in a call: 960 samples (60 ms at 16 kHz), 16-bit.</summary>
     public void SendCallAudio(byte[] pcm) => Send(new { cmd = "callAudio", data = Convert.ToBase64String(pcm) });
 
-    public void Logout() => Send(new { cmd = "logout" });
+    public void Logout()
+    {
+        _userLoggedOut = true;   // your own logout also takes the logs
+        Send(new { cmd = "logout" });
+    }
 
     private void Send(object command)
     {
@@ -382,12 +421,10 @@ public sealed class CoreClient : IDisposable
             try
             {
                 _process?.WaitForExit(5000);
-                foreach (var name in new[] { "whatsapp.db", "whatsapp.db-shm", "whatsapp.db-wal" })
-                    for (var attempt = 0; attempt < 10; attempt++)
-                    {
-                        try { File.Delete(Path.Combine(DataDirectory, name)); break; }
-                        catch (IOException) { await Task.Delay(200); }   // the core is still letting go of it
-                    }
+                await Forget(Forgotten);
+                if (_userLoggedOut) await Forget(Logs);
+                _userLoggedOut = false;
+                Helpers.TempCache.Clear();   // the pictures it showed in %TEMP%
                 Start();
                 return;
             }
@@ -397,7 +434,48 @@ public sealed class CoreClient : IDisposable
             }
         }
         Post(() => StatusChanged?.Invoke("error", "The WhatsApp connection stopped unexpectedly."));
+
+        // Each name in the data folder, waiting out the core letting go of it.
+        static async Task Forget(string[] names)
+        {
+            foreach (var name in names)
+            {
+                var path = Path.Combine(DataDirectory, name);
+                for (var attempt = 0; attempt < 10; attempt++)
+                {
+                    try
+                    {
+                        if (Directory.Exists(path)) Directory.Delete(path, recursive: true);   // the caches
+                        else File.Delete(path);                                                 // the stores and logs
+                        break;
+                    }
+                    catch (IOException) { await Task.Delay(200); }   // the core is still letting go of it
+                    catch (UnauthorizedAccessException) { break; }
+                }
+            }
+        }
     }
+
+    /// <summary>
+    /// What a logout takes with it, asked for or not: the session, the chat store, and the caches the
+    /// messages filled (attachments, pictures, map tiles). ui.json stays — window, theme and choices —
+    /// and the window drops the favourite chats from it.
+    /// </summary>
+    private static readonly string[] Forgotten =
+    [
+        "whatsapp.db", "whatsapp.db-shm", "whatsapp.db-wal",
+        "wafluent.db", "wafluent.db-shm", "wafluent.db-wal",
+        "media", "avatars", "maps", "tiles",
+    ];
+
+    /// <summary>
+    /// The logs name chats, so your own logout takes them too. A logout nobody asked for keeps them:
+    /// they are the only account of why it happened.
+    /// </summary>
+    private static readonly string[] Logs = ["app.log", "crash.log", "core.log", "core.previous.log"];
+
+    /// <summary>You pressed Log out (as opposed to the phone unlinking this PC).</summary>
+    private volatile bool _userLoggedOut;
 
     /// <summary>The core said it was logged out (it ends itself next).</summary>
     private volatile bool _loggedOut;
@@ -488,6 +566,15 @@ public sealed class CoreClient : IDisposable
                     var reason = root.GetProperty("reason").GetString() ?? "";
                     Post(() => MediaFailed?.Invoke(mediaChat, mediaMsg, reason));
                 }
+                break;
+            case "storage":
+                if (root.Deserialize<StorageDto>(Json) is { } storage) Post(() => Storage?.Invoke(storage));
+                break;
+            case "mediaDeleted":
+                var freedChat = root.GetProperty("chatId").GetString() ?? "";
+                var freedIds = root.GetProperty("messageIds").Deserialize<List<string>>(Json) ?? [];
+                var freedBytes = root.GetProperty("freed").GetInt64();
+                Post(() => MediaDeleted?.Invoke(freedChat, freedIds, freedBytes));
                 break;
             case "sent":
                 var sentChat = root.GetProperty("chatId").GetString() ?? "";
