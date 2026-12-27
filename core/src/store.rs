@@ -32,6 +32,17 @@ pub struct StoredMessage {
     pub status: u8,
 }
 
+/// The columns a bubble needs — the message, its attachment and its extras — joined on, so that a
+/// page, a search and the media panel all read their rows the same way and share one mapper.
+const BUBBLE_SELECT: &str =
+    "SELECT m.id, m.from_me, m.sender, m.push_name, m.ts, m.kind, m.text, m.file_name, m.status,
+            m.starred, m.edited, m.forwarded,
+            x.mimetype, x.width, x.height, x.seconds, x.waveform, x.path,
+            e.thumb, e.data
+     FROM messages m
+     LEFT JOIN media x ON x.chat_id = m.chat_id AND x.message_id = m.id
+     LEFT JOIN extras e ON e.chat_id = m.chat_id AND e.message_id = m.id";
+
 /// A message with everything its bubble shows, read along with it (see `messages`).
 struct Loaded {
     m: StoredMessage,
@@ -995,31 +1006,22 @@ impl Store {
 
     /// Starred messages across all chats, newest first.
     /// One chat's messages matching `condition` (SQL over the messages table), newest first.
+    ///
+    /// Read as a page is, and put together the same way: what a bubble shows — the sender's name
+    /// and picture, the reply, the reactions — is looked up for the whole run at once, instead of
+    /// six statements for each of up to a thousand rows.
     fn chat_messages_where(&self, chat_id: &str, condition: &str, limit: u32) -> Vec<MessageDto> {
         let sql = format!(
-            "SELECT id, from_me, sender, push_name, ts, kind, text, file_name, status
-             FROM messages WHERE chat_id = ?1 AND ({condition}) ORDER BY ts DESC LIMIT {limit}"
+            "{BUBBLE_SELECT} WHERE m.chat_id = ?1 AND ({condition}) ORDER BY m.ts DESC LIMIT {limit}"
         );
         let Ok(mut stmt) = self.db.prepare(&sql) else {
             return Vec::new();
         };
-        let rows: Vec<StoredMessage> = stmt
-            .query_map([chat_id], |r| {
-                Ok(StoredMessage {
-                    id: r.get(0)?,
-                    from_me: r.get(1)?,
-                    sender: r.get(2)?,
-                    push_name: r.get(3)?,
-                    ts: r.get(4)?,
-                    kind: r.get(5)?,
-                    text: r.get(6)?,
-                    file_name: r.get(7)?,
-                    status: r.get(8)?,
-                })
-            })
+        let rows: Vec<Loaded> = stmt
+            .query_map([chat_id], |r| self.loaded(r))
             .map(|rows| rows.flatten().collect())
             .unwrap_or_default();
-        rows.into_iter().map(|m| self.to_dto(chat_id, m)).collect()
+        self.page(chat_id, rows)
     }
 
     /// Media, links and docs: (photos/videos/GIFs, documents, messages with links).
@@ -1932,55 +1934,11 @@ impl Store {
     /// The newest `limit` messages of a chat, oldest first.
     pub fn messages(&self, chat_id: &str, limit: u32) -> Vec<MessageDto> {
         let Ok(mut stmt) = self.db.prepare(
-            "SELECT m.id, m.from_me, m.sender, m.push_name, m.ts, m.kind, m.text, m.file_name, m.status,
-                     m.starred, m.edited, m.forwarded,
-                     x.mimetype, x.width, x.height, x.seconds, x.waveform, x.path,
-                     e.thumb, e.data
-             FROM messages m
-             LEFT JOIN media x ON x.chat_id = m.chat_id AND x.message_id = m.id
-             LEFT JOIN extras e ON e.chat_id = m.chat_id AND e.message_id = m.id
-             WHERE m.chat_id = ?1 ORDER BY m.ts DESC, m.rowid DESC LIMIT ?2",
+            &format!("{BUBBLE_SELECT} WHERE m.chat_id = ?1 ORDER BY m.ts DESC, m.rowid DESC LIMIT ?2"),
         ) else {
             return Vec::new();
         };
-        let rows = stmt.query_map(params![chat_id, limit], |r| {
-                // NULL when the message has no attachment (it is a LEFT JOIN).
-                let path: Option<String> = r.get(17)?;
-                let file = path.filter(|p| !p.is_empty() && self.file_present(p));
-                Ok(Loaded {
-                    m: StoredMessage {
-                        id: r.get(0)?,
-                        from_me: r.get(1)?,
-                        sender: r.get(2)?,
-                        push_name: r.get(3)?,
-                        ts: r.get(4)?,
-                        kind: r.get(5)?,
-                        text: r.get(6)?,
-                        file_name: r.get(7)?,
-                        status: r.get(8)?,
-                    },
-                    starred: r.get(9)?,
-                    edited: r.get(10)?,
-                    forwarded: r.get(11)?,
-                    // A cleared cache folder shouldn't point at missing files.
-                    media: match r.get::<_, Option<String>>(12)? {
-                        Some(mime) => Some(MediaDto {
-                            mime,
-                            width: r.get(13)?,
-                            height: r.get(14)?,
-                            seconds: r.get(15)?,
-                            waveform: r.get::<_, Option<Vec<u8>>>(16)?.unwrap_or_default(),
-                            path: file.clone(),
-                        }),
-                        None => None,
-                    },
-                    // The preview is only a placeholder for a file that isn't here yet: once the
-                    // attachment is on disk the bubble draws it, and the base64 would be a few KB
-                    // of every page's payload for nothing.
-                    thumb: if file.is_some() { None } else { r.get::<_, Option<Vec<u8>>>(18)? },
-                    data: r.get::<_, Option<String>>(19)?.unwrap_or_default(),
-                })
-            });
+        let rows = stmt.query_map(params![chat_id, limit], |r| self.loaded(r));
         let Ok(rows) = rows else { return Vec::new() };
         let mut out = self.page(chat_id, rows.flatten().collect());
         out.reverse();
@@ -1995,32 +1953,23 @@ impl Store {
         if needle.is_empty() {
             return Vec::new();
         }
-        let rows: Vec<StoredMessage> = self
+        // Read as a page is, and put together the same way: a search of three hundred hits used to
+        // ask the store six times for each of them.
+        let sql = format!(
+            "{BUBBLE_SELECT}
+             WHERE m.chat_id = ?1 AND m.kind NOT IN ('system', 'deleted')
+               AND (instr(lower(m.text), ?2) > 0 OR instr(lower(m.file_name), ?2) > 0)
+             ORDER BY m.ts DESC, m.rowid DESC LIMIT 300"
+        );
+        let rows: Vec<Loaded> = self
             .db
-            .prepare(
-                "SELECT id, from_me, sender, push_name, ts, kind, text, file_name, status FROM messages
-                 WHERE chat_id = ?1 AND kind NOT IN ('system', 'deleted')
-                   AND (instr(lower(text), ?2) > 0 OR instr(lower(file_name), ?2) > 0)
-                 ORDER BY ts DESC, rowid DESC LIMIT 300",
-            )
+            .prepare(&sql)
             .and_then(|mut stmt| {
-                stmt.query_map(params![chat_id, needle], |r| {
-                    Ok(StoredMessage {
-                        id: r.get(0)?,
-                        from_me: r.get(1)?,
-                        sender: r.get(2)?,
-                        push_name: r.get(3)?,
-                        ts: r.get(4)?,
-                        kind: r.get(5)?,
-                        text: r.get(6)?,
-                        file_name: r.get(7)?,
-                        status: r.get(8)?,
-                    })
-                })?
-                .collect()
+                stmt.query_map(params![chat_id, needle], |r| self.loaded(r))?
+                    .collect()
             })
             .unwrap_or_default();
-        rows.into_iter().map(|m| self.to_dto(chat_id, m)).collect()
+        self.page(chat_id, rows)
     }
 
     /// The oldest message's time in a chat.
@@ -2064,57 +2013,14 @@ impl Store {
 
     pub fn messages_before(&self, chat_id: &str, before_ts: i64, before_id: &str, limit: u32) -> Vec<MessageDto> {
         let Ok(mut stmt) = self.db.prepare(
-            "SELECT m.id, m.from_me, m.sender, m.push_name, m.ts, m.kind, m.text, m.file_name, m.status,
-                     m.starred, m.edited, m.forwarded,
-                     x.mimetype, x.width, x.height, x.seconds, x.waveform, x.path,
-                     e.thumb, e.data
-             FROM messages m
-             LEFT JOIN media x ON x.chat_id = m.chat_id AND x.message_id = m.id
-             LEFT JOIN extras e ON e.chat_id = m.chat_id AND e.message_id = m.id
+            &format!("{BUBBLE_SELECT}
              WHERE m.chat_id = ?1
                AND (m.ts < ?2 OR (m.ts = ?2 AND m.rowid < IFNULL((SELECT rowid FROM messages WHERE chat_id = ?1 AND id = ?3), -1)))
-             ORDER BY m.ts DESC, m.rowid DESC LIMIT ?4",
+             ORDER BY m.ts DESC, m.rowid DESC LIMIT ?4"),
         ) else {
             return Vec::new();
         };
-        let rows = stmt.query_map(params![chat_id, before_ts, before_id, limit], |r| {
-                // NULL when the message has no attachment (it is a LEFT JOIN).
-                let path: Option<String> = r.get(17)?;
-                let file = path.filter(|p| !p.is_empty() && self.file_present(p));
-                Ok(Loaded {
-                    m: StoredMessage {
-                        id: r.get(0)?,
-                        from_me: r.get(1)?,
-                        sender: r.get(2)?,
-                        push_name: r.get(3)?,
-                        ts: r.get(4)?,
-                        kind: r.get(5)?,
-                        text: r.get(6)?,
-                        file_name: r.get(7)?,
-                        status: r.get(8)?,
-                    },
-                    starred: r.get(9)?,
-                    edited: r.get(10)?,
-                    forwarded: r.get(11)?,
-                    // A cleared cache folder shouldn't point at missing files.
-                    media: match r.get::<_, Option<String>>(12)? {
-                        Some(mime) => Some(MediaDto {
-                            mime,
-                            width: r.get(13)?,
-                            height: r.get(14)?,
-                            seconds: r.get(15)?,
-                            waveform: r.get::<_, Option<Vec<u8>>>(16)?.unwrap_or_default(),
-                            path: file.clone(),
-                        }),
-                        None => None,
-                    },
-                    // The preview is only a placeholder for a file that isn't here yet: once the
-                    // attachment is on disk the bubble draws it, and the base64 would be a few KB
-                    // of every page's payload for nothing.
-                    thumb: if file.is_some() { None } else { r.get::<_, Option<Vec<u8>>>(18)? },
-                    data: r.get::<_, Option<String>>(19)?.unwrap_or_default(),
-                })
-            });
+        let rows = stmt.query_map(params![chat_id, before_ts, before_id, limit], |r| self.loaded(r));
         let Ok(rows) = rows else { return Vec::new() };
         let mut out = self.page(chat_id, rows.flatten().collect());
         out.reverse();
@@ -2170,6 +2076,46 @@ impl Store {
             .optional()
             .ok()
             .flatten()
+    }
+
+    /// One row of [`BUBBLE_SELECT`], read into the pieces a bubble shows.
+    fn loaded(&self, r: &rusqlite::Row) -> rusqlite::Result<Loaded> {
+        // NULL when the message has no attachment (it is a LEFT JOIN).
+        let path: Option<String> = r.get(17)?;
+        let file = path.filter(|p| !p.is_empty() && self.file_present(p));
+        Ok(Loaded {
+            m: StoredMessage {
+                id: r.get(0)?,
+                from_me: r.get(1)?,
+                sender: r.get(2)?,
+                push_name: r.get(3)?,
+                ts: r.get(4)?,
+                kind: r.get(5)?,
+                text: r.get(6)?,
+                file_name: r.get(7)?,
+                status: r.get(8)?,
+            },
+            starred: r.get(9)?,
+            edited: r.get(10)?,
+            forwarded: r.get(11)?,
+            // A cleared cache folder shouldn't point at missing files.
+            media: match r.get::<_, Option<String>>(12)? {
+                Some(mime) => Some(MediaDto {
+                    mime,
+                    width: r.get(13)?,
+                    height: r.get(14)?,
+                    seconds: r.get(15)?,
+                    waveform: r.get::<_, Option<Vec<u8>>>(16)?.unwrap_or_default(),
+                    path: file.clone(),
+                }),
+                None => None,
+            },
+            // The preview is only a placeholder for a file that isn't here yet: once the
+            // attachment is on disk the bubble draws it, and the base64 would be a few KB of every
+            // page's payload for nothing.
+            thumb: if file.is_some() { None } else { r.get::<_, Option<Vec<u8>>>(18)? },
+            data: r.get::<_, Option<String>>(19)?.unwrap_or_default(),
+        })
     }
 
     /// The bubble of a message whose parts came with it: nothing is asked per message.
@@ -3204,6 +3150,48 @@ mod tests {
     /// A page of a chat carries what every bubble needs — its attachment, its preview, its
     /// flags — read with the message rather than asked for once per row.
     #[test]
+    /// The media panel and search read their rows the way a page does: the same parts, from one
+    /// pass instead of six statements a message.
+    #[test]
+    fn the_media_panel_and_search_carry_what_a_bubble_needs() {
+        let s = store();
+        let chat_id = "5511999990006@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        let mut photo = message("P1", chat_id, 20);
+        (photo.kind, photo.from_me, photo.text) = ("image".into(), true, "the beach".into());
+        s.insert_message(chat_id, &photo);
+        s.insert_media(
+            chat_id,
+            "P1",
+            &Media {
+                media_type: "image",
+                direct_path: "/cdn/p1".into(),
+                mimetype: "image/jpeg".into(),
+                width: 640,
+                height: 480,
+                ..Default::default()
+            },
+        );
+        s.insert_extra(chat_id, "P1", &[9, 8, 7], Some(&serde_json::json!({ "caption": 1 })));
+        let mut doc = message("D1", chat_id, 10);
+        (doc.kind, doc.text, doc.file_name) = ("document".into(), "the invoice".into(), "invoice.pdf".into());
+        s.insert_message(chat_id, &doc);
+
+        let (pictures, documents, links) = s.chat_media(chat_id);
+        assert_eq!((pictures.len(), documents.len(), links.len()), (1, 1, 0));
+        let media = pictures[0].media.as_ref().expect("the picture's attachment");
+        assert_eq!((media.width, media.height), (640, 480));
+        assert_eq!(pictures[0].thumb.as_deref(), Some("CQgH"));           // its preview, base64
+        assert_eq!(pictures[0].extra.as_ref().and_then(|e| e["caption"].as_u64()), Some(1));
+        assert_eq!(documents[0].file_name, "invoice.pdf");
+
+        let hits = s.search(chat_id, "invoice");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "D1");
+        assert_eq!(hits[0].file_name, "invoice.pdf");
+        assert_eq!(s.search(chat_id, "beach").len(), 1);
+    }
+
     fn a_page_carries_what_each_bubble_needs() {
         let s = store();
         let chat_id = "5511999990005@s.whatsapp.net";
