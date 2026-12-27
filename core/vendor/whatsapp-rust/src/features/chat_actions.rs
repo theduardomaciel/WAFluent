@@ -187,6 +187,19 @@ pub(crate) fn dispatch_chat_mutation_outcome_with_clock(
 
     let kind = &m.index[0];
 
+    // Recon: a contact mutation's own address, unredacted. The semantic line below keeps the
+    // index out of the log, so a contact that is saved on the phone and a bare number here is a
+    // question these two words answer and nothing else does.
+    if kind == "contact" {
+        log::debug!(
+            target: "Client/AppState",
+            "contact mutation jid={} op={:?} index={:?}",
+            m.index.get(1).map(String::as_str).unwrap_or(""),
+            m.operation,
+            m.index,
+        );
+    }
+
     // `contact` is the one chat action whose deletion arrives as a syncd
     // `Remove` (WAWebContactSync branches on `operation === "remove"`); every
     // other kind here encodes its "off" state inside a `Set` value, so a

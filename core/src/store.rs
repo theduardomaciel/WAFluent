@@ -488,6 +488,11 @@ impl Store {
         db.pragma_update(None, "cache_size", -32_768)?;
         db.pragma_update(None, "mmap_size", 268_435_456)?;
         db.pragma_update(None, "temp_store", "MEMORY")?;
+        // A write that finds another one in flight waits its turn instead of failing on the spot:
+        // the app-state replay writes hundreds of names in a burst while media, avatars and
+        // messages are being stored beside it, and a refused write here is a contact that stays a
+        // number (or a message that never appears) with nothing said about it.
+        db.busy_timeout(std::time::Duration::from_secs(10))?;
         db.execute_batch(SCHEMA)?;
         // Columns added later; "duplicate column" once they exist is fine.
         for sql in [
@@ -1715,22 +1720,26 @@ impl Store {
         if name.is_empty() {
             return;
         }
-        let _ = self.db.execute(
+        if let Err(e) = self.db.execute(
             "INSERT INTO names(jid, push_name) VALUES(?1, ?2)
              ON CONFLICT(jid) DO UPDATE SET push_name = excluded.push_name",
             params![jid, name],
-        );
+        ) {
+            log::warn!("could not store the name {jid} chose: {e}");
+        }
     }
 
     pub fn set_full_name(&self, jid: &str, name: &str) {
         if name.is_empty() {
             return;
         }
-        let _ = self.db.execute(
+        if let Err(e) = self.db.execute(
             "INSERT INTO names(jid, full_name) VALUES(?1, ?2)
              ON CONFLICT(jid) DO UPDATE SET full_name = excluded.full_name",
             params![jid, name],
-        );
+        ) {
+            log::warn!("could not store the contact name for {jid}: {e}");
+        }
     }
 
     /// Forget everything (after logging out).

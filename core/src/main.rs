@@ -168,16 +168,24 @@ impl Ctx {
 }
 
 fn main() {
-    env_logger::Builder::from_env(
+    let mut logger = env_logger::Builder::from_env(
         // Call signalling is logged (ids only): a call that fails can only be understood from it.
-        // Recon: app state says what each mutation claimed or dropped, per mutation, at debug —
-        // that is where a contact entry the phone leaves out would show, if it arrives at all.
+        // Message reception is logged by the library only for stanzas it cannot decrypt and hands
+        // back as a placeholder — a view-once the phone keeps to itself, a fanout for a kind this
+        // client has no shape for — and it names each one with its id, which is the only report
+        // that such a message arrived at all: nothing is stored for it anywhere else.
         env_logger::Env::default().default_filter_or(
-            "info,whatsapp_rust=warn,whatsapp_rust::client::app_state=debug,wacore=warn,whatsapp_rust::handlers::call=debug",
+            "info,whatsapp_rust=warn,whatsapp_rust::message::receive=info,wacore=warn,whatsapp_rust::handlers::call=debug",
         ),
-    )
-    .target(env_logger::Target::Stderr)
-    .init();
+    );
+    // Recon: the library tags its app-state and contact logs with targets of their own ("Client/
+    // AppState"), and a target with a slash cannot be named in the spec string — env_logger reads
+    // it as a regex and drops the whole spec. Set here, matching is a plain prefix, and the batches
+    // say whether a collection was read to the end.
+    for module in ["Client/AppState", "Client/Contacts", "Client/AccountSync"] {
+        logger.filter_module(module, log::LevelFilter::Debug);
+    }
+    logger.target(env_logger::Target::Stderr).init();
 
     let data_dir = data_dir();
     if let Err(e) = std::fs::create_dir_all(&data_dir) {
@@ -1992,9 +2000,6 @@ fn is_hidden_chat(jid: &str) -> bool {
 fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
     let source = &info.source;
     let raw_chat = source.chat.to_non_ad_string();
-    // Recon: what the stanza actually carried, field names only, so the message a phone marks
-    // view-once and this client sees as plain text can be told apart from one that really is.
-    info!("message shape [{raw_chat} from_me={}]: {}", source.is_from_me, extract::shape(message));
     if channels::is_channel(&raw_chat) {
         channels::live(ctx, &raw_chat);
         return;
@@ -2025,7 +2030,12 @@ fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
         send_reactions(ctx, chat_id, target);
         return;
     }
-    let Some(content) = extract::content(message) else { return };
+    let Some(content) = extract::content(message) else {
+        // A message this client has no shape for — a sticker that carries sound, a kind WhatsApp
+        // added — leaves no row, and the log is the only place to see it arrived at all.
+        info!("message with no content [{raw_chat} from_me={}]: {}", source.is_from_me, extract::shape(message));
+        return;
+    };
     let quote = extract::quote(message);
     let forwarded = extract::forwarding_score(message);
     let expiration = extract::expiration(message);
