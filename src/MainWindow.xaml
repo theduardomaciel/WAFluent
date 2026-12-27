@@ -478,20 +478,31 @@
                                 <FontIcon Glyph="&#xE97A;" FontSize="11" Foreground="{ThemeResource MetaTextBrush}" RenderTransformOrigin="0.5,0.5"><FontIcon.RenderTransform><ScaleTransform ScaleX="-1" /></FontIcon.RenderTransform></FontIcon>
                                 <TextBlock Text="{x:Bind ForwardedText}" FontSize="12" FontStyle="Italic" Foreground="{ThemeResource MetaTextBrush}" />
                             </StackPanel>
-                            <Grid Width="{x:Bind MediaWidth}" Height="{x:Bind MediaHeight}" Background="Transparent"
-                                  Tag="{x:Bind}" Tapped="Media_Tapped" helpers:HandCursor.On="True"
-                                          CanDrag="True" DragStarting="Media_DragStarting">
-                                <ProgressRing Width="28" Height="28" IsActive="{x:Bind IsMediaLoading, Mode=OneWay}" />
-                                <controls:StickerView Source="{x:Bind MediaPath, Mode=OneWay}" Audio="{x:Bind IsAudioSticker}"
-                                                      AudioSource="{x:Bind StickerAudio, Mode=OneWay}" />
-                                <!-- A sticker whose file couldn't be fetched: a ghost circle with a download
-                                     glyph, like the phone's; the grid's tap already retries the download. -->
-                                <Border Width="52" Height="52" CornerRadius="26" Opacity="0.6"
-                                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                        Visibility="{x:Bind helpers:Ui.Visible(MediaFailed), Mode=OneWay}">
-                                    <FontIcon Glyph="&#xE896;" FontSize="22" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                </Border>
-                            </Grid>
+                            <!-- One sticker, or a row of them two across (MainViewModel.PairStickers). -->
+                            <ItemsRepeater ItemsSource="{x:Bind Items}" MaxWidth="303">
+                                <ItemsRepeater.Layout>
+                                    <UniformGridLayout MinItemWidth="150" MinItemHeight="150" MinColumnSpacing="3" MinRowSpacing="3" ItemsStretch="None" />
+                                </ItemsRepeater.Layout>
+                                <ItemsRepeater.ItemTemplate>
+                                    <DataTemplate x:DataType="models:Message">
+                                        <Grid Width="{x:Bind MediaWidth}" Height="{x:Bind MediaHeight}" Background="Transparent"
+                                              Tag="{x:Bind}" Tapped="Media_Tapped" helpers:HandCursor.On="True"
+                                              CanDrag="True" DragStarting="Media_DragStarting"
+                                              ContextRequested="Message_ContextRequested">
+                                            <ProgressRing Width="28" Height="28" IsActive="{x:Bind IsMediaLoading, Mode=OneWay}" />
+                                            <controls:StickerView Source="{x:Bind MediaPath, Mode=OneWay}" Audio="{x:Bind IsAudioSticker}"
+                                                                  AudioSource="{x:Bind StickerAudio, Mode=OneWay}" />
+                                            <!-- A sticker whose file couldn't be fetched: a ghost circle with a download
+                                                 glyph, like the phone's; the tile's tap already retries the download. -->
+                                            <Border Width="52" Height="52" CornerRadius="26" Opacity="0.6"
+                                                    Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                                    Visibility="{x:Bind helpers:Ui.Visible(MediaFailed), Mode=OneWay}">
+                                                <FontIcon Glyph="&#xE896;" FontSize="22" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </Border>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsRepeater.ItemTemplate>
+                            </ItemsRepeater>
                             <Border HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing)}" Padding="6,1,6,2" CornerRadius="9"
                                     Background="{x:Bind helpers:Ui.BubbleBrush(IsOutgoing)}">
                                 <StackPanel Orientation="Horizontal" Spacing="3">

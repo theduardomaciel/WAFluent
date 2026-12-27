@@ -811,11 +811,13 @@ public sealed partial class MainViewModel : Observable
         for (var i = 0; i < list.Count; i++)
         {
             var first = list[i];
+            if (first.IsStickerPair) continue;   // rows of stickers are PairStickers' business
             if (first.Kind != MessageKind.Album && !Candidate(first)) continue;
             var end = i;
             while (end + 1 < list.Count)
             {
                 var next = list[end + 1];
+                if (next.IsStickerPair) break;
                 if (next.Kind != MessageKind.Album && !Candidate(next)) break;
                 var last = Items(list[end]).Last();
                 var head = Items(next).First();
@@ -832,24 +834,65 @@ public sealed partial class MainViewModel : Observable
             if (end == i && first.Kind == MessageKind.Album && first.AlbumItems!.SequenceEqual(items)) continue;
 
             // A fresh album each time it changes, so its bubble is drawn again with the new items and time.
-            var lastItem = items[^1];
-            var album = new Message
-            {
-                Id = "album-" + items[0].Id,
-                Kind = MessageKind.Album,
-                IsOutgoing = lastItem.IsOutgoing,
-                SenderName = items[0].SenderName,
-                Sender = items[0].Sender,
-                SenderAvatar = items[0].SenderAvatar,
-                Forwarded = items[0].Forwarded,
-                Time = lastItem.Time,
-                Timestamp = lastItem.Timestamp,
-                UnixTs = lastItem.UnixTs,
-                Delivery = lastItem.Delivery,
-                AlbumItems = items,
-            };
             for (var k = end; k > i; k--) list.RemoveAt(k);
-            list[i] = album;
+            list[i] = AlbumOf(items);
+        }
+    }
+
+    /// <summary>One message standing for several: its bubble (or row) takes the last item's time.</summary>
+    private static Message AlbumOf(List<Message> items)
+    {
+        var lastItem = items[^1];
+        return new Message
+        {
+            Id = "album-" + items[0].Id,
+            Kind = MessageKind.Album,
+            IsOutgoing = lastItem.IsOutgoing,
+            SenderName = items[0].SenderName,
+            Sender = items[0].Sender,
+            SenderAvatar = items[0].SenderAvatar,
+            Forwarded = items[0].Forwarded,
+            Time = lastItem.Time,
+            Timestamp = lastItem.Timestamp,
+            UnixTs = lastItem.UnixTs,
+            Delivery = lastItem.Delivery,
+            AlbumItems = items,
+        };
+    }
+
+    /// <summary>
+    /// Stickers sent one after another from the same person become rows of two, like WhatsApp: a
+    /// run of them reads as a grid instead of a column of single stickers. Their send times don't
+    /// matter — only that nobody else spoke in between — and the row carries the last one's time.
+    /// A row that loses a partner goes back to a plain sticker.
+    /// </summary>
+    private static void PairStickers(Chat chat)
+    {
+        var list = chat.Messages;
+        static bool Sticker(Message m) => m.Kind == MessageKind.Sticker || m.IsStickerPair;
+        static IEnumerable<Message> Items(Message m) => m.AlbumItems ?? (IEnumerable<Message>)[m];
+
+        for (var i = 0; i < list.Count; i++)
+        {
+            if (!Sticker(list[i])) continue;
+            var end = i;
+            while (end + 1 < list.Count && Sticker(list[end + 1]))
+            {
+                var last = Items(list[end]).Last();
+                var head = Items(list[end + 1]).First();
+                if (head.IsOutgoing != last.IsOutgoing || head.SenderName != last.SenderName) break;
+                end++;
+            }
+            var items = list.Skip(i).Take(end - i + 1).SelectMany(Items).ToList();
+            if (items.Count < 2)
+            {
+                if (list[i].IsStickerPair) list[i] = items[0];   // down to one: a normal sticker
+                continue;
+            }
+            if (end == i && list[i].IsStickerPair && list[i].AlbumItems!.SequenceEqual(items)) continue;
+
+            for (var k = end; k > i; k--) list.RemoveAt(k);
+            list[i] = AlbumOf(items);
         }
     }
 
@@ -862,6 +905,7 @@ public sealed partial class MainViewModel : Observable
     public static void UpdateRuns(Chat chat)
     {
         Albumize(chat);
+        PairStickers(chat);
         var list = chat.Messages;
         static bool SameRun(Message a, Message b) =>
             a.Kind is not (MessageKind.DateDivider or MessageKind.System) && b.Kind is not (MessageKind.DateDivider or MessageKind.System)

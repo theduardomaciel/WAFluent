@@ -29,6 +29,7 @@ public sealed partial class MessageTemplateSelector : DataTemplateSelector
             MessageKind.Voice => Voice,
             MessageKind.Sticker => Sticker,
             MessageKind.File => File,
+            MessageKind.Album when m.IsStickerPair => Sticker,   // a row of stickers, not a photo album
             MessageKind.Album => Album,
             MessageKind.DateDivider when m.IsUnreadDivider => UnreadDivider,
             MessageKind.DateDivider => DateDivider,

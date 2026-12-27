@@ -112,7 +112,7 @@ public sealed class Message : Observable
     /// Drawn without a bubble of its own: a sticker, or an emoji-only message. A bubble that
     /// follows one has nothing above it to continue from, so it takes the tail.
     /// </summary>
-    public bool Floats => Kind == MessageKind.Sticker || IsJumbo;
+    public bool Floats => Kind == MessageKind.Sticker || IsStickerPair || IsJumbo;
 
 
 
@@ -223,6 +223,16 @@ public sealed class Message : Observable
 
     /// <summary>Voice note (with the sender's picture) rather than an audio file (headphones).</summary>
     public bool IsVoiceNote { get; set; } = true;
+
+    /// <summary>
+    /// A row of stickers: an album whose items are stickers, made when consecutive ones are
+    /// grouped two to a row the way WhatsApp shows them (see MainViewModel.PairStickers). It
+    /// floats like a single sticker — no bubble, its own spacing — because that is what it is.
+    /// </summary>
+    public bool IsStickerPair => Kind == MessageKind.Album && AlbumItems is { Count: > 0 } items && items[0].Kind == MessageKind.Sticker;
+
+    /// <summary>What the row draws: its album's stickers, or just itself.</summary>
+    public IReadOnlyList<Message> Items => AlbumItems ?? [this];
 
     /// <summary>
     /// A floating message (a sticker) with a bubble directly above it: the row gives it a little
