@@ -33,6 +33,19 @@ public sealed partial class QuoteBlock : UserControl
     {
         InitializeComponent();
         Loaded += (_, _) => Update();
+        ActualThemeChanged += (_, _) => ApplyAuthor();   // the author's colour follows the theme
+    }
+
+    /// <summary>
+    /// Green for what you wrote, purple for theirs — set here because a UserControl has no
+    /// template for VisualStateManager.GoToState to look in, so the states this used to declare
+    /// were never applied and your own reply kept the other person's colour.
+    /// </summary>
+    private void ApplyAuthor()
+    {
+        var brush = Helpers.Themed.Brush(FromMe ? "QuoteSelfBrush" : "QuoteOtherBrush");
+        Stripe.Fill = brush;
+        NameText.Foreground = brush;
     }
 
     private void Update()
@@ -41,7 +54,7 @@ public sealed partial class QuoteBlock : UserControl
         PreviewText.Text = Preview;
         KindIcon.Glyph = Glyph;
         KindIcon.Visibility = string.IsNullOrEmpty(Glyph) ? Visibility.Collapsed : Visibility.Visible;
-        VisualStateManager.GoToState(this, FromMe ? "Self" : "Other", false);
+        ApplyAuthor();
         Microsoft.UI.Xaml.Media.ImageSource? picture = Thumb switch
         {
             { Length: > 0 } p when p.Length < 300 && File.Exists(p) => new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(p)) { DecodePixelWidth = 112 },

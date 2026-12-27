@@ -8,19 +8,13 @@
 
     <!-- The quoted message on top of a reply (and above the composer while replying):
          ▌Name
-         ▌📷 preview text -->
+         ▌📷 preview text
+
+         The stripe and the name take their colour from the author in code (QuoteBlock.xaml.cs):
+         a UserControl has no template, and VisualStateManager.GoToState finds a control's states
+         nowhere else — the states that used to sit here were never applied, so a reply you wrote
+         kept the other person's purple. -->
     <Border CornerRadius="6" Background="{ThemeResource QuoteBrush}">
-        <VisualStateManager.VisualStateGroups>
-            <VisualStateGroup x:Name="AuthorStates">
-                <VisualState x:Name="Other" />
-                <VisualState x:Name="Self">
-                    <VisualState.Setters>
-                        <Setter Target="Stripe.Fill" Value="{ThemeResource QuoteSelfBrush}" />
-                        <Setter Target="NameText.Foreground" Value="{ThemeResource QuoteSelfBrush}" />
-                    </VisualState.Setters>
-                </VisualState>
-            </VisualStateGroup>
-        </VisualStateManager.VisualStateGroups>
         <Grid>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="4" />
