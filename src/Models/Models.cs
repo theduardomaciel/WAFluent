@@ -479,6 +479,7 @@ public sealed class Chat : Observable
         {
             if (!Set(ref _typing, value)) return;
             Raise(nameof(IsTyping));
+            Raise(nameof(ShowTypingAvatar));
             Raise(nameof(HeaderStatus));
             Raise(nameof(PreviewHidden));
             Raise(nameof(ShowDraft));
@@ -490,6 +491,37 @@ public sealed class Chat : Observable
         get => _typing.Length > 0;
         init => _typing = value ? "typing…" : "";
     }
+
+    private string _typingWho = "", _typingSender = "";
+
+    /// <summary>Groups: the name of whoever is typing, for the circle beside their bubble.</summary>
+    public string TypingWho
+    {
+        get => _typingWho;
+        set => Set(ref _typingWho, value);
+    }
+
+    /// <summary>Their id, so their picture can be filled in when it arrives.</summary>
+    public string TypingSender
+    {
+        get => _typingSender;
+        set => Set(ref _typingSender, value);
+    }
+
+    private string? _typingAvatar;
+
+    /// <summary>Their profile picture; the initials of their name show until it loads (or if there's none).</summary>
+    public string? TypingAvatar
+    {
+        get => _typingAvatar;
+        set => Set(ref _typingAvatar, value);
+    }
+
+    /// <summary>
+    /// The circle beside the typing bubble, as beside the first bubble of a group's run: whoever is
+    /// typing is shown by their face, and the column moves in to make room for it.
+    /// </summary>
+    public bool ShowTypingAvatar => IsGroup && IsTyping;
 
     private string _draft = "";
 

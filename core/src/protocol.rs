@@ -15,8 +15,9 @@ pub enum Event {
     /// A favourite sticker was added or removed on the phone (the open panel reloads).
     FavoritesChanged,
     /// Someone in the chat is typing ("typing"), recording a voice note ("recording") or
-    /// stopped ("paused"). `who` names them in groups.
-    Typing { chat_id: String, who: String, state: &'static str },
+    /// stopped ("paused"). In groups `who` names them, `sender` is their id (so their picture
+    /// can be asked for) and `avatar` is that picture once this PC has it.
+    Typing { chat_id: String, who: String, sender: String, avatar: Option<String>, state: &'static str },
     /// A contact came online or left; `last_seen` (Unix seconds) when they share it.
     Presence { chat_id: String, online: bool, last_seen: Option<i64> },
     /// The chat asked for with `openNumber` (already sent as `chat`): show it.

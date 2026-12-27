@@ -49,15 +49,21 @@ public sealed partial class MainViewModel
 
     /// <summary>
     /// Someone started or stopped typing. It clears itself after 20 s without a refresh, as the
-    /// "paused" can get lost (they closed the app, lost signal).
+    /// "paused" can get lost (they closed the app, lost signal). In groups the bubble carries their
+    /// circle, so their name, id and picture come along and go when they stop.
     /// </summary>
-    private async void OnTyping(string chatId, string who, string state)
+    private async void OnTyping(string chatId, string who, string sender, string? avatar, string state)
     {
         if (!_byId.TryGetValue(chatId, out var chat)) return;
         var version = _typingVersion[chat] = _typingVersion.GetValueOrDefault(chat) + 1;
         var what = state == "recording" ? Helpers.Loc.T("text.recordingAudio") : Helpers.Loc.T("text.typing");
-        chat.TypingText = state == "paused" ? "" : who.Length > 0 && chat.IsGroup ? Helpers.Loc.T("text.someoneIs", who, what) : what;
-        if (state == "paused") return;
+        var stopped = state == "paused";
+        var theirs = !stopped && chat.IsGroup;   // their circle and name stand beside the bubble
+        chat.TypingWho = theirs ? who : "";
+        chat.TypingSender = theirs ? sender : "";
+        chat.TypingAvatar = theirs ? avatar : null;
+        chat.TypingText = stopped ? "" : who.Length > 0 && chat.IsGroup ? Helpers.Loc.T("text.someoneIs", who, what) : what;
+        if (stopped) return;
         await Task.Delay(TimeSpan.FromSeconds(20));
         if (_typingVersion.GetValueOrDefault(chat) == version) chat.TypingText = "";
     }

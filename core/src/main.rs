@@ -1751,18 +1751,23 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
             {
                 return;
             }
-            let (chat_id, who) = {
+            let (chat_id, who, sender, avatar) = {
                 let db = ctx.db();
                 let chat_id = db.canonical(&update.source.chat.to_non_ad_string());
                 let who = if update.source.is_group { db.person_name(&update.source.sender.to_non_ad_string(), "") } else { String::new() };
-                (chat_id, who)
+                let sender = if update.source.is_group { db.canonical(&update.source.sender.to_non_ad_string()) } else { String::new() };
+                let avatar = db.avatar(&sender).map(|(_, path, _)| path).filter(|p| !p.is_empty());
+                (chat_id, who, sender, avatar)
             };
             let state = match update.state {
                 ChatActivity::RecordingAudio => "recording",
                 ChatActivity::Typing => "typing",
                 _ => "paused",
             };
-            ctx.send(Out::Typing { chat_id, who, state });
+            // Their circle is asked for like the one beside a group's bubble: whoever the
+            // conversation has seen before already has one, and the worker skips the rest.
+            avatars::queue_senders(&ctx, &chat_id, [sender.clone()]);
+            ctx.send(Out::Typing { chat_id, who, sender, avatar, state });
         }
         Event::Presence(update) => {
             let chat_id = ctx.db().canonical(&update.from.to_non_ad_string());

@@ -2324,11 +2324,24 @@
                                     </Border>
                                 </Canvas>
                             </Grid>
-                            <!-- They're typing: three bobbing dots in an incoming bubble (Controls/TypingDots.cs). -->
-                            <controls:Bubble x:Name="TypingBubble" Tail="True" HorizontalAlignment="Left" Margin="0,6,0,0" Padding="14,12"
-                                             Visibility="{x:Bind helpers:Ui.Visible(ViewModel.SelectedChat.IsTyping), Mode=OneWay}">
-                                <controls:TypingDots DotBrush="{ThemeResource MetaTextBrush}" />
-                            </controls:Bubble>
+                            <!-- They're typing: three bobbing dots in an incoming bubble (Controls/TypingDots.cs),
+                                 with whoever it is beside it in a group, as beside the first bubble of a run.
+                                 The room above and the group's inset sit on the row: the bubble itself
+                                 claims its margin for the tail's gutter (Controls/Bubble.cs), which is
+                                 what used to leave the indicator 1 px under the message above it. -->
+                            <Grid Margin="0,7,0,0" Visibility="{x:Bind helpers:Ui.Visible(ViewModel.SelectedChat.IsTyping), Mode=OneWay}">
+                                <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
+                                                 Letters="True" DisplayName="{x:Bind ViewModel.SelectedChat.TypingWho, Mode=OneWay}"
+                                                 Source="{x:Bind ViewModel.SelectedChat.TypingAvatar, Mode=OneWay}"
+                                                 Visibility="{x:Bind helpers:Ui.Visible(ViewModel.SelectedChat.ShowTypingAvatar), Mode=OneWay}" />
+                                <StackPanel HorizontalAlignment="Left" Margin="{x:Bind helpers:Ui.SenderInset(ViewModel.SelectedChat.ShowTypingAvatar), Mode=OneWay}">
+                                    <!-- Bound here as well as on the row: its own Visibility is what parks the dots' storyboard. -->
+                                    <controls:Bubble x:Name="TypingBubble" Tail="True" Padding="14,12"
+                                                     Visibility="{x:Bind helpers:Ui.Visible(ViewModel.SelectedChat.IsTyping), Mode=OneWay}">
+                                        <controls:TypingDots DotBrush="{ThemeResource MetaTextBrush}" />
+                                    </controls:Bubble>
+                                </StackPanel>
+                            </Grid>
                         </StackPanel>
                     </ScrollViewer>
 

@@ -287,9 +287,11 @@ public sealed partial class MainViewModel : Observable
         if (_byId.TryGetValue(chatId, out var chat)) chat.AvatarPath = path;
         else
         {
-            // A group member's picture: the bubbles they wrote in the chats on screen.
+            // A group member's picture: the bubbles they wrote in the chats on screen, and the one
+            // beside a typing bubble they put up before it arrived.
             foreach (var other in _byId.Values)
             {
+                if (other.TypingSender == chatId) other.TypingAvatar = path;
                 foreach (var m in other.Messages)
                 {
                     if (m.Sender == chatId) m.SenderAvatar = path;

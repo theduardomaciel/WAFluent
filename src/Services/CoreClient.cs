@@ -155,7 +155,7 @@ public sealed class CoreClient : IDisposable
     public event Action<string, string>? Me;                                 // your name, number
     public event Action? FavoritesChanged;                                   // starred/unstarred on the phone
     public event Action<IReadOnlyList<StickerDto>, IReadOnlyList<StickerDto>>? Stickers;   // favourites, recent stickers
-    public event Action<string, string, string>? Typing;                     // chat, who (groups), typing | recording | paused
+    public event Action<string, string, string, string?, string>? Typing;    // chat, who (groups), their id, their picture, typing | recording | paused
     public event Action<string, bool, long?>? Presence;                      // chat, online, last seen (Unix s)
     public event Action<bool, string>? Notice;                               // ok, text for a toast   // chat, message ids, 2 delivered / 3 read
 
@@ -662,8 +662,10 @@ public sealed class CoreClient : IDisposable
             case "typing":
                 var typingChat = root.GetProperty("chatId").GetString() ?? "";
                 var who = root.GetProperty("who").GetString() ?? "";
+                var typingSender = root.GetProperty("sender").GetString() ?? "";
+                var typingAvatar = root.GetProperty("avatar").GetString();   // nothing until this PC has their picture
                 var typingState = root.GetProperty("state").GetString() ?? "";
-                Post(() => Typing?.Invoke(typingChat, who, typingState));
+                Post(() => Typing?.Invoke(typingChat, who, typingSender, typingAvatar, typingState));
                 break;
             case "presence":
                 var presenceChat = root.GetProperty("chatId").GetString() ?? "";
