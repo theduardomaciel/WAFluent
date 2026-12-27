@@ -240,7 +240,17 @@ public sealed class StickerView : Grid
     {
         _muted = muted;
         Silence(muted);
-        if (!muted) PlaySound();
+        // Letting it be heard again starts the sticker over: the track always opens at its own
+        // beginning, so the frames go back to theirs instead of meeting it half way round the
+        // loop, which is what the phone does when you turn the sound back on.
+        if (!muted) Restart();
+    }
+
+    /// <summary>Plays the sticker from its first frame again, and with it the track it came with.</summary>
+    private void Restart()
+    {
+        AnimatedWebp.Detach(_image);
+        Play();
     }
 
     /// <summary>Sets the button to match, and stops the track when it is now the silent one.</summary>
