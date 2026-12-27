@@ -2,7 +2,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
 using WhatsAppNative.Helpers;
 using WhatsAppNative.Models;
 
@@ -31,11 +30,8 @@ public sealed partial class MainWindow
         foreach (var item in items)
         {
             var tile = new Grid { Width = 182, Height = 182, Margin = new Thickness(4), CornerRadius = new CornerRadius(8), Background = Themed.Brush("FileCardBrush"), Tag = item };
-            ImageSource? picture = item.MediaPath is { } path && item.Kind == MessageKind.Image && File.Exists(path)
-                ? new BitmapImage(new Uri(path)) { DecodePixelWidth = 364 }
-                : Ui.Thumb(item.Thumb);
-            if (picture is not null)
-                tile.Children.Add(new Border { Background = new ImageBrush { ImageSource = picture, Stretch = Stretch.UniformToFill } });
+            // A photo's file, the sender's preview, or a frame of the video's own file.
+            Controls.AlbumGrid.Picture(tile, item, 364);
             if (item.Kind == MessageKind.Video)
                 tile.Children.Add(new Grid
                 {
