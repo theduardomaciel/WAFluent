@@ -449,9 +449,9 @@ public sealed partial class MainViewModel : Observable
         if (_core is not null && chat.Id.Length > 0)
         {
             chat.OlderRetries = 0;
-            // A windowful first, with the rest of the page right behind it (OnMessages) — unless
-            // there are unread messages, whose band is placed by counting them back from the end
-            // of what is loaded, so that page comes whole.
+            // A windowful, and nothing more until you scroll — unless there are unread messages,
+            // whose band is placed by counting them back from the end of what is loaded, so that
+            // page comes whole.
             if (!chat.MessagesLoaded) _core.LoadMessages(chat.Id, chat.UnreadMark > 0 ? Page : FirstPage);
             else if (IsShort(chat)) LoadOlder(chat);   // the phone didn't answer last time: ask again
             if (chat.Unread > 0 || chat.MarkedUnread) _core.MarkRead(chat.Id);
@@ -568,7 +568,11 @@ public sealed partial class MainViewModel : Observable
     /// <summary>What a chat opens with: a windowful, with room to spare.</summary>
     private const int FirstPage = 40;
 
-    /// <summary>What it holds once the rest of the page has arrived behind the first few.</summary>
+    /// <summary>
+    /// What a chat with unread messages opens with: enough of them to place the band, which is
+    /// counted back from the end of what is loaded. (One you're caught up on opens on
+    /// <see cref="FirstPage"/> and stays there until you scroll: nothing is loaded behind your back.)
+    /// </summary>
     private const int Page = 300;
 
     private void OnMessages(string chatId, IReadOnlyList<MessageDto> messages)
@@ -580,22 +584,18 @@ public sealed partial class MainViewModel : Observable
         if (chat == _selectedChat) PlaceUnreadDivider(chat);
         UpdateRuns(chat);
         if (chat == _selectedChat) ConversationChanged?.Invoke();
-        // What the first frame doesn't need waits for it: the pictures to fetch, the details to
-        // backfill, and the rest of the page — which arrives behind these rows while the view holds
-        // the chat's end, and never on top of the frame that shows them. None of it is a timer or a
-        // scroll position: it is the next turn of the message loop, once that frame has been drawn.
+        // What the first frame doesn't need waits for it: the pictures to fetch and the details to
+        // backfill, on the next turn of the message loop, once that frame has been drawn. Nothing
+        // else follows by itself: a page past the first is asked for when you scroll up to it
+        // (MainWindow's view-changed threshold), so the list — and the scrollbar's thumb with it —
+        // stays the size it opened at until you go looking for more.
         void AfterFirstFrame()
         {
             RequestMedia(chat, chat.Messages);
             BackfillIfNeeded(chat, messages);
-            if (chat != _selectedChat) return;
-            // A newly linked device only gets a message or two for most chats; fetch more right away.
-            if (messages.Count < 25) LoadOlder(chat);
-            // The first page was only a windowful: the rest of it comes right behind. (A chat opened
-            // on its unread band loaded its whole page at once: the band is placed by counting those
-            // unread back from the end of what is loaded.)
-            else if (messages.Count >= FirstPage && chat.Messages.Count < Page)
-                LoadOlder(chat, Page - chat.Messages.Count);
+            // A newly linked device only gets a message or two for most chats: nothing to read, so
+            // there is no scrolling to ask for the rest with.
+            if (chat == _selectedChat && messages.Count < 25) LoadOlder(chat);
         }
         if (Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread() is { } ui)
             ui.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, AfterFirstFrame);
