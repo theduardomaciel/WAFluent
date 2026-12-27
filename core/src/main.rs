@@ -1484,11 +1484,12 @@ fn heal_favorites_from_copy(ctx: &Ctx, m: &extract::Media) {
     }
 }
 
-pub(crate) const STICKERS_SYNCED: &str = "favorite_stickers_synced_v5";
+pub(crate) const STICKERS_SYNCED: &str = "favorite_stickers_synced_v6";
 
 /// Favourite stickers were dropped before the library patch; pull the app state once more
-/// so the ones starred earlier arrive too. Later changes come as they happen. v5: rows now
-/// keep the key's plaintext hash, and a fresh full sync re-files the older ones with it.
+/// so the ones starred earlier arrive too. Later changes come as they happen. v6: favourites
+/// are ordered by the mutation's star time and heal from chat copies, and a fresh full sync
+/// re-files the existing rows with both.
 fn resync_stickers_once(ctx: &Ctx, client: &Arc<Client>) {
     const FLAG: &str = STICKERS_SYNCED;
     if ctx.db().flag(FLAG) {
