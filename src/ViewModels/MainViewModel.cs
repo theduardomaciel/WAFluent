@@ -767,7 +767,12 @@ public sealed partial class MainViewModel : Observable
     /// </summary>
     private static void Append(Chat chat, Message message)
     {
-        foreach (var row in WithDays([message])) chat.Messages.Add(row);
+        // Against the conversation's last word, not a list of one: WithDays alone always sees a
+        // new day (its previous starts empty), which put a "Today" divider over every message.
+        var last = chat.Messages.LastOrDefault(m => m.Kind != MessageKind.DateDivider);
+        if (last is null || last.Timestamp.Date != message.Timestamp.Date)
+            chat.Messages.Add(new Message { Kind = MessageKind.DateDivider, Text = Format.DayLabel(message.Timestamp), Timestamp = message.Timestamp });
+        chat.Messages.Add(message);
     }
 
     /// <summary>
