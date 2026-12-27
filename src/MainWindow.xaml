@@ -1000,7 +1000,15 @@
                 <helpers:MessageTemplateSelector.Call>
                     <DataTemplate x:DataType="models:Message">
                         <!-- A call: on your side when you made it, with what kind it was and how long (or how it ended). -->
-                        <Grid Margin="-28,0,-28,0" Padding="28,1,28,1">
+                        <Grid Tag="{x:Bind}" ContextRequested="Message_ContextRequested" Margin="-28,0,-28,0" Padding="28,1,28,1"
+                              Background="{x:Bind helpers:Ui.SelectionTint(IsSelected), Mode=OneWay}">
+                        <!-- Select mode: a circle in the left gutter, ticked when picked. -->
+                        <Grid x:Name="SelectCircle" Width="20" Height="20" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="-24,0,0,0"
+                              x:Load="{x:Bind Selecting, Mode=OneWay}">
+                            <Ellipse Stroke="{ThemeResource TextFillColorSecondaryBrush}" StrokeThickness="1.5" />
+                            <Ellipse Fill="{ThemeResource ChatAccentBrush}" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
+                            <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
+                        </Grid>
                         <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
                                          Letters="True" DisplayName="{x:Bind SenderName}" Tag="{x:Bind}"
                                          Source="{x:Bind SenderAvatar, Mode=OneWay}" Tapped="Sender_Tapped"
@@ -1174,7 +1182,15 @@
                 <!-- Photos and videos sent together (Controls/AlbumGrid.cs). -->
                 <helpers:MessageTemplateSelector.Album>
                     <DataTemplate x:DataType="models:Message">
-                        <Grid Tag="{x:Bind}" Margin="-28,0,-28,0" Padding="28,1,28,1">
+                        <Grid Tag="{x:Bind}" ContextRequested="Message_ContextRequested" Margin="-28,0,-28,0" Padding="28,1,28,1"
+                              Background="{x:Bind helpers:Ui.SelectionTint(IsSelected), Mode=OneWay}">
+                            <!-- Select mode: a circle in the left gutter, ticked when picked. -->
+                            <Grid x:Name="SelectCircle" Width="20" Height="20" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="-24,0,0,0"
+                                  x:Load="{x:Bind Selecting, Mode=OneWay}">
+                                <Ellipse Stroke="{ThemeResource TextFillColorSecondaryBrush}" StrokeThickness="1.5" />
+                                <Ellipse Fill="{ThemeResource ChatAccentBrush}" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
+                                <FontIcon Glyph="&#xE73E;" FontSize="11" Foreground="White" Visibility="{x:Bind IsSelected, Mode=OneWay}" />
+                            </Grid>
                             <controls:Avatar Size="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"
                                              Letters="True" DisplayName="{x:Bind SenderName}" Tag="{x:Bind}"
                                              Source="{x:Bind SenderAvatar, Mode=OneWay}" Tapped="Sender_Tapped"
