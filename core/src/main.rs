@@ -1917,6 +1917,15 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
         }
         Event::ContactUpdate(update) => {
             let name = update.action.full_name.as_deref().or(update.action.first_name.as_deref()).unwrap_or("");
+            // The phone's contact sync is the only place address-book names come from, and a
+            // contact saved there sometimes shows up as its number alone. Written out in full so
+            // the next replay says whether it arrived name-less, under another address, or not
+            // at all.
+            info!(
+                "contact update: jid={} name={:?} full={:?} first={:?} pn={:?} lid={:?} save={:?}",
+                update.jid.to_non_ad_string(), name, update.action.full_name, update.action.first_name,
+                update.action.pn_jid, update.action.lid_jid, update.action.save_on_primary_addressbook,
+            );
             let db = ctx.db();
             db.set_full_name(&update.jid.to_non_ad_string(), name);
             for alt in [&update.action.pn_jid, &update.action.lid_jid].into_iter().flatten() {
