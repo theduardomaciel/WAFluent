@@ -170,7 +170,11 @@ impl Ctx {
 fn main() {
     env_logger::Builder::from_env(
         // Call signalling is logged (ids only): a call that fails can only be understood from it.
-        env_logger::Env::default().default_filter_or("info,whatsapp_rust=warn,wacore=warn,whatsapp_rust::handlers::call=debug"),
+        // Recon: app state says what each mutation claimed or dropped, per mutation, at debug —
+        // that is where a contact entry the phone leaves out would show, if it arrives at all.
+        env_logger::Env::default().default_filter_or(
+            "info,whatsapp_rust=warn,whatsapp_rust::client::app_state=debug,wacore=warn,whatsapp_rust::handlers::call=debug",
+        ),
     )
     .target(env_logger::Target::Stderr)
     .init();
@@ -1485,13 +1489,15 @@ fn heal_favorites_from_copy(ctx: &Ctx, db: &Store, m: &extract::Media) {
     }
 }
 
-pub(crate) const STICKERS_SYNCED: &str = "favorite_stickers_synced_v7";
+pub(crate) const STICKERS_SYNCED: &str = "favorite_stickers_synced_v8";
 
 /// Favourite stickers were dropped before the library patch; pull the app state once more
 /// so the ones starred earlier arrive too. Later changes come as they happen. v6: favourites
 /// are ordered by the mutation's star time and heal from chat copies, and a fresh full sync
 /// re-files the existing rows with both. v7: the same replay now prints every contact update
-/// and removal, to date the entry of a contact whose name the phone's sync leaves out.
+/// and removal, to date the entry of a contact whose name the phone's sync leaves out. v8: one
+/// more replay, this time with the library's per-mutation app-state log at debug, so a contact
+/// entry that is sent and dropped says so instead of looking like one that was never sent.
 fn resync_stickers_once(ctx: &Ctx, client: &Arc<Client>) {
     const FLAG: &str = STICKERS_SYNCED;
     if ctx.db().flag(FLAG) {
@@ -1962,6 +1968,9 @@ fn is_hidden_chat(jid: &str) -> bool {
 fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
     let source = &info.source;
     let raw_chat = source.chat.to_non_ad_string();
+    // Recon: what the stanza actually carried, field names only, so the message a phone marks
+    // view-once and this client sees as plain text can be told apart from one that really is.
+    info!("message shape [{raw_chat} from_me={}]: {}", source.is_from_me, extract::shape(message));
     if channels::is_channel(&raw_chat) {
         channels::live(ctx, &raw_chat);
         return;

@@ -61,6 +61,30 @@ fn bytes(b: &Option<Vec<u8>>) -> Vec<u8> {
     b.clone().unwrap_or_default()
 }
 
+/// Recon: the fields a message carries, one level deep and with their contents left out, so a
+/// shape we don't recognize can be identified from the log alone. A view-once text message that
+/// every other client marks and ours sees as plain text is what this is for.
+pub fn shape(message: &wa::Message) -> String {
+    fn fields(value: &Value) -> Vec<String> {
+        match value {
+            Value::Object(map) => map.keys().cloned().collect(),
+            _ => Vec::new(),
+        }
+    }
+    let Ok(value) = serde_json::to_value(message) else { return "unreadable".into() };
+    match value.as_object() {
+        Some(top) => top
+            .iter()
+            .map(|(name, inner)| {
+                let nested = fields(inner);
+                if nested.is_empty() { name.clone() } else { format!("{name}[{}]", nested.join(",")) }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        None => "not an object".into(),
+    }
+}
+
 /// Whether a downloaded sticker is an animation: an animated WebP carries an `ANIM` chunk right
 /// after its header, so a look at the first few KB is enough.
 pub fn animated_file(path: &str) -> bool {
