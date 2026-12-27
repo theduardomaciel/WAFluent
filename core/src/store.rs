@@ -2411,6 +2411,25 @@ impl Store {
             .or_else(|| rows.into_iter().find(|(_, _, path)| path != crate::media::GONE))
     }
 
+    /// The chat copy of a sticker by its plaintext hash — a favourite key decodes to it, so a
+    /// star whose mutation carried no CDN fields can still be served from a message's file.
+    pub fn sticker_copy_by_plain_hash(&self, file_sha256: &[u8]) -> Option<(String, String, String)> {
+        let rows: Vec<(String, String, String)> = self
+            .db
+            .prepare(
+                "SELECT m.chat_id, m.id, x.path
+                 FROM messages m JOIN media x ON x.chat_id = m.chat_id AND x.message_id = m.id
+                 WHERE m.kind = 'sticker' AND x.file_sha256 = ?1 AND x.direct_path != ''
+                 ORDER BY m.ts DESC LIMIT 20",
+            )
+            .and_then(|mut stmt| stmt.query_map([file_sha256], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
+            .unwrap_or_default();
+        rows.iter()
+            .find(|(_, _, path)| !path.is_empty() && path != crate::media::GONE && std::path::Path::new(path).exists())
+            .cloned()
+            .or_else(|| rows.into_iter().find(|(_, _, path)| path != crate::media::GONE))
+    }
+
     // ───────────── Polls ─────────────
 
     pub fn set_poll(&self, chat_id: &str, message_id: &str, secret: &[u8], creator: &str) {

@@ -134,7 +134,12 @@ async fn fetch(ctx: &Ctx, client: &Arc<Client>, req: &Request) -> Result<String,
                             ctx.db().set_media_path(&req.chat_id, &req.message_id, GONE);
                             return Err("no longer on your phone".into());
                         }
-                        Err(Reupload::NoAnswer) => return Err("expired, and your phone didn't send it again".into()),
+                        Err(Reupload::NoAnswer) => {
+                            if let Some(path) = recover_favorite(ctx, client, req, &media).await {
+                                return Ok(path);
+                            }
+                            return Err("expired, and your phone didn't send it again".into());
+                        }
                     }
                 }
                 // Rate limits (429) back off and retry.
@@ -143,6 +148,9 @@ async fn fetch(ctx: &Ctx, client: &Arc<Client>, req: &Request) -> Result<String,
                     rate_limited += 1;
                     tokio::time::sleep(Duration::from_secs(2u64.pow(rate_limited))).await; // 2, 4, 8, 16 s
                     continue;
+                }
+                if let Some(path) = recover_favorite(ctx, client, req, &media).await {
+                    return Ok(path);
                 }
                 return Err(detail);
             }
@@ -172,10 +180,32 @@ fn save(ctx: &Ctx, chat_id: &str, message_id: &str, media: &Media, bytes: &[u8])
 /// usually came in a chat, though, and that message can be asked for: its file is kept as the
 /// favourite's own, so the panel has something to show and to send.
 async fn recover_favorite(ctx: &Ctx, client: &Arc<Client>, req: &Request, media: &Media) -> Option<String> {
-    if req.chat_id != crate::store::FAVORITES || media.file_enc_sha256.is_empty() {
+    if req.chat_id != crate::store::FAVORITES {
         return None;
     }
-    let (chat, message, path) = ctx.db().sticker_copy(&media.file_enc_sha256)?;
+    // The favourite's own CDN link belongs to the app state and expires, and a live star carries
+    // no link at all — the way back is a copy that came in a chat, matched by the encrypted hash,
+    // the plaintext hash, or the favourite key itself (the base64 plaintext SHA-256).
+    let mut plain: Vec<Vec<u8>> = Vec::new();
+    if !media.file_sha256.is_empty() {
+        plain.push(media.file_sha256.clone());
+    } else {
+        use base64::Engine as _;
+        if let Ok(h) = base64::engine::general_purpose::STANDARD
+            .decode(&req.message_id)
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(&req.message_id))
+        {
+            if h.len() == 32 {
+                plain.push(h);
+            }
+        }
+    }
+    let (chat, message, path) = (if media.file_enc_sha256.is_empty() {
+        None
+    } else {
+        ctx.db().sticker_copy(&media.file_enc_sha256)
+    })
+    .or_else(|| plain.iter().find_map(|h| ctx.db().sticker_copy_by_plain_hash(h)))?;
     let bytes = if !path.is_empty() && Path::new(&path).exists() {
         std::fs::read(&path).ok()?
     } else {

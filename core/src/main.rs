@@ -1337,6 +1337,20 @@ fn favorite_sticker(ctx: &Ctx, client: &Arc<Client>, update: &whatsapp_rust::wac
     if key.is_empty() {
         return;
     }
+    info!(
+        "sticker event: key={} full={} fav={:?} url={} dp={} mk={} enc={} flen={:?} mime={:?} img={} lottie={:?}",
+        key.chars().take(12).collect::<String>(),
+        update.from_full_sync,
+        action.is_favorite,
+        action.url.is_some(),
+        action.direct_path.is_some(),
+        action.media_key.is_some(),
+        action.file_enc_sha256.is_some(),
+        action.file_length,
+        action.mimetype.as_deref(),
+        action.image_hash.is_some(),
+        action.is_lottie,
+    );
     if action.is_favorite == Some(false) {
         // Un-starred on the phone (WA Web writes every change as a Set, so this is the remove).
         ctx.db().remove_favorite(&key);
@@ -1344,12 +1358,21 @@ fn favorite_sticker(ctx: &Ctx, client: &Arc<Client>, update: &whatsapp_rust::wac
         ctx.send(Out::FavoritesChanged);
         return;
     }
+    // The key is the base64 plaintext SHA-256 of the sticker file; kept on the row, it lets the
+    // download pass validation and lets a chat copy be found by hash when the mutation omits the
+    // CDN fields (a live star omits them).
+    use base64::Engine as _;
+    let hash = base64::engine::general_purpose::STANDARD
+        .decode(&key)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(&key))
+        .ok()
+        .filter(|h| h.len() == 32);
     let build = |a: &wa::sync_action_value::StickerAction| -> Option<extract::Media> {
         Some(extract::Media {
             media_type: "sticker",
             direct_path: a.direct_path.clone()?,
             media_key: a.media_key.clone()?,
-            file_sha256: Vec::new(),
+            file_sha256: hash.clone().unwrap_or_default(),
             file_enc_sha256: a.file_enc_sha256.clone()?,
             file_length: a.file_length.unwrap_or(0),
             mimetype: a.mimetype.clone().unwrap_or_else(|| "image/webp".into()),
@@ -1363,14 +1386,14 @@ fn favorite_sticker(ctx: &Ctx, client: &Arc<Client>, update: &whatsapp_rust::wac
     // the base64 plaintext SHA-256 of the file — because the phone assumes you already have the
     // sticker. The copy that came in a chat carried the same hash on its message, so its media
     // details are filed under the favourite and the fetch falls back to that copy on its own.
-    let media = build(action).or_else(|| {
-        use base64::Engine as _;
-        let hash = base64::engine::general_purpose::STANDARD
-            .decode(&key)
-            .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(&key))
-            .ok()?;
-        ctx.db().sticker_copy_by_file_sha256(&hash)
-    });
+    let (media, source) = if let Some(m) = build(action) {
+        (Some(m), "mutation fields")
+    } else {
+        (
+            hash.as_ref().and_then(|h| ctx.db().sticker_copy_by_file_sha256(h)),
+            "chat copy",
+        )
+    };
     match media {
         Some(media) => {
             ctx.db().set_favorite(&key, &media);
@@ -1380,7 +1403,7 @@ fn favorite_sticker(ctx: &Ctx, client: &Arc<Client>, update: &whatsapp_rust::wac
                 // again (there's no message behind it).
                 let _ = ctx.media.send(media::Request { chat_id: store::FAVORITES.into(), message_id: key.clone(), force: false });
             }
-            info!("favourite sticker added (full sync: {})", update.from_full_sync);
+            info!("favourite sticker added (full sync: {}, from {source})", update.from_full_sync);
         }
         None => {
             // Starred on the phone, but no copy of the file here: list it anyway (the panel shows
@@ -1392,7 +1415,7 @@ fn favorite_sticker(ctx: &Ctx, client: &Arc<Client>, update: &whatsapp_rust::wac
                 media_type: "sticker",
                 direct_path: String::new(),
                 media_key: Vec::new(),
-                file_sha256: Vec::new(),
+                file_sha256: hash.clone().unwrap_or_default(),
                 file_enc_sha256: Vec::new(),
                 file_length: action.file_length.unwrap_or(0),
                 mimetype: action.mimetype.clone().unwrap_or_else(|| "image/webp".into()),
@@ -1417,12 +1440,11 @@ fn favorite_sticker(ctx: &Ctx, client: &Arc<Client>, update: &whatsapp_rust::wac
     ctx.send(Out::FavoritesChanged);
 }
 
-pub(crate) const STICKERS_SYNCED: &str = "favorite_stickers_synced_v4";
+pub(crate) const STICKERS_SYNCED: &str = "favorite_stickers_synced_v5";
 
 /// Favourite stickers were dropped before the library patch; pull the app state once more
-/// so the ones starred earlier arrive too. Later changes come as they happen. v4: 0.9.0
-/// delivers them natively, but a live star mutation carries only the filehash — the media
-/// fields ride on the full-sync mutation, which is also what a no-copy star below waits for.
+/// so the ones starred earlier arrive too. Later changes come as they happen. v5: rows now
+/// keep the key's plaintext hash, and a fresh full sync re-files the older ones with it.
 fn resync_stickers_once(ctx: &Ctx, client: &Arc<Client>) {
     const FLAG: &str = STICKERS_SYNCED;
     if ctx.db().flag(FLAG) {
