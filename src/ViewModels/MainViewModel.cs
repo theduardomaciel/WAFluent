@@ -599,10 +599,9 @@ public sealed partial class MainViewModel : Observable
     {
         if (!_byId.TryGetValue(chatId, out var chat)) return;
         chat.Messages.ReplaceAll(WithDays(messages.Select(dto => Format.ToMessage(dto, chat.IsGroup))));
-        UpdateRuns(chat);   // once for the page, not once per message
         chat.MessagesLoaded = true;
         if (chat == _selectedChat) PlaceUnreadDivider(chat);
-        UpdateRuns(chat);
+        UpdateRuns(chat);   // once for the page, not once per message, and once the band is in place
         if (chat == _selectedChat) ConversationChanged?.Invoke();
         // What the first frame doesn't need waits for it: the pictures to fetch and the details to
         // backfill, on the next turn of the message loop, once that frame has been drawn. Nothing

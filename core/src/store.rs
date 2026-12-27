@@ -12,6 +12,11 @@ pub struct Store {
     db: Connection,
     /// Your own JIDs (phone number and LID), to tell your messages apart in quotes.
     me: Vec<String>,
+    /// Paths this process has already found on disk. A page of a chat is nearly all files that
+    /// were there a moment ago, and a stat per row was what every page load paid; a path once
+    /// seen is known to be there for the life of the process, while a missing one is asked about
+    /// every time, because a download that lands has to be able to say so.
+    present: std::sync::Mutex<HashSet<String>>,
 }
 
 /// A message as stored; names are resolved when it is read back.
@@ -538,7 +543,7 @@ impl Store {
         ] {
             let _ = db.execute(sql, []);
         }
-        let store = Self { db, me: Vec::new() };
+        let store = Self { db, me: Vec::new(), present: std::sync::Mutex::new(HashSet::new()) };
         store.merge_split_chats();
         Ok(store)
     }
@@ -566,6 +571,20 @@ impl Store {
         if self.chat_exists(alt) {
             self.merge_chat(alt, chat_id);
         }
+    }
+
+    /// Whether the file a stored path points at is there; what `present` remembers.
+    fn file_present(&self, path: &str) -> bool {
+        if self.present.lock().map(|known| known.contains(path)).unwrap_or(false) {
+            return true;
+        }
+        if !std::path::Path::new(path).exists() {
+            return false;
+        }
+        if let Ok(mut known) = self.present.lock() {
+            if known.len() < 8192 { known.insert(path.to_string()); }
+        }
+        true
     }
 
     fn chat_exists(&self, id: &str) -> bool {
@@ -1927,7 +1946,7 @@ impl Store {
         let rows = stmt.query_map(params![chat_id, limit], |r| {
                 // NULL when the message has no attachment (it is a LEFT JOIN).
                 let path: Option<String> = r.get(17)?;
-                let file = path.filter(|p| !p.is_empty() && std::path::Path::new(p).exists());
+                let file = path.filter(|p| !p.is_empty() && self.file_present(p));
                 Ok(Loaded {
                     m: StoredMessage {
                         id: r.get(0)?,
@@ -2061,7 +2080,7 @@ impl Store {
         let rows = stmt.query_map(params![chat_id, before_ts, before_id, limit], |r| {
                 // NULL when the message has no attachment (it is a LEFT JOIN).
                 let path: Option<String> = r.get(17)?;
-                let file = path.filter(|p| !p.is_empty() && std::path::Path::new(p).exists());
+                let file = path.filter(|p| !p.is_empty() && self.file_present(p));
                 Ok(Loaded {
                     m: StoredMessage {
                         id: r.get(0)?,
