@@ -1327,7 +1327,7 @@ fn resync_chat_settings_once(ctx: &Ctx, client: &Arc<Client>) {
 }
 
 /// A sticker starred or unstarred on the phone (app state, via the patched library).
-fn favorite_sticker(ctx: &Ctx, update: &whatsapp_rust::wacore::types::events::FavoriteStickerUpdate) {
+fn favorite_sticker(ctx: &Ctx, client: &Arc<Client>, update: &whatsapp_rust::wacore::types::events::FavoriteStickerUpdate) {
     let action = &update.action;
     let key = if update.filehash.is_empty() {
         action.image_hash.clone().unwrap_or_default()
@@ -1384,7 +1384,10 @@ fn favorite_sticker(ctx: &Ctx, update: &whatsapp_rust::wacore::types::events::Fa
         }
         None => {
             // Starred on the phone, but no copy of the file here: list it anyway (the panel shows
-            // it without an image) so a later copy or sync can fill the file in.
+            // it without an image) and ask for a full app-state sync — the full-sync mutation
+            // carries the media fields a live one omits, and the fetch then gets the file.
+            // Full-sync events themselves never retrigger this, so a phone that omits the fields
+            // everywhere cannot loop us.
             ctx.db().set_favorite(&key, &extract::Media {
                 media_type: "sticker",
                 direct_path: String::new(),
@@ -1398,17 +1401,28 @@ fn favorite_sticker(ctx: &Ctx, update: &whatsapp_rust::wacore::types::events::Fa
                 seconds: 0,
                 waveform: Vec::new(),
             });
-            warn!("favourite sticker {key}: starred on the phone, but no copy of the file here yet");
+            if !update.from_full_sync
+                && !STICKER_RESYNC_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                let client = Arc::clone(client);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(8)).await;
+                    STICKER_RESYNC_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+                    info!("favourite sticker had no copy here: re-syncing the app state for its media fields");
+                    resync_sticker_collections(&client).await;
+                });
+            }
         }
     }
     ctx.send(Out::FavoritesChanged);
 }
 
-pub(crate) const STICKERS_SYNCED: &str = "favorite_stickers_synced_v3";
+pub(crate) const STICKERS_SYNCED: &str = "favorite_stickers_synced_v4";
 
 /// Favourite stickers were dropped before the library patch; pull the app state once more
-/// so the ones starred earlier arrive too. Later changes come as they happen. v3: every
-/// collection (the critical ones too), in case the phone keeps favourites in one of those.
+/// so the ones starred earlier arrive too. Later changes come as they happen. v4: 0.9.0
+/// delivers them natively, but a live star mutation carries only the filehash — the media
+/// fields ride on the full-sync mutation, which is also what a no-copy star below waits for.
 fn resync_stickers_once(ctx: &Ctx, client: &Arc<Client>) {
     const FLAG: &str = STICKERS_SYNCED;
     if ctx.db().flag(FLAG) {
@@ -1416,29 +1430,38 @@ fn resync_stickers_once(ctx: &Ctx, client: &Arc<Client>) {
     }
     let (ctx, client) = (ctx.clone(), Arc::clone(client));
     tokio::spawn(async move {
-        use whatsapp_rust::sync_task::MajorSyncTask;
-        use whatsapp_rust::wacore::appstate::hash::HashState;
-        use whatsapp_rust::wacore::appstate::patch_decode::WAPatchName;
         // After the chat settings resync, which touches two of these.
         tokio::time::sleep(Duration::from_secs(20)).await;
-        let backend = client.persistence_manager().backend();
-        for name in [
-            WAPatchName::CriticalBlock,
-            WAPatchName::CriticalUnblockLow,
-            WAPatchName::Regular,
-            WAPatchName::RegularLow,
-            WAPatchName::RegularHigh,
-        ] {
-            if let Err(e) = backend.set_version(name.as_str(), HashState::default()).await {
-                warn!("could not reset {}: {e}", name.as_str());
-            }
-            let _ = backend.clear_mutation_macs(name.as_str()).await;
-            client.process_sync_task(MajorSyncTask::AppStateSync { name, full_sync: true }).await;
-        }
+        resync_sticker_collections(&client).await;
         ctx.db().set_flag(FLAG);
         info!("favourite stickers synced: {}", ctx.db().favorites().len());
     });
 }
+
+/// Forces a full sync of every app-state collection, so the phone re-sends its mutations in
+/// full — favourite stickers among them, this time with their media fields.
+async fn resync_sticker_collections(client: &Arc<Client>) {
+    use whatsapp_rust::sync_task::MajorSyncTask;
+    use whatsapp_rust::wacore::appstate::hash::HashState;
+    use whatsapp_rust::wacore::appstate::patch_decode::WAPatchName;
+    let backend = client.persistence_manager().backend();
+    for name in [
+        WAPatchName::CriticalBlock,
+        WAPatchName::CriticalUnblockLow,
+        WAPatchName::Regular,
+        WAPatchName::RegularLow,
+        WAPatchName::RegularHigh,
+    ] {
+        if let Err(e) = backend.set_version(name.as_str(), HashState::default()).await {
+            warn!("could not reset {}: {e}", name.as_str());
+        }
+        let _ = backend.clear_mutation_macs(name.as_str()).await;
+        client.process_sync_task(MajorSyncTask::AppStateSync { name, full_sync: true }).await;
+    }
+}
+
+/// Set while a no-copy star's resync is pending, so a burst of stars costs one sync.
+static STICKER_RESYNC_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 async fn set_pinned(ctx: &Ctx, client: &Arc<Client>, chat_id: String, pinned: bool) {
     let Ok(jid) = chat_id.parse::<Jid>() else { return };
@@ -1731,7 +1754,7 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
         // Favourite stickers, favourite chats and the call log: 0.9.0 dispatches these app-state
         // collections itself (the library patch handed them over before). All three are Set-only
         // upstream — WA Web writes every change as a Set — so no Remove handling is needed.
-        Event::FavoriteStickerUpdate(update) => favorite_sticker(ctx, update),
+        Event::FavoriteStickerUpdate(update) => favorite_sticker(ctx, client, update),
         Event::FavoritesUpdate(update) => {
             let ids: Vec<String> = update.action.favorites.iter().filter_map(|f| f.id.clone()).collect();
             favorites::mutation(ctx, ids);
