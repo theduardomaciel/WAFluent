@@ -482,6 +482,13 @@
                                           CanDrag="True" DragStarting="Media_DragStarting">
                                 <ProgressRing Width="28" Height="28" IsActive="{x:Bind IsMediaLoading, Mode=OneWay}" />
                                 <controls:StickerView Source="{x:Bind MediaPath, Mode=OneWay}" />
+                                <!-- A sticker whose file couldn't be fetched: a ghost circle with a download
+                                     glyph, like the phone's; the grid's tap already retries the download. -->
+                                <Border Width="52" Height="52" CornerRadius="26" Opacity="0.6"
+                                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                        Visibility="{x:Bind helpers:Ui.Visible(MediaFailed), Mode=OneWay}">
+                                    <FontIcon Glyph="&#xE896;" FontSize="22" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </Border>
                             </Grid>
                             <Border HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing)}" Padding="6,1,6,2" CornerRadius="9"
                                     Background="{x:Bind helpers:Ui.BubbleBrush(IsOutgoing)}">
