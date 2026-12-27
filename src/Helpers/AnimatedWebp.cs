@@ -384,10 +384,12 @@ public static class AnimatedWebp
 
                     var frame = await player.Decoder.GetFrameAsync((uint)index);
                     if (player.Stopped || token != player.WorkerToken) return;
-                    // Decoded already at the shown size: the transform scales the frame during
-                    // decode, so the pixels that arrive are the ones composited.
+                    // The decoder hands every frame back canvas-sized, its content already sitting at
+                    // the frame's own place, so the transform scales the whole canvas to the
+                    // shown size in one pass. Scaling a frame's sub-rectangle instead would
+                    // squash the canvas into it and leave the composite reading past the data.
                     var data = await frame.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight,
-                                                             new BitmapTransform { ScaledWidth = (uint)animation.Frames[index].Width, ScaledHeight = (uint)animation.Frames[index].Height },
+                                                             new BitmapTransform { ScaledWidth = (uint)animation.Width, ScaledHeight = (uint)animation.Height },
                                                              ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
                     if (player.Stopped || token != player.WorkerToken) return;
                     Composite(player.Canvas, animation.Width, animation.Frames[index], data.DetachPixelData());
@@ -519,10 +521,11 @@ public static class AnimatedWebp
     }
 
     /// <summary>
-    /// The animation in the size it is shown at: every frame's rectangle scaled into output
-    /// pixels, so frames are decoded already small and composited directly — no full-size
-    /// canvas and no sampling pass. Rounding can shift a rectangle's edge by a pixel; on a
-    /// 150 px sticker that is invisible, and the CPU and bytes saved are real.
+    /// The animation in the size it is shown at: the canvas and every frame's rectangle scaled
+    /// into output pixels, so the decoder scales each frame down during decode and the composite
+    /// works directly at the shown size — no full-size canvas and no sampling pass. Rounding can
+    /// shift a rectangle's edge by a pixel; on a 150 px sticker that is invisible, and the CPU
+    /// and bytes saved are real.
     /// </summary>
     private static Animation Scaled(Animation animation, int outWidth, int outHeight)
     {
