@@ -78,11 +78,13 @@ public static class Ui
     public static Thickness SenderInset(bool showSender) => showSender ? new Thickness(36, 0, 0, 0) : new Thickness(0);
 
     /// <summary>
-    /// The room around a message that floats without a bubble (a sticker, a jumbo emoji). It gets a
-    /// few px more above when a bubble sits over it, because a bubble's edge and a bare picture's
-    /// edge the other way up read as one block at the 1 px a run of bubbles uses.
+    /// The room around a message that floats without a bubble (a sticker, a jumbo emoji). It stands
+    /// apart from the column on both sides — a sticker's picture reaching a bubble's edge reads as
+    /// one block, so it keeps more air than the 1 px two bubbles give each other, above and below —
+    /// and it takes a little more above when a bubble sits over it. Sized against WhatsApp, where
+    /// one sticker's row starts about a tenth of a sticker below the one before it.
     /// </summary>
-    public static Thickness FloatPadding(bool roomAbove) => new(28, roomAbove ? 6 : 1, 28, 1);
+    public static Thickness FloatPadding(bool roomAbove) => new(28, roomAbove ? 10 : 8, 28, 10);
 
     /// <summary>A channel's posts are one column, all the same width (a message is as wide as what's in it).</summary>
     /// (The widest a bubble gets, so a post's bubble starts where its column does.)
