@@ -81,7 +81,7 @@ pub(crate) fn load(ctx: &Ctx, client: &Arc<Client>) {
                 channel.unread = posts.iter().filter(|p| p.timestamp as i64 > seen && p.message.is_some()).count() as u32;
                 if let Some(last) = db.last_message(&channel.id) {
                     channel.last_ts = last.ts;
-                    channel.preview = store::preview(&last.kind, &last.text, &last.file_name);
+                    channel.preview = store::preview(&last.kind, &last.text, &last.file_name).0;
                 }
             }
             list.push(channel);

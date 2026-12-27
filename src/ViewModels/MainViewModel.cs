@@ -510,7 +510,7 @@ public sealed partial class MainViewModel : Observable
         chat.LastActivity = Format.FromUnix(dto.LastTs);
         chat.Time = Format.ListTime(chat.LastActivity);
         chat.PreviewSender = dto.LastSender is { Length: > 0 } who ? who + ":" : "";
-        chat.Preview = dto.Preview;
+        chat.Preview = Format.PreviewLine(dto.PreviewKind, dto.Preview, dto.PreviewLabel);
         chat.PreviewGlyph = Format.PreviewGlyph(dto.PreviewKind);
         chat.LastDelivery = dto.LastFromMe && dto.PreviewKind != "call" ? Format.ToDelivery(dto.LastStatus) : Delivery.None;   // a call has no ticks
 

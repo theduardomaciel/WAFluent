@@ -7,7 +7,7 @@ namespace WhatsAppNative.Services;
 
 public sealed record ChatDto(
     string Id, string Name, bool IsGroup, int Unread, bool Pinned, bool Archived, bool Muted,
-    long LastTs, string Preview, string PreviewKind, bool LastFromMe, int LastStatus, string? LastSender,
+    long LastTs, string Preview, string PreviewKind, bool PreviewLabel, bool LastFromMe, int LastStatus, string? LastSender,
     string? Avatar, long PinnedAt, bool Blocked, bool Saved, PinnedDto[]? PinnedMessages, string? PushName, PhoneDto? Phone,
     int Ephemeral = 0, bool MarkedUnread = false);
 
@@ -82,7 +82,7 @@ public sealed record MemberDto(string Jid, string Name, string ChatId, string Ph
 public sealed record ReceiptDto(string User, string ChatId, string Name, int Status, long Ts, long DeliveredTs = 0);
 
 /// <summary>The message a reply quotes.</summary>
-public sealed record ReplyDto(string Id, bool FromMe, string SenderName, string Kind, string Preview, string? Thumb = null);
+public sealed record ReplyDto(string Id, bool FromMe, string SenderName, string Kind, string Preview, bool PreviewLabel, string? Thumb = null);
 
 /// <summary>Attachment details; <c>Path</c> is set once the file has been downloaded.</summary>
 public sealed record MediaDto(string Mime, int Width, int Height, int Seconds, int[]? Waveform, string? Path);

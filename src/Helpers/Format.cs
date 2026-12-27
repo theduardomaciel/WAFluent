@@ -85,7 +85,37 @@ public static class Format
         _ => "",
     };
 
-    /// <summary>One-line summary of a message for a quote ("Photo", the text, the file name...).</summary>
+    /// <summary>One line about a message for a chat's preview or a quote ("Photo", the text, the
+    /// file name...). The core sends a label when there is no caption, and a label is the app's to
+    /// word; a caption is the sender's, and passes through untouched.</summary>
+    public static string PreviewLine(string kind, string text, bool isLabel) => kind switch
+    {
+        "poll" when !isLabel && text.Length > 0 => $"{Loc.T("text.poll")}: {text}",
+        _ when !isLabel => text,
+        "image" => Loc.T("text.photo"),
+        "video" => Loc.T("text.video"),
+        "gif" => "GIF",
+        "voice" => Loc.T("text.voiceMessage"),
+        "audio" => Loc.T("text.audio"),
+        "document" => Loc.T("text.document"),
+        "sticker" => Loc.T("text.sticker"),
+        "location" => Loc.T("text.location"),
+        "contact" => Loc.T("text.contact"),
+        "poll" => Loc.T("text.poll"),
+        "deleted" => Loc.T("text.thisMessageWasDeleted"),
+        "viewonce" => ViewOnceNoun(text),
+        _ => Loc.T("text.message"),
+    };
+
+    /// <summary>The noun a view-once message names itself with, in the user's language.</summary>
+    private static string ViewOnceNoun(string noun) => noun switch
+    {
+        "video" => Loc.T("text.video"),
+        "voice message" => Loc.T("text.voiceMessage"),
+        "text" => Loc.T("text.message"),
+        _ => Loc.T("text.photo"),
+    };
+
     /// <summary>Text with mentions as plain "@Name" (the markers and who they point at dropped).</summary>
     public static string PlainMentions(string text)
     {
@@ -320,7 +350,7 @@ public static class Format
             Waveform = media?.Waveform ?? [],
             ReplyId = dto.Reply?.Id ?? "",
             ReplyName = dto.Reply?.SenderName ?? "",
-            ReplyPreview = dto.Reply?.Preview ?? "",
+            ReplyPreview = PreviewLine(dto.Reply?.Kind ?? "", dto.Reply?.Preview ?? "", dto.Reply?.PreviewLabel ?? false),
             ReplyGlyph = PreviewGlyph(dto.Reply?.Kind ?? ""),
             ReplyFromMe = dto.Reply?.FromMe ?? false,
             ReplyThumb = dto.Reply?.Thumb,
@@ -383,9 +413,9 @@ public static class Format
             "location" => Label("📍", Loc.T("text.location"), dto.Text),
             "contact" => Label("👤", Loc.T("text.contact"), dto.Text),
             "poll" => Label("📊", Loc.T("text.poll"), dto.Text),
-            // WhatsApp never gives a view-once photo, video or voice message to a linked device: its own
-            // desktop app says the same in its place.
-            "viewonce" => Loc.T(dto.FromMe ? "text.youSentAViewOnce" : "text.youReceivedAViewOnce", dto.Text),
+            // WhatsApp never gives a view-once photo, video, voice message or text to a linked device: its
+            // own desktop app says the same in its place.
+            "viewonce" => Loc.T(dto.FromMe ? "text.youSentAViewOnce" : "text.youReceivedAViewOnce", ViewOnceNoun(dto.Text)),
             "deleted" => Loc.T(dto.FromMe ? "text.youDeletedThisMessage" : "text.thisMessageWasDeleted"),
             _ => dto.Text.Length > 0 ? dto.Text : Loc.T("text.unsupportedMessage"),
         };

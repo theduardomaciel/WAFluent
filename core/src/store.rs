@@ -875,7 +875,7 @@ impl Store {
             .map(|(id, expires_at)| {
                 let m = self.message(chat_id, &id);
                 PinnedDto {
-                    preview: m.as_ref().map(|m| preview(&m.kind, &plain_mentions(&self.render_mentions(&m.text)), &m.file_name)).unwrap_or_else(|| "Message".into()),
+                    preview: m.as_ref().map(|m| preview(&m.kind, &plain_mentions(&self.render_mentions(&m.text)), &m.file_name).0).unwrap_or_else(|| "Message".into()),
                     ts: m.map(|m| m.ts).unwrap_or(0),
                     id,
                     expires_at,
@@ -1078,8 +1078,10 @@ impl Store {
                 let text = match m.kind.as_str() {
                     "text" => m.text.clone(),
                     "deleted" => "This message was deleted".into(),
+                    "poll" => if m.text.is_empty() { "<Poll>".to_string() } else { format!("<Poll> {}", m.text) },
+                    "viewonce" => if m.text.is_empty() { "<View once>".to_string() } else { format!("<View once {}>", m.text) },
                     kind => {
-                        let label = preview(kind, "", &m.file_name);
+                        let label = preview(kind, "", &m.file_name).0;
                         if m.text.is_empty() { format!("<{label}>") } else { format!("<{label}> {}", m.text) }
                     }
                 };
@@ -1853,9 +1855,12 @@ impl Store {
                         name
                     }
                 };
+                let (preview_line, preview_label) =
+                    preview(&kind, &plain_mentions(&self.render_mentions(text.as_deref().unwrap_or(""))), file_name.as_deref().unwrap_or(""));
                 ChatDto {
                     name,
-                    preview: preview(&kind, &plain_mentions(&self.render_mentions(text.as_deref().unwrap_or(""))), file_name.as_deref().unwrap_or("")),
+                    preview: preview_line,
+                    preview_label,
                     preview_kind: kind,
                     muted: mute_end == -1 || mute_end > now,
                     last_from_me: from_me,
@@ -2759,7 +2764,8 @@ impl Store {
         let thumb = matches!(kind.as_str(), "image" | "video" | "gif" | "sticker" | "document" | "location")
             .then(|| quoted.thumb.filter(|thumb| !thumb.is_empty()).map(|thumb| base64(&thumb)))
             .flatten();
-        ReplyDto { id: quoted.quoted_id, from_me, sender_name, preview: preview(&kind, &text, &file_name), kind, thumb }
+        let (preview_line, preview_label) = preview(&kind, &text, &file_name);
+        ReplyDto { id: quoted.quoted_id, from_me, sender_name, preview: preview_line, preview_label, kind, thumb }
     }
 
     /// Every reaction on a page's messages, by message: oldest first, yours apart.
@@ -3025,27 +3031,29 @@ fn is_masked_number(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_digit() || c == '+' || c == ' ' || c == HIDDEN_DIGIT)
 }
 
-/// Chat-list preview line for a message.
-pub fn preview(kind: &str, text: &str, file_name: &str) -> String {
+/// Preview line for a message, and whether it is a label ("Photo") rather than something the
+/// sender wrote: the app words labels in the user's language, so it must not pass them through.
+pub fn preview(kind: &str, text: &str, file_name: &str) -> (String, bool) {
     let label = match kind {
-        "text" => return text.to_string(),
+        "text" | "system" => return (text.to_string(), false),
         "image" => "Photo",
         "video" => "Video",
         "gif" => "GIF",
         "voice" => "Voice message",
         "audio" => "Audio",
-        "document" => return if file_name.is_empty() { "Document".into() } else { file_name.into() },
+        "document" => return (if file_name.is_empty() { "Document".into() } else { file_name.into() }, file_name.is_empty()),
         "sticker" => "Sticker",
         "location" => "Location",
         "contact" => "Contact",
-        "poll" => return format!("Poll: {text}"),
-        "deleted" => return "This message was deleted".into(),
-        "system" => return text.to_string(),
-        "viewonce" => return format!("View once {text}"),
+        // The poll's question: the app puts its own "Poll:" in front.
+        "poll" => return (text.to_string(), false),
+        "deleted" => return ("This message was deleted".into(), true),
+        // The noun the message names itself with ("photo", "video", "voice message", "text").
+        "viewonce" => return (text.to_string(), true),
         "" => "",
         _ => "Message",
     };
-    if text.is_empty() { label.to_string() } else { text.to_string() }
+    if text.is_empty() { (label.to_string(), true) } else { (text.to_string(), false) }
 }
 
 /// Standard base64 (the UI decodes previews with Convert.FromBase64String).

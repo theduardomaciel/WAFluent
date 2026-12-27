@@ -169,6 +169,8 @@ pub struct ChatDto {
     /// Unix seconds of the last message (0 if none).
     pub last_ts: i64,
     pub preview: String,
+    /// The preview is a label ("Photo"): the app puts it in the user's language.
+    pub preview_label: bool,
     pub preview_kind: String,
     pub last_from_me: bool,
     pub last_status: u8,
@@ -385,6 +387,8 @@ pub struct ReplyDto {
     pub kind: String,
     /// One-line summary ("Photo", the text, the file name...).
     pub preview: String,
+    /// The preview is a label ("Photo"): the app puts it in the user's language.
+    pub preview_label: bool,
     /// The quoted photo's/video's/sticker's small preview (base64), for the quote's thumbnail.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thumb: Option<String>,
