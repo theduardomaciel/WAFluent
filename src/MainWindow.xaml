@@ -484,7 +484,7 @@
                                  time chip sat out past the empty second one. -->
                             <ItemsRepeater ItemsSource="{x:Bind Items}" MaxWidth="{x:Bind StickerRowWidth}" HorizontalAlignment="Left">
                                 <ItemsRepeater.Layout>
-                                    <UniformGridLayout MinItemWidth="150" MinItemHeight="150" MinColumnSpacing="3" MinRowSpacing="3" ItemsStretch="None" />
+                                    <UniformGridLayout MinItemWidth="150" MinItemHeight="150" MinColumnSpacing="15" MinRowSpacing="15" ItemsStretch="None" />
                                 </ItemsRepeater.Layout>
                                 <ItemsRepeater.ItemTemplate>
                                     <DataTemplate x:DataType="models:Message">

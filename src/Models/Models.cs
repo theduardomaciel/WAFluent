@@ -244,8 +244,11 @@ public sealed class Message : Observable
     /// <summary>The side of a sticker's square, as the phone draws it.</summary>
     public const double StickerTile = 150;
 
-    /// <summary>The space between two stickers of a row.</summary>
-    public const double StickerGap = 3;
+    /// <summary>
+    /// The space between two stickers of a row, across and down: the phone sets them a tenth of a
+    /// sticker apart, so a group of them reads as a grid and not as one packed block.
+    /// </summary>
+    public const double StickerGap = StickerTile / 10;
 
     /// <summary>
     /// A floating message (a sticker) with a bubble directly above it: the row gives it a little
