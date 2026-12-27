@@ -157,6 +157,7 @@ public sealed partial class MainViewModel
         fresh.MediaPath ??= old.MediaPath;
         fresh.Selecting = old.Selecting;
         fresh.HasTail = old.HasTail;
+        fresh.StartsRun = old.StartsRun;
         chat.Messages[i] = fresh;
         // A message whose download details just arrived from the phone: fetch it now.
         if (!old.HasMedia && fresh.HasMedia) RequestMedia(chat, [fresh]);

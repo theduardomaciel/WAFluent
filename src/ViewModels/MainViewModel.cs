@@ -829,8 +829,10 @@ public sealed partial class MainViewModel : Observable
     }
 
     /// <summary>
-    /// Runs of bubbles from the same person (broken by someone else, a notice or a new day).
-    /// The first bubble of a run gets the tail: the point off its top corner.
+    /// Runs of messages from the same person (broken by someone else, a notice or a new day).
+    /// The first of a run says who wrote it, and its bubble draws the tail: the point off its top
+    /// corner. So does a bubble that follows one drawn without a bubble of its own (a sticker, an
+    /// emoji-only message): nothing sits above it to continue from, so it opens a run of its own.
     /// </summary>
     public static void UpdateRuns(Chat chat)
     {
@@ -843,7 +845,9 @@ public sealed partial class MainViewModel : Observable
         {
             var m = list[i];
             if (m.Kind == MessageKind.DateDivider) continue;
-            m.HasTail = i == 0 || !SameRun(list[i - 1], m);
+            var first = i == 0 || !SameRun(list[i - 1], m);
+            m.StartsRun = first;
+            m.HasTail = first || (!m.Floats && list[i - 1].Floats);
         }
     }
 

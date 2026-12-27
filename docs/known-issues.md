@@ -74,7 +74,8 @@ and a break at a day, a notice or someone else's message — but not by time.
 same run, so only the first bubble of the two carries their name.
 
 **Next step if it does:** break a run when the gap between two messages passes a threshold, the way
-WhatsApp does; it changes the tail and the name together, since both hang off `HasTail`.
+WhatsApp does; it changes the tail and the name together, as both follow from `UpdateRuns` calling a
+message the first of its run.
 
 ## A call card and an album row have no row chrome
 

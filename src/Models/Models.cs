@@ -63,13 +63,26 @@ public sealed class Message : Observable
 
     private bool _hasTail = true;
 
-    /// <summary>Gets the tail: the first bubble of a run.</summary>
+    /// <summary>
+    /// Gets the tail: the point off its top corner. A bubble draws one when there is no bubble
+    /// above it in the run to continue from, so it is the first of a run, and also the first
+    /// after a message drawn without a bubble of its own (a sticker, an emoji-only message).
+    /// </summary>
     public bool HasTail
     {
         get => _hasTail;
+        set => Set(ref _hasTail, value);
+    }
+
+    private bool _startsRun = true;
+
+    /// <summary>First of a run: it says who wrote it. The rest of the run needn't.</summary>
+    public bool StartsRun
+    {
+        get => _startsRun;
         set
         {
-            if (!Set(ref _hasTail, value)) return;
+            if (!Set(ref _startsRun, value)) return;
             Raise(nameof(ShowSenderName));
             Raise(nameof(ShowSenderAvatar));
         }
@@ -94,6 +107,12 @@ public sealed class Message : Observable
     public bool IsJumbo => Kind == MessageKind.Text && !HasReply && !IsDeleted && !HasLink && JumboCount > 0;
     private int JumboCount => _jumbo >= 0 ? _jumbo : _jumbo = Helpers.EmojiText.JumboCount(Text);
     public double JumboSize => Helpers.EmojiText.Size(JumboCount);
+
+    /// <summary>
+    /// Drawn without a bubble of its own: a sticker, or an emoji-only message. A bubble that
+    /// follows one has nothing above it to continue from, so it takes the tail.
+    /// </summary>
+    public bool Floats => Kind == MessageKind.Sticker || IsJumbo;
 
 
 
@@ -159,7 +178,7 @@ public sealed class Message : Observable
     /// The circle beside a group's bubble: only the first of a run carries it, as WhatsApp does,
     /// so a run of messages from one person reads as one column with a face at its top.
     /// </summary>
-    public bool ShowSenderAvatar => ShowSender && HasTail;
+    public bool ShowSenderAvatar => ShowSender && StartsRun;
 
     // ───── Attachments (image, sticker, voice) ─────
 
@@ -334,7 +353,7 @@ public sealed class Message : Observable
     public bool ShowSender => !IsOutgoing && SenderName.Length > 0;
 
     /// <summary>Who wrote it: the first bubble of a run says so, the rest of the run needn't.</summary>
-    public bool ShowSenderName => ShowSender && HasTail;
+    public bool ShowSenderName => ShowSender && StartsRun;
 
     /// <summary>Something above the content: the sender's name or "Forwarded".</summary>
     public bool HasHeader => ShowSender || IsForwarded;
