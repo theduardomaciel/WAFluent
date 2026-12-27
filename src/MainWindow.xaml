@@ -2300,6 +2300,12 @@
                         <Button Width="40" Height="40" CornerRadius="20" Padding="0" Click="JumpDown_Click"
                                 Background="{ThemeResource ComposerBrush}" BorderBrush="{ThemeResource PaneDividerBrush}" BorderThickness="1"
                                 ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.jumpToLatest')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.jumpToTheLatestMessage')}">
+                            <!-- Hover and press keep the button's own surface instead of the default
+                                 wash, which left it nearly transparent over the conversation. -->
+                            <Button.Resources>
+                                <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="{ThemeResource RoundButtonHoverColor}" />
+                                <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="{ThemeResource RoundButtonPressedColor}" />
+                            </Button.Resources>
                             <FontIcon Glyph="&#xE70D;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </Button>
                         <InfoBadge x:Name="JumpDownBadge" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-8,-6,0"

@@ -67,11 +67,11 @@ public sealed class StickerView : Grid
         Height = 28,
         Padding = new Thickness(0),
         CornerRadius = new CornerRadius(14),
-        Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xB3, 0, 0, 0)),
+        Background = SoundFace,
         BorderThickness = new Thickness(0),
         HorizontalAlignment = HorizontalAlignment.Left,
         VerticalAlignment = VerticalAlignment.Top,
-        Margin = new Thickness(10, 10, 2, 2),
+        Margin = new Thickness(6, 6, 2, 2),
         Visibility = Visibility.Collapsed,
         Content = new FontIcon
         {
@@ -81,6 +81,14 @@ public sealed class StickerView : Grid
             Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
         },
     };
+    /// <summary>
+    /// The button's own shades: on hover it keeps its surface and only deepens a little, because
+    /// Button's default hover wash made it all but disappear over the sticker.
+    /// </summary>
+    private static readonly SolidColorBrush SoundFace = new(Windows.UI.Color.FromArgb(0xB3, 0, 0, 0));
+    private static readonly SolidColorBrush SoundHover = new(Windows.UI.Color.FromArgb(0xCC, 0, 0, 0));
+    private static readonly SolidColorBrush SoundPressed = new(Windows.UI.Color.FromArgb(0xE6, 0, 0, 0));
+
     private MediaPlayer? _player;
     private bool _muted = true;
     private bool _decoding;
@@ -98,6 +106,10 @@ public sealed class StickerView : Grid
     {
         Children.Add(_image);
         Children.Add(_sound);
+        _sound.Resources["ButtonBackgroundPointerOver"] = SoundHover;
+        _sound.Resources["ButtonBackgroundPressed"] = SoundPressed;
+        _sound.Resources["ButtonBorderBrushPointerOver"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        _sound.Resources["ButtonBorderBrushPressed"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         _sound.Click += (_, _) => Mute(!_muted);
         // The bubble behind opens the viewer on a tap and can start a drag: neither is meant for
         // the button, so the press ends here.

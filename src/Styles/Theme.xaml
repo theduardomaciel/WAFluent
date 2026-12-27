@@ -39,6 +39,10 @@
             <SolidColorBrush x:Key="BubbleButtonBrush" Color="#0D000000" />
             <SolidColorBrush x:Key="BubbleButtonBorderBrush" Color="#00000000" />
             <SolidColorBrush x:Key="ComposerBrush" Color="#FAFAFA" />
+            <!-- The round button that jumps to the latest message. Button's own hover shade is a
+                 wash that makes the button nearly disappear over a chat; these keep it solid. -->
+            <Color x:Key="RoundButtonHoverColor">#FFF0F0F0</Color>
+            <Color x:Key="RoundButtonPressedColor">#FFE2E2E2</Color>
             <!-- Send preview caption box, and the Send contacts / Create poll cards. -->
             <SolidColorBrush x:Key="ComposerFieldBrush" Color="#FFFFFF" />
             <SolidColorBrush x:Key="SheetBackgroundBrush" Color="#FFFFFF" />
@@ -86,6 +90,10 @@
             <SolidColorBrush x:Key="BubbleButtonBrush" Color="#1AFFFFFF" />
             <SolidColorBrush x:Key="BubbleButtonBorderBrush" Color="#00FFFFFF" />
             <SolidColorBrush x:Key="ComposerBrush" Color="#202020" />
+            <!-- The round button that jumps to the latest message. Button's own hover shade is a
+                 wash that makes the button nearly disappear over a chat; these keep it solid. -->
+            <Color x:Key="RoundButtonHoverColor">#FF2C2C2C</Color>
+            <Color x:Key="RoundButtonPressedColor">#FF383838</Color>
             <!-- Send preview caption box, and the Send contacts / Create poll cards. -->
             <SolidColorBrush x:Key="ComposerFieldBrush" Color="#2A2A2A" />
             <SolidColorBrush x:Key="SheetBackgroundBrush" Color="#202020" />
@@ -134,6 +142,10 @@
             <SolidColorBrush x:Key="BubbleButtonBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
             <SolidColorBrush x:Key="BubbleButtonBorderBrush" Color="{ThemeResource SystemColorButtonTextColor}" />
             <SolidColorBrush x:Key="ComposerBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <!-- The round button that jumps to the latest message. Button's own hover shade is a
+                 wash that makes the button nearly disappear over a chat; these keep it solid. -->
+            <Color x:Key="RoundButtonHoverColor">{ThemeResource SystemColorButtonFaceColor}</Color>
+            <Color x:Key="RoundButtonPressedColor">{ThemeResource SystemColorButtonFaceColor}</Color>
             <SolidColorBrush x:Key="ComposerFieldBrush" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="SheetBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="SheetFooterBrush" Color="{ThemeResource SystemColorWindowColor}" />
