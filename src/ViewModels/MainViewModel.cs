@@ -580,18 +580,26 @@ public sealed partial class MainViewModel : Observable
         if (chat == _selectedChat) PlaceUnreadDivider(chat);
         UpdateRuns(chat);
         if (chat == _selectedChat) ConversationChanged?.Invoke();
-        RequestMedia(chat, chat.Messages);
-        BackfillIfNeeded(chat, messages);
-
-        // A newly linked device only gets a message or two for most chats; fetch more right away.
-        if (messages.Count < 25) LoadOlder(chat);
-
-        // The first page was only a windowful: the rest of it comes right behind, while the view
-        // still holds the end of the conversation (MainWindow.HoldBottom), so the chat is read from
-        // its last message while it fills upward. (A chat opened on its unread band loaded its whole
-        // page at once: the band is placed by counting those unread back from the end.)
-        else if (messages.Count >= FirstPage && chat.Messages.Count < Page)
-            LoadOlder(chat, Page - chat.Messages.Count);
+        // What the first frame doesn't need waits for it: the pictures to fetch, the details to
+        // backfill, and the rest of the page — which arrives behind these rows while the view holds
+        // the chat's end, and never on top of the frame that shows them. None of it is a timer or a
+        // scroll position: it is the next turn of the message loop, once that frame has been drawn.
+        void AfterFirstFrame()
+        {
+            RequestMedia(chat, chat.Messages);
+            BackfillIfNeeded(chat, messages);
+            if (chat != _selectedChat) return;
+            // A newly linked device only gets a message or two for most chats; fetch more right away.
+            if (messages.Count < 25) LoadOlder(chat);
+            // The first page was only a windowful: the rest of it comes right behind. (A chat opened
+            // on its unread band loaded its whole page at once: the band is placed by counting those
+            // unread back from the end of what is loaded.)
+            else if (messages.Count >= FirstPage && chat.Messages.Count < Page)
+                LoadOlder(chat, Page - chat.Messages.Count);
+        }
+        if (Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread() is { } ui)
+            ui.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, AfterFirstFrame);
+        else AfterFirstFrame();
     }
 
     /// <summary>A page's bubbles with a day divider at each new day, in the order they go in.</summary>

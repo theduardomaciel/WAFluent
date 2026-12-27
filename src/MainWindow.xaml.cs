@@ -572,12 +572,13 @@ public sealed partial class MainWindow : Window
                 Controls.ChatLayout.Told = null;
                 Save();
             };
-        // WAFLUENT_SELFTEST=open: a chat opened on the linked account, timed end to end — when the
+        // WAFLUENT_SELFTEST=open: chats opened on the linked account, timed end to end — when the
         // first page is asked for, when it is in the list, when its first bubble is built, when the
-        // frame holding it is drawn — then the rest of that page arriving behind those rows (the
-        // list's height, and how far the view is from its end throughout), then an older page above.
-        // WAFLUENT_TEST_CHAT=<part of a name> picks the chat; otherwise a group you're caught up on.
-        // Goes to the file; the app closes itself when it's done.
+        // frame holding it is drawn — with what the rest of that page does as it arrives behind
+        // those rows (the list's height, and how far the view is from its end throughout), then an
+        // older page above. Two chats are opened: one cold (the message template's first use) and
+        // one warm, which is the number that repeats. WAFLUENT_TEST_CHAT=<part of a name> picks the
+        // first. Goes to the file; the app closes itself when it's done.
         if (Environment.GetEnvironmentVariable("WAFLUENT_SELFTEST") == "open")
             Root.Loaded += async (_, _) =>
             {
@@ -586,7 +587,67 @@ public sealed partial class MainWindow : Window
                 string Told() => string.Join(", ", Controls.ChatLayout.Told ?? []) is { Length: > 0 } told ? told : "nothing";
                 // How far the view is from the end of the list: 0 is at the end.
                 double FromEnd() => MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset;
-                Save();
+                static async Task<double> Wait(Task<double> task, int milliseconds)
+                {
+                    var done = await Task.WhenAny(task, Task.Delay(milliseconds));
+                    return done == task ? await task : -1;
+                }
+
+                // Opens one chat and times the way to its first rows being on screen; with `filling`,
+                // it also watches the rest of the page arrive and then asks for an older page.
+                async Task Open(Chat chat, bool filling)
+                {
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    var inList = new TaskCompletionSource<double>();
+                    var firstRow = new TaskCompletionSource<double>();
+                    var drawn = new TaskCompletionSource<double>();
+                    var moves = new List<string>();
+                    var (lastRows, lastExtent) = (0, 0.0);
+                    void Listed() => inList.TrySetResult(clock.Elapsed.TotalMilliseconds);
+                    void Prepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs e)
+                    {
+                        if (inList.Task.IsCompleted) firstRow.TrySetResult(clock.Elapsed.TotalMilliseconds);
+                    }
+                    void Frame(object? sender, object e)
+                    {
+                        if (inList.Task.IsCompleted && !drawn.Task.IsCompleted) drawn.TrySetResult(clock.Elapsed.TotalMilliseconds);
+                        var (count, height) = (chat.Messages.Count, MessagesScroller.ScrollableHeight);
+                        if (count == lastRows && Math.Abs(height - lastExtent) < 1) return;
+                        moves.Add($"{clock.Elapsed.TotalMilliseconds:0} ms: {count} rows, {height:0} px tall, {FromEnd():0} px from the end");
+                        (lastRows, lastExtent) = (count, height);
+                    }
+
+                    ViewModel.ConversationChanged += Listed;
+                    Messages.ElementPrepared += Prepared;
+                    Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += Frame;
+                    ViewModel.SelectedChat = chat;
+                    var listed = await Wait(inList.Task, 30_000);
+                    var (rowsAtList, extentAtList) = (chat.Messages.Count, MessagesScroller.ScrollableHeight);
+                    var rowBuilt = await Wait(firstRow.Task, 5_000);
+                    var frameDrawn = await Wait(drawn.Task, 5_000);
+                    lines.Add($"\"{chat.Name}\" ({(chat.IsGroup ? "group" : "1:1")}, {chat.Unread} unread): in the list at {listed:0} ms — "
+                              + $"{rowsAtList} rows, the list {extentAtList:0} px tall, {FromEnd():0} px from the end; "
+                              + $"its first bubble built at {rowBuilt:0} ms, the frame with it drawn at {frameDrawn:0} ms");
+                    Save();
+                    await Task.Delay(filling ? 4000 : 1500);
+                    lines.Add($"  as it filled: {(moves.Count == 0 ? "nothing changed" : string.Join("; ", moves))}");
+                    lines.Add($"  after it: {chat.Messages.Count} rows, {MessagesScroller.ScrollableHeight:0} px tall, {FromEnd():0} px from the end");
+                    Save();
+                    if (filling)
+                    {
+                        Controls.ChatLayout.Told = [];
+                        var (countBefore, extentBefore) = (chat.Messages.Count, MessagesScroller.ScrollableHeight);
+                        ViewModel.LoadOlder(chat, 100);
+                        await Task.Delay(3000);
+                        lines.Add($"  an older page: the layout was told {Told()}; {countBefore} -> {chat.Messages.Count} rows, "
+                                  + $"{extentBefore:0} -> {MessagesScroller.ScrollableHeight:0} px tall, {FromEnd():0} px from the end");
+                        Controls.ChatLayout.Told = null;
+                        Save();
+                    }
+                    Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= Frame;
+                    ViewModel.ConversationChanged -= Listed;
+                    Messages.ElementPrepared -= Prepared;
+                }
 
                 var waited = 0;
                 for (; waited < 90 && ViewModel.Chats.Count == 0; waited++) await Task.Delay(1000);
@@ -605,68 +666,16 @@ public sealed partial class MainWindow : Window
                 pick ??= ViewModel.Chats.Where(c => c.Unread == 0 && !c.MarkedUnread && !c.MessagesLoaded)
                                         .OrderByDescending(c => c.IsGroup).ThenByDescending(c => c.LastActivity).FirstOrDefault();
                 pick ??= ViewModel.Chats.FirstOrDefault(c => !c.MessagesLoaded);
-                if (pick is not { } chat)
+                if (pick is not { } first)
                 {
                     lines.Add("no chat left to open");
                     Save();
                     Close();
                     return;
                 }
-
-                var clock = System.Diagnostics.Stopwatch.StartNew();
-                var inList = new TaskCompletionSource<double>();
-                var firstRow = new TaskCompletionSource<double>();
-                var drawn = new TaskCompletionSource<double>();
-                var moves = new List<string>();
-                var (lastRows, lastExtent) = (0, 0.0);
-                void Listed() => inList.TrySetResult(clock.Elapsed.TotalMilliseconds);
-                void Prepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs e)
-                {
-                    if (inList.Task.IsCompleted) firstRow.TrySetResult(clock.Elapsed.TotalMilliseconds);
-                }
-                void Frame(object? sender, object e)
-                {
-                    if (inList.Task.IsCompleted && !drawn.Task.IsCompleted) drawn.TrySetResult(clock.Elapsed.TotalMilliseconds);
-                    // The list growing under the view (the rest of the page, rows measured for real).
-                    var (count, height) = (chat.Messages.Count, MessagesScroller.ScrollableHeight);
-                    if (count == lastRows && Math.Abs(height - lastExtent) < 1) return;
-                    moves.Add($"{clock.Elapsed.TotalMilliseconds:0} ms: {count} rows, {height:0} px tall, {FromEnd():0} px from the end");
-                    (lastRows, lastExtent) = (count, height);
-                }
-                static async Task<double> Wait(Task<double> task, int milliseconds)
-                {
-                    var done = await Task.WhenAny(task, Task.Delay(milliseconds));
-                    return done == task ? await task : -1;
-                }
-
-                ViewModel.ConversationChanged += Listed;
-                Messages.ElementPrepared += Prepared;
-                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += Frame;
-                ViewModel.SelectedChat = chat;
-                var listed = await Wait(inList.Task, 30_000);
-                var (rowsAtList, extentAtList) = (chat.Messages.Count, MessagesScroller.ScrollableHeight);
-                var rowBuilt = await Wait(firstRow.Task, 5_000);
-                var frameDrawn = await Wait(drawn.Task, 5_000);
-                lines.Add($"\"{chat.Name}\" ({(chat.IsGroup ? "group" : "1:1")}, {chat.Unread} unread): in the list at {listed:0} ms — "
-                          + $"{rowsAtList} rows, the list {extentAtList:0} px tall, {FromEnd():0} px from the end; "
-                          + $"its first bubble built at {rowBuilt:0} ms, the frame with it drawn at {frameDrawn:0} ms");
-                Save();
-                await Task.Delay(4000);
-                lines.Add($"  as it filled: {(moves.Count == 0 ? "nothing changed" : string.Join("; ", moves))}");
-                lines.Add($"  after it: {chat.Messages.Count} rows, {MessagesScroller.ScrollableHeight:0} px tall, {FromEnd():0} px from the end");
-                Save();
-
-                // An older page going in above.
-                Controls.ChatLayout.Told = [];
-                var (countBefore, extentBefore) = (chat.Messages.Count, MessagesScroller.ScrollableHeight);
-                ViewModel.LoadOlder(chat, 100);
-                await Task.Delay(3000);
-                lines.Add($"  an older page: the layout was told {Told()}; {countBefore} -> {chat.Messages.Count} rows, "
-                          + $"{extentBefore:0} -> {MessagesScroller.ScrollableHeight:0} px tall, {FromEnd():0} px from the end");
-                Controls.ChatLayout.Told = null;
-                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= Frame;
-                ViewModel.ConversationChanged -= Listed;
-                Messages.ElementPrepared -= Prepared;
+                await Open(first, filling: true);
+                if (ViewModel.Chats.FirstOrDefault(c => c != first && !c.MessagesLoaded && c.Unread == 0) is { } second)
+                    await Open(second, filling: false);
                 lines.Add("done");
                 Save();
                 await Task.Delay(500);
@@ -1521,7 +1530,9 @@ public sealed partial class MainWindow : Window
         if (e.IsIntermediate && DateTime.Now >= _landingUntil
             && MessagesScroller.ScrollableHeight - MessagesScroller.VerticalOffset > 24) Taken();
         if (DateTime.Now < _ignoreScrollUntil) return;   // our own jump to the bottom
-        if (MessagesScroller.ScrollableHeight > 0 && MessagesScroller.VerticalOffset < 400)
+        // Within a screen and a half of the top: asked for while there is still something to read,
+        // so the rows go in above the view instead of being seen arriving at its edge.
+        if (MessagesScroller.ScrollableHeight > 0 && MessagesScroller.VerticalOffset < MessagesScroller.ViewportHeight * 1.5)
             ViewModel.LoadOlder(ViewModel.SelectedChat);
     }
 
