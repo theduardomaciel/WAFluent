@@ -9,6 +9,8 @@ pub struct Content {
     pub file_name: String,
     /// Everything needed to download the attachment later (the message itself isn't kept).
     pub media: Option<Media>,
+    /// The second file a sticker with sound carries: its track, downloaded on its own.
+    pub audio: Option<Media>,
     /// Small JPEG preview the sender embedded: pictures, videos, map snapshots, link cards.
     pub thumb: Vec<u8>,
     /// What a kind needs beyond text: the map pin, contact numbers, poll options, link card...
@@ -35,7 +37,15 @@ pub struct Media {
 
 impl Content {
     fn new(kind: &'static str, text: impl Into<String>) -> Self {
-        Self { kind, text: text.into(), file_name: String::new(), media: None, thumb: Vec::new(), extra: None }
+        Self {
+            kind,
+            text: text.into(),
+            file_name: String::new(),
+            media: None,
+            audio: None,
+            thumb: Vec::new(),
+            extra: None,
+        }
     }
 
     fn with_thumb(mut self, thumb: &Option<Vec<u8>>) -> Self {
@@ -270,7 +280,7 @@ pub fn content(message: &wa::Message) -> Option<Content> {
         return Some(content);
     }
     if let Some(st) = m.sticker_message.as_option() {
-        return Some(Content::new("sticker", "").with_extra(json!({
+        let mut content = Content::new("sticker", "").with_extra(json!({
             "animated": st.is_animated == Some(true),
             "audio": audio_sticker(message),
         })).with_media(Media {
@@ -284,7 +294,26 @@ pub fn content(message: &wa::Message) -> Option<Content> {
             width: st.width.unwrap_or(0),
             height: st.height.unwrap_or(0),
             ..Default::default()
-        }));
+        });
+        // A sticker with sound keeps the track in a second encrypted file inside the sticker
+        // message itself — never in the WebP, whose only chunks are the frames and the pack's
+        // EXIF — so it is fetched and played on its own, and downloading one is downloading two.
+        if let Some(wa::message::sticker_message::Audio::AudioMessage(audio)) = &st.audio
+            && !audio.direct_path.as_ref().is_none_or(String::is_empty)
+        {
+            content.audio = Some(Media {
+                media_type: "sticker_audio",
+                direct_path: audio.direct_path.clone().unwrap_or_default(),
+                media_key: bytes(&audio.media_key),
+                file_sha256: bytes(&audio.file_sha256),
+                file_enc_sha256: bytes(&audio.file_enc_sha256),
+                file_length: audio.file_length.unwrap_or(0),
+                mimetype: audio.mimetype.clone().unwrap_or_default(),
+                seconds: audio.seconds.unwrap_or(0),
+                ..Default::default()
+            });
+        }
+        return Some(content);
     }
     if let Some(loc) = m.location_message.as_option() {
         let label = loc.name.clone().or_else(|| loc.address.clone()).unwrap_or_default();

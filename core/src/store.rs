@@ -2988,6 +2988,13 @@ impl Store {
     }
 }
 
+/// A sticker with sound is two files, and an attachment row is one file keyed by its message: the
+/// track is filed under the message's own id plus this suffix, so asking for it is asking for an
+/// attachment like any other and neither file can take the other's place.
+pub fn sound_key(message_id: &str) -> String {
+    format!("{message_id}#sound")
+}
+
 pub fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -337,7 +337,7 @@ fn extension(mime: &str, media_type: &str) -> &'static str {
         _ => match media_type {
             "image" => "jpg",
             "sticker" => "webp",
-            "audio" => "ogg",
+            "audio" | "sticker_audio" => "ogg",
             "video" => "mp4",
             _ => "bin",
         },

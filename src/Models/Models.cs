@@ -234,6 +234,27 @@ public sealed class Message : Observable
     /// </summary>
     public bool IsAudioSticker { get; init; }
 
+    /// <summary>
+    /// The track a sticker with sound carries: its own file, downloaded beside the sticker. Null
+    /// until it arrives, which is when the mute button starts playing something.
+    /// </summary>
+    public string? StickerAudio
+    {
+        get => _stickerAudio;
+        set { if (Set(ref _stickerAudio, value)) Raise(nameof(HasStickerAudio)); }
+    }
+
+    private string? _stickerAudio;
+    public bool HasStickerAudio => _stickerAudio is not null;
+
+    /// <summary>
+    /// A sticker's sound is filed by the core under the message's id plus this suffix, because an
+    /// attachment row holds one file; the two strings have to agree.
+    /// </summary>
+    public const string SoundSuffix = "#sound";
+
+    public string SoundId => Id + SoundSuffix;
+
     // A call's card (Kind Call): Text is its heading ("Video call", "Missed voice call").
     public bool CallVideo { get; init; }
     /// <summary>A call that rang here and wasn't answered: its icon is red.</summary>

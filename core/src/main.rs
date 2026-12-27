@@ -2040,7 +2040,7 @@ fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
     let forwarded = extract::forwarding_score(message);
     let expiration = extract::expiration(message);
 
-    let (chat_id, stored, (media, thumb, extra)) = {
+    let (chat_id, stored, (media, sound, thumb, extra)) = {
         let db = ctx.db();
         // A 1:1 chat can show up under its LID live while history stored it by
         // phone number (or the other way round); link the two.
@@ -2077,7 +2077,7 @@ fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
             file_name: content.file_name,
             status: if source.is_from_me { 1 } else { 0 },
         };
-        (chat_id, stored, (content.media, content.thumb, content.extra))
+        (chat_id, stored, (content.media, content.audio, content.thumb, content.extra))
     };
 
     let (dto, chat) = {
@@ -2088,6 +2088,9 @@ fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
         if let Some(media) = &media {
             db.insert_media(&chat_id, &stored.id, media);
             heal_favorites_from_copy(ctx, &db, media);
+        }
+        if let Some(sound) = &sound {
+            db.insert_media(&chat_id, &store::sound_key(&stored.id), sound);
         }
         db.insert_extra(&chat_id, &stored.id, &thumb, extra.as_ref());
         if extra.as_ref().is_some_and(|e| e.get("call").is_some()) {
@@ -2461,6 +2464,9 @@ fn ingest_conversation(s: &Store, conv: &wa::Conversation, upgraded: &mut Vec<(S
         }
         let id = key.id.clone().unwrap_or_default();
         let new_media = content.media.as_ref().is_some_and(|media| s.insert_media(&chat_id, &id, media));
+        if let Some(sound) = &content.audio {
+            s.insert_media(&chat_id, &store::sound_key(&id), sound);
+        }
         let new_extra = s.insert_extra(&chat_id, &id, &content.thumb, content.extra.as_ref());
         let mut new_votes = false;
         if content.kind == "poll" {

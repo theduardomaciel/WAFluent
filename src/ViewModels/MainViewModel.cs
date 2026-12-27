@@ -57,8 +57,23 @@ public sealed partial class MainViewModel : Observable
         core.MessageReceived += OnMessage;
         core.OlderMessagesReceived += OnOlderMessages;
         core.AvatarReceived += OnAvatar;
-        core.MediaReceived += (chatId, messageId, path) => { if (Find(chatId, messageId) is { } m) { m.MediaPath = path; m.MediaFailed = false; } };
-        core.MediaFailed += (chatId, messageId, _) => { if (Find(chatId, messageId) is { } m) m.MediaFailed = true; };
+        // A sticker with sound arrives as two files: the sticker, then its track, filed under the
+        // message's id with a suffix so neither can take the other's place. The track has no row
+        // of its own to fail on, so a failure there just leaves the button without sound.
+        core.MediaReceived += (chatId, messageId, path) =>
+        {
+            if (messageId.EndsWith(Message.SoundSuffix))
+            {
+                if (Find(chatId, messageId[..^Message.SoundSuffix.Length]) is { } voiced) voiced.StickerAudio = path;
+                return;
+            }
+            if (Find(chatId, messageId) is { } m) { m.MediaPath = path; m.MediaFailed = false; }
+        };
+        core.MediaFailed += (chatId, messageId, _) =>
+        {
+            if (messageId.EndsWith(Message.SoundSuffix)) return;
+            if (Find(chatId, messageId) is { } m) m.MediaFailed = true;
+        };
         core.ChatMediaReceived += OnChatMedia;
         WireStatuses(core);
         WireChannels(core);
@@ -103,8 +118,13 @@ public sealed partial class MainViewModel : Observable
     {
         if (_core is null) return;
         foreach (var m in messages.SelectMany(m => m.AlbumItems ?? (IEnumerable<Message>)[m]))
+        {
             if (m.HasMedia && m.MediaPath is null && !m.MediaFailed && m.AutoDownloads)
                 _core.DownloadMedia(chat.Id, m.Id);
+            // The track a sticker with sound carries comes with it, so asking for the sticker asks
+            // for both and the mute button has something to play by the time it is drawn.
+            if (m.IsAudioSticker && m.StickerAudio is null) _core.DownloadMedia(chat.Id, m.SoundId);
+        }
     }
 
     /// <summary>Downloads an attachment that doesn't download by itself (videos, documents), in the open chat.</summary>
