@@ -49,6 +49,10 @@ public sealed partial class AlbumGrid : Grid
         ColumnSpacing = Gap;
         Unloaded += (_, _) => Unwatch();
         Loaded += (_, _) => { if (_watched is null) Rebuild(); };   // recycled back into view
+        // Each tile's fill is a brush read once, when the tile is made: with the theme changed
+        // under an album that is on screen, its tiles kept the colour of the theme they were
+        // built in — half-transparent white blocks in a dark bubble — until the chat was reopened.
+        ActualThemeChanged += (_, _) => { if (_watched is not null) Rebuild(); };
     }
 
     private void Rebuild()
