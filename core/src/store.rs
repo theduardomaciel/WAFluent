@@ -2268,8 +2268,10 @@ impl Store {
     // ───────────── Sticker panel ─────────────
 
     /// A sticker starred on the phone (or its new CDN reference); keeps the downloaded file
-    /// and its place in the list.
-    pub fn set_favorite(&self, key: &str, m: &Media) {
+    /// and its place in the list. `ts` is when the star happened (the mutation's own action
+    /// time), not the local filing time — a full sync re-files everything and would
+    /// otherwise order the panel by replay order instead of star order.
+    pub fn set_favorite(&self, key: &str, m: &Media, ts: i64) {
         let _ = self.db.execute(
             "INSERT INTO media(chat_id, message_id, media_type, direct_path, media_key, file_sha256,
                                file_enc_sha256, file_length, mimetype, width, height)
@@ -2284,7 +2286,11 @@ impl Store {
                             THEN '' ELSE media.path END",
             params![FAVORITES, key, m.direct_path, m.media_key, m.file_sha256, m.file_enc_sha256, m.file_length as i64, m.mimetype, m.width, m.height, crate::media::GONE],
         );
-        let _ = self.db.execute("INSERT OR IGNORE INTO favorite_stickers(key, ts) VALUES(?1, ?2)", params![key, unix_now()]);
+        let _ = self.db.execute(
+            "INSERT INTO favorite_stickers(key, ts) VALUES(?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET ts = excluded.ts",
+            params![key, ts],
+        );
     }
 
     /// Favourites whose key is this sticker file's hash and that have no file of their own:
@@ -2326,7 +2332,11 @@ impl Store {
             {
                 continue; // the favourite already has its own file
             }
-            self.set_favorite(&key, m);
+            let ts = self
+                .db
+                .query_row("SELECT ts FROM favorite_stickers WHERE key = ?1", [&key], |r| r.get(0))
+                .unwrap_or_else(|_| unix_now());
+            self.set_favorite(&key, m, ts);
             self.set_media_path(FAVORITES, &key, "");
             healed.push(key);
         }
@@ -3201,6 +3211,7 @@ mod tests {
                 mimetype: "image/webp".into(),
                 ..Default::default()
             },
+            1_700_000_000,
         );
 
         let (chat, message_id, _) = s.sticker_copy(b"the-same-sticker").expect("the copy in the chat");

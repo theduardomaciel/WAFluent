@@ -1378,6 +1378,9 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 fn apply_favorite_sticker(ctx: &Ctx, client: &Arc<Client>, key: &str, update: &whatsapp_rust::wacore::types::events::FavoriteStickerUpdate) {
     let action = &update.action;
+    // When the star happened, for the panel's order: the mutation's own action time, not the
+    // local filing time — a full sync re-files everything and would order by replay otherwise.
+    let star_ts = update.action_timestamp.map(|t| t.as_secs()).unwrap_or_else(|| update.timestamp.as_secs());
     if action.is_favorite == Some(false) {
         // Un-starred on the phone (WA Web writes every change as a Set, so this is the remove).
         ctx.db().remove_favorite(key);
@@ -1423,7 +1426,7 @@ fn apply_favorite_sticker(ctx: &Ctx, client: &Arc<Client>, key: &str, update: &w
     };
     match media {
         Some(media) => {
-            ctx.db().set_favorite(key, &media);
+            ctx.db().set_favorite(key, &media, star_ts);
             if !media.direct_path.is_empty() {
                 // Fetched now, while its link is good: the panel is usually opened days later, and
                 // an app-state link that has expired is one the phone can't be asked to upload
@@ -1450,7 +1453,7 @@ fn apply_favorite_sticker(ctx: &Ctx, client: &Arc<Client>, key: &str, update: &w
                 height: action.height.unwrap_or(0),
                 seconds: 0,
                 waveform: Vec::new(),
-            });
+            }, star_ts);
             if !update.from_full_sync
                 && !STICKER_RESYNC_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst)
             {
