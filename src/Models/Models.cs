@@ -235,6 +235,19 @@ public sealed class Message : Observable
     public IReadOnlyList<Message> Items => AlbumItems ?? [this];
 
     /// <summary>
+    /// How wide a sticker row is: two places for a row of stickers, one for a sticker on its own.
+    /// The grid would otherwise take the room of two places for a single sticker, and the time
+    /// chip under it would sit out past the empty second place.
+    /// </summary>
+    public double StickerRowWidth => Items.Count > 1 ? 2 * StickerTile + StickerGap : StickerTile;
+
+    /// <summary>The side of a sticker's square, as the phone draws it.</summary>
+    public const double StickerTile = 150;
+
+    /// <summary>The space between two stickers of a row.</summary>
+    public const double StickerGap = 3;
+
+    /// <summary>
     /// A floating message (a sticker) with a bubble directly above it: the row gives it a little
     /// more room than two bubbles give each other (see <see cref="Helpers.Ui.FloatPadding"/>).
     /// </summary>
