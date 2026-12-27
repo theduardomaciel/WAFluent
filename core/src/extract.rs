@@ -104,13 +104,21 @@ pub fn content(message: &wa::Message) -> Option<Content> {
     let m = base(message);
 
     // View once: linked devices never get the file; WhatsApp says to open it on the phone.
-    if message.is_view_once() {
+    // A message can say so two ways: wrapped in a view-once message (what older clients send),
+    // or with the flag on the payload itself — newer ones do that, text messages included.
+    let flagged = m.image_message.as_option().and_then(|i| i.view_once).unwrap_or(false)
+        || m.video_message.as_option().and_then(|v| v.view_once).unwrap_or(false)
+        || m.audio_message.as_option().and_then(|a| a.view_once).unwrap_or(false)
+        || m.extended_text_message.as_option().and_then(|t| t.view_once).unwrap_or(false);
+    if message.is_view_once() || flagged {
         let what = if m.video_message.is_set() {
             "video"
         } else if m.audio_message.is_set() {
             "voice message"
-        } else {
+        } else if m.image_message.is_set() {
             "photo"
+        } else {
+            "text"
         };
         return Some(Content::new("viewonce", what));
     }
