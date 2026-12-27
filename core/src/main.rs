@@ -1337,6 +1337,13 @@ fn favorite_sticker(ctx: &Ctx, update: &whatsapp_rust::wacore::types::events::Fa
     if key.is_empty() {
         return;
     }
+    if action.is_favorite == Some(false) {
+        // Un-starred on the phone (WA Web writes every change as a Set, so this is the remove).
+        ctx.db().remove_favorite(&key);
+        info!("favourite sticker removed (full sync: {})", update.from_full_sync);
+        ctx.send(Out::FavoritesChanged);
+        return;
+    }
     let build = |a: &wa::sync_action_value::StickerAction| -> Option<extract::Media> {
         Some(extract::Media {
             media_type: "sticker",
@@ -1352,19 +1359,47 @@ fn favorite_sticker(ctx: &Ctx, update: &whatsapp_rust::wacore::types::events::Fa
             waveform: Vec::new(),
         })
     };
-    // Un-favouriting arrives as a Set with is_favorite false (WA Web marks Remove operations
-    // unsupported for this collection); the media fields ride only on the add.
-    let media = if action.is_favorite != Some(false) { build(action) } else { None };
-    info!("favourite sticker {} (full sync: {})", if media.is_some() { "added" } else { "removed" }, update.from_full_sync);
+    // Added. A full-sync mutation carries the CDN fields; a live one carries only the filehash —
+    // the base64 plaintext SHA-256 of the file — because the phone assumes you already have the
+    // sticker. The copy that came in a chat carried the same hash on its message, so its media
+    // details are filed under the favourite and the fetch falls back to that copy on its own.
+    let media = build(action).or_else(|| {
+        use base64::Engine as _;
+        let hash = base64::engine::general_purpose::STANDARD
+            .decode(&key)
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(&key))
+            .ok()?;
+        ctx.db().sticker_copy_by_file_sha256(&hash)
+    });
     match media {
         Some(media) => {
             ctx.db().set_favorite(&key, &media);
-            // Fetched now, while its link is good: the panel is usually opened days later, and
-            // an app-state link that has expired is one the phone can't be asked to upload
-            // again (there's no message behind it).
-            let _ = ctx.media.send(media::Request { chat_id: store::FAVORITES.into(), message_id: key, force: false });
+            if !media.direct_path.is_empty() {
+                // Fetched now, while its link is good: the panel is usually opened days later, and
+                // an app-state link that has expired is one the phone can't be asked to upload
+                // again (there's no message behind it).
+                let _ = ctx.media.send(media::Request { chat_id: store::FAVORITES.into(), message_id: key.clone(), force: false });
+            }
+            info!("favourite sticker added (full sync: {})", update.from_full_sync);
         }
-        None => ctx.db().remove_favorite(&key),
+        None => {
+            // Starred on the phone, but no copy of the file here: list it anyway (the panel shows
+            // it without an image) so a later copy or sync can fill the file in.
+            ctx.db().set_favorite(&key, &extract::Media {
+                media_type: "sticker",
+                direct_path: String::new(),
+                media_key: Vec::new(),
+                file_sha256: Vec::new(),
+                file_enc_sha256: Vec::new(),
+                file_length: action.file_length.unwrap_or(0),
+                mimetype: action.mimetype.clone().unwrap_or_else(|| "image/webp".into()),
+                width: action.width.unwrap_or(0),
+                height: action.height.unwrap_or(0),
+                seconds: 0,
+                waveform: Vec::new(),
+            });
+            warn!("favourite sticker {key}: starred on the phone, but no copy of the file here yet");
+        }
     }
     ctx.send(Out::FavoritesChanged);
 }

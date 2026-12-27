@@ -449,6 +449,34 @@ LEFT JOIN messages m ON m.rowid = (
 LEFT JOIN avatars a ON a.jid = c.id
 ";
 
+/// A media row as its Media and saved-file path, for the queries that select the columns in
+/// the order media() uses.
+fn media_from_row(r: &rusqlite::Row) -> rusqlite::Result<(Media, String)> {
+    let media_type: String = r.get(0)?;
+    Ok((
+        Media {
+            media_type: match media_type.as_str() {
+                "image" => "image",
+                "video" => "video",
+                "audio" => "audio",
+                "sticker" => "sticker",
+                _ => "document",
+            },
+            direct_path: r.get(1)?,
+            media_key: r.get(2)?,
+            file_sha256: r.get(3)?,
+            file_enc_sha256: r.get(4)?,
+            file_length: r.get::<_, i64>(5)? as u64,
+            mimetype: r.get(6)?,
+            width: r.get(8)?,
+            height: r.get(9)?,
+            seconds: r.get(10)?,
+            waveform: r.get::<_, Option<Vec<u8>>>(11)?.unwrap_or_default(),
+        },
+        r.get(7)?,
+    ))
+}
+
 impl Store {
     pub fn open(path: &std::path::Path) -> rusqlite::Result<Self> {
         let db = Connection::open(path)?;
@@ -2245,12 +2273,13 @@ impl Store {
         let _ = self.db.execute(
             "INSERT INTO media(chat_id, message_id, media_type, direct_path, media_key, file_sha256,
                                file_enc_sha256, file_length, mimetype, width, height)
-             VALUES(?1, ?2, 'sticker', ?3, ?4, x'', ?5, ?6, ?7, ?8, ?9)
+             VALUES(?1, ?2, 'sticker', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(chat_id, message_id) DO UPDATE SET
                 direct_path = excluded.direct_path, media_key = excluded.media_key,
-                file_enc_sha256 = excluded.file_enc_sha256, file_length = excluded.file_length,
-                mimetype = excluded.mimetype, width = excluded.width, height = excluded.height",
-            params![FAVORITES, key, m.direct_path, m.media_key, m.file_enc_sha256, m.file_length as i64, m.mimetype, m.width, m.height],
+                file_sha256 = excluded.file_sha256, file_enc_sha256 = excluded.file_enc_sha256,
+                file_length = excluded.file_length, mimetype = excluded.mimetype,
+                width = excluded.width, height = excluded.height",
+            params![FAVORITES, key, m.direct_path, m.media_key, m.file_sha256, m.file_enc_sha256, m.file_length as i64, m.mimetype, m.width, m.height],
         );
         let _ = self.db.execute("INSERT OR IGNORE INTO favorite_stickers(key, ts) VALUES(?1, ?2)", params![key, unix_now()]);
     }
@@ -2261,6 +2290,34 @@ impl Store {
             let _ = std::fs::remove_file(path);
         }
         let _ = self.db.execute("DELETE FROM media WHERE chat_id = ?1 AND message_id = ?2", [FAVORITES, key]);
+    }
+
+    /// The chat copy of a sticker by its plaintext hash — a live favourite mutation's filehash
+    /// is that hash in base64, and the copy's message carried it as file_sha256. Returns the
+    /// media details to file the favourite under, preferring a copy whose file is already here.
+    /// The favourite's own row is excluded.
+    pub fn sticker_copy_by_file_sha256(&self, file_sha256: &[u8]) -> Option<Media> {
+        let rows: Vec<(Media, String)> = self
+            .db
+            .prepare(
+                "SELECT media_type, direct_path, media_key, file_sha256, file_enc_sha256, file_length, mimetype, path,
+                        width, height, seconds, waveform
+                 FROM media WHERE media_type = 'sticker' AND file_sha256 = ?1 AND chat_id != ?2 AND direct_path != ''",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map(params![file_sha256, FAVORITES], media_from_row)?.collect()
+            })
+            .unwrap_or_default();
+        let mut fallback: Option<Media> = None;
+        for (media, path) in rows {
+            if !path.is_empty() && path != crate::media::GONE && std::path::Path::new(&path).exists() {
+                return Some(media);   // a copy whose file is already here
+            }
+            if fallback.is_none() {
+                fallback = Some(media);
+            }
+        }
+        fallback
     }
 
     /// Favourite stickers, newest first.
@@ -2459,31 +2516,7 @@ impl Store {
                         width, height, seconds, waveform
                  FROM media WHERE chat_id = ?1 AND message_id = ?2",
                 [chat_id, message_id],
-                |r| {
-                    let media_type: String = r.get(0)?;
-                    Ok((
-                        Media {
-                            media_type: match media_type.as_str() {
-                                "image" => "image",
-                                "video" => "video",
-                                "audio" => "audio",
-                                "sticker" => "sticker",
-                                _ => "document",
-                            },
-                            direct_path: r.get(1)?,
-                            media_key: r.get(2)?,
-                            file_sha256: r.get(3)?,
-                            file_enc_sha256: r.get(4)?,
-                            file_length: r.get::<_, i64>(5)? as u64,
-                            mimetype: r.get(6)?,
-                            width: r.get(8)?,
-                            height: r.get(9)?,
-                            seconds: r.get(10)?,
-                            waveform: r.get::<_, Option<Vec<u8>>>(11)?.unwrap_or_default(),
-                        },
-                        r.get(7)?,
-                    ))
-                },
+                media_from_row,
             )
             .optional()
             .ok()
