@@ -1,14 +1,13 @@
 //! The call history (the Calls page). It comes from three places: the phone's history sync
-//! (`callLogRecords`), the phone's app state (`call_log` changes, handed over by the library
-//! patch) and the calls made or answered here (calls.rs). All three write the same table,
-//! keyed by WhatsApp's call id, so a call the phone also reports isn't listed twice.
+//! (`callLogRecords` and the native CallLogHistory event), the phone's app state (native
+//! CallLogSync events) and the calls made or answered here (calls.rs). All three write the
+//! same table, keyed by WhatsApp's call id, so a call the phone also reports isn't listed twice.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use log::{info, warn};
 use whatsapp_rust::prelude::*;
-use whatsapp_rust::wafluent_hooks::CallLogMutation;
 
 use crate::protocol::Event as Out;
 use crate::store::{CallEntry, Store};
@@ -103,13 +102,10 @@ pub(crate) fn record(ctx: &Ctx, entry: CallEntry) {
 }
 
 /// A call-history change from the phone's app state.
-pub(crate) fn mutation(ctx: &Ctx, m: CallLogMutation) {
-    let changed = match (&m.record, m.removed) {
-        (Some(record), false) => entry(record).is_some_and(|e| ctx.db().put_call(&e)),
-        // A removal names the call in its index (after "call_log").
-        _ => m.index.iter().skip(1).fold(false, |any, id| ctx.db().remove_call(id) || any),
-    };
-    if changed {
+/// A call record from the phone (an app-state change or a history chunk): upserted by call id.
+/// Upstream dispatches call_log as Set-only, so there is no removal path.
+pub(crate) fn synced(ctx: &Ctx, record: &wa::CallLogRecord) {
+    if entry(record).is_some_and(|e| ctx.db().put_call(&e)) {
         ctx.calls_dirty.notify_one();
     }
 }

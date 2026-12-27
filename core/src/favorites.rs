@@ -1,15 +1,14 @@
 //! Favourites (the chats' Favourites filter, the Calls page's Favourites), synced with the phone.
 //!
 //! WhatsApp keeps them as one app-state value, the whole list at a time (`favorites`). The
-//! phone's list arrives through the library patch (wafluent_hooks) and goes to the app; a
-//! change made here is written back the same way, so the phone and other linked devices follow.
+//! phone's list arrives as a native FavoritesUpdate event and goes to the app; a change made
+//! here is written back the same way, so the phone and other linked devices follow.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use log::{info, warn};
 use whatsapp_rust::prelude::*;
-use whatsapp_rust::wafluent_hooks::FavoritesMutation;
 
 use crate::protocol::Event as Out;
 use crate::{Ctx, wa};
@@ -83,9 +82,11 @@ fn send_now(ctx: &Ctx) -> Vec<String> {
 }
 
 /// The phone's list (or another device's change to it).
-pub(crate) fn mutation(ctx: &Ctx, m: FavoritesMutation) {
-    info!("favourites from the phone: {} (removed: {})", m.ids.len(), m.removed);
-    ctx.db().set_favorite_chats(if m.removed { &[] } else { &m.ids });
+/// The phone's list (or another device's change to it): the whole list each time, so an empty
+/// one clears.
+pub(crate) fn mutation(ctx: &Ctx, ids: Vec<String>) {
+    info!("favourites from the phone: {}", ids.len());
+    ctx.db().set_favorite_chats(&ids);
     // The chat list first: a favourite with no messages on this PC is only listed because it is one.
     let chats = ctx.db().chats();
     ctx.send(Out::Chats { chats });

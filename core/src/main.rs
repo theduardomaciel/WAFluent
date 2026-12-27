@@ -255,25 +255,17 @@ async fn run(dir: PathBuf) {
         quit: Arc::new(Notify::new()),
     };
     ctx.status("starting", None);
-    whatsapp_rust::wafluent_hooks::on_sticker_mutation({
-        let ctx = ctx.clone();
-        move |m| favorite_sticker(&ctx, m)
-    });
+    // Sticker, favourites and call-log mutations arrive as native events now (0.9.0 dispatches
+    // those app-state collections itself; see on_event) — the patch's sinks for them are gone.
+    // These two stay registered but inert until their dispatch side is ported: call links and
+    // channel notes are not upstream yet.
     whatsapp_rust::wafluent_hooks::on_link_call({
         let ctx = ctx.clone();
         move |m| calls::link_call(&ctx, m)
     });
-    whatsapp_rust::wafluent_hooks::on_favorites({
-        let ctx = ctx.clone();
-        move |m| favorites::mutation(&ctx, m)
-    });
     whatsapp_rust::wafluent_hooks::on_channel_note({
         let ctx = ctx.clone();
         move |note| channels::note(&ctx, note)
-    });
-    whatsapp_rust::wafluent_hooks::on_call_log({
-        let ctx = ctx.clone();
-        move |m| call_log::mutation(&ctx, m)
     });
 
     ctx.db().call_cards_once();
@@ -1335,13 +1327,17 @@ fn resync_chat_settings_once(ctx: &Ctx, client: &Arc<Client>) {
 }
 
 /// A sticker starred or unstarred on the phone (app state, via the patched library).
-fn favorite_sticker(ctx: &Ctx, m: whatsapp_rust::wafluent_hooks::StickerMutation) {
-    let action = m.action.as_ref();
-    let key = m.index.get(1).cloned().or_else(|| action.and_then(|a| a.image_hash.clone())).unwrap_or_default();
+fn favorite_sticker(ctx: &Ctx, update: &whatsapp_rust::wacore::types::events::FavoriteStickerUpdate) {
+    let action = &update.action;
+    let key = if update.filehash.is_empty() {
+        action.image_hash.clone().unwrap_or_default()
+    } else {
+        update.filehash.clone()
+    };
     if key.is_empty() {
         return;
     }
-    let media = action.filter(|a| !m.removed && a.is_favorite != Some(false)).and_then(|a| {
+    let build = |a: &wa::sync_action_value::StickerAction| -> Option<extract::Media> {
         Some(extract::Media {
             media_type: "sticker",
             direct_path: a.direct_path.clone()?,
@@ -1355,8 +1351,11 @@ fn favorite_sticker(ctx: &Ctx, m: whatsapp_rust::wafluent_hooks::StickerMutation
             seconds: 0,
             waveform: Vec::new(),
         })
-    });
-    info!("favourite sticker {} (full sync: {})", if media.is_some() { "added" } else { "removed" }, m.full_sync);
+    };
+    // Un-favouriting arrives as a Set with is_favorite false (WA Web marks Remove operations
+    // unsupported for this collection); the media fields ride only on the add.
+    let media = if action.is_favorite != Some(false) { build(action) } else { None };
+    info!("favourite sticker {} (full sync: {})", if media.is_some() { "added" } else { "removed" }, update.from_full_sync);
     match media {
         Some(media) => {
             ctx.db().set_favorite(&key, &media);
@@ -1402,11 +1401,7 @@ fn resync_stickers_once(ctx: &Ctx, client: &Arc<Client>) {
             client.process_sync_task(MajorSyncTask::AppStateSync { name, full_sync: true }).await;
         }
         ctx.db().set_flag(FLAG);
-        info!(
-            "favourite stickers synced: {} (app state seen: {:?})",
-            ctx.db().favorites().len(),
-            whatsapp_rust::wafluent_hooks::mutation_kinds()
-        );
+        info!("favourite stickers synced: {}", ctx.db().favorites().len());
     });
 }
 
@@ -1698,6 +1693,18 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
                 send_message_update(ctx, &id, &update.message_id);
             }
         }
+        // Favourite stickers, favourite chats and the call log: 0.9.0 dispatches these app-state
+        // collections itself (the library patch handed them over before). All three are Set-only
+        // upstream — WA Web writes every change as a Set — so no Remove handling is needed.
+        Event::FavoriteStickerUpdate(update) => favorite_sticker(ctx, update),
+        Event::FavoritesUpdate(update) => {
+            let ids: Vec<String> = update.action.favorites.iter().filter_map(|f| f.id.clone()).collect();
+            favorites::mutation(ctx, ids);
+        }
+        Event::CallLogSync(update) => call_log::synced(ctx, &update.record),
+        // The same records out of a history chunk, on the native path (upserted by call id, so
+        // the legacy HistorySync delivery of the same chunk cannot double-list them).
+        Event::CallLogHistory(update) => call_log::synced(ctx, &update.record),
         Event::DeleteMessageForMeUpdate(update) => {
             let id = chat_for(ctx, client, &update.chat_jid).await;
             if ctx.db().delete_message(&id, &update.message_id) {
