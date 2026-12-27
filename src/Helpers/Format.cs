@@ -116,7 +116,8 @@ public static class Format
     {
         "video" => Loc.T("text.video"),
         "voice message" => Loc.T("text.voiceMessage"),
-        "text" => Loc.T("text.message"),
+        // "text" is what the message named itself with; "message" is what the phone held back.
+        "text" or "message" => Loc.T("text.message"),
         _ => Loc.T("text.photo"),
     };
 

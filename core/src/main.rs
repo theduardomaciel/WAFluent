@@ -1952,6 +1952,24 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
                 update.from_full_sync,
             );
         }
+        Event::UndecryptableMessage(update) => {
+            // A view-once message reaches a companion as a fanout with nothing inside: the phone
+            // keeps the content and only a pointer crosses. WhatsApp's own desktop client still
+            // shows a bubble for it, and so does this one. Every such stanza is named in the log,
+            // so whether a message arrived this way is a fact and not a guess.
+            let info = &update.info;
+            info!(
+                "undecryptable message: chat={} id={} unavailable={} type={:?} fail={:?}",
+                info.source.chat.to_non_ad_string(),
+                info.id,
+                update.is_unavailable,
+                update.unavailable_type,
+                update.decrypt_fail_mode,
+            );
+            if update.unavailable_type == whatsapp_rust::wacore::types::events::UnavailableType::ViewOnce {
+                viewonce_placeholder(ctx, info);
+            }
+        }
         Event::ClientOutdated(_) => ctx.status("error", Some("WhatsApp says this client version is outdated.".into())),
         Event::TemporaryBan(ban) => ctx.status("error", Some(format!("Temporarily banned by WhatsApp: {ban:?}"))),
         Event::ConnectFailure(fail) => ctx.status("error", Some(format!("Connection failed: {fail:?}"))),
@@ -2084,6 +2102,64 @@ fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
         ctx.send(Out::Chat { chat });
     }
     // Groups: the bubble says whose it is, with their picture; ask for it if we don't have it.
+    avatars::queue_senders(ctx, &chat_id, [sender]);
+}
+
+/// A view-once message whose content only the phone holds: the chat gets the bubble that says
+/// what it is, the way WhatsApp's own desktop client answers. Which kind of message it was stays
+/// on the phone, so the bubble names no type — the app's word for "Message" is the honest one.
+fn viewonce_placeholder(ctx: &Ctx, info: &MessageInfo) {
+    let source = &info.source;
+    let raw_chat = source.chat.to_non_ad_string();
+    let (chat_id, stored) = {
+        let db = ctx.db();
+        if !source.is_group {
+            let alt = if source.is_from_me { &source.recipient_alt } else { &source.sender_alt };
+            if let Some(alt) = alt {
+                let alt = alt.to_non_ad_string();
+                if db.canonical(&raw_chat) == raw_chat && db.chat(&raw_chat).is_none() && db.chat(&alt).is_some() {
+                    db.add_alias(&raw_chat, &alt);
+                }
+            }
+        }
+        let chat_id = db.canonical(&raw_chat);
+        let sender = if source.is_from_me { String::new() } else { source.sender.to_non_ad_string() };
+        if !source.is_from_me {
+            db.set_push_name(&sender, &info.push_name);
+        }
+        if db.ensure_chat(&chat_id, source.is_group) {
+            let _ = ctx.avatars.send(avatars::Request { chat_id: chat_id.clone(), force: false });
+        }
+        let stored = StoredMessage {
+            id: info.id.to_string(),
+            from_me: source.is_from_me,
+            sender,
+            push_name: info.push_name.to_string(),
+            ts: info.timestamp.as_secs(),
+            kind: "viewonce".to_string(),
+            text: "message".to_string(),
+            file_name: String::new(),
+            status: if source.is_from_me { 1 } else { 0 },
+        };
+        (chat_id, stored)
+    };
+    let (dto, chat) = {
+        let db = ctx.db();
+        if !db.insert_message(&chat_id, &stored) {
+            return;   // already here: the phone sent the real thing first
+        }
+        let timer = db.ephemeral(&chat_id);
+        db.set_expiry(&chat_id, &stored.id, stored.ts, timer);
+        if !stored.from_me {
+            db.increment_unread(&chat_id);
+        }
+        (db.to_dto(&chat_id, stored), db.chat(&chat_id))
+    };
+    let sender = dto.sender.clone();
+    ctx.send(Out::Message { chat_id: chat_id.clone(), message: dto });
+    if let Some(chat) = chat {
+        ctx.send(Out::Chat { chat });
+    }
     avatars::queue_senders(ctx, &chat_id, [sender]);
 }
 
