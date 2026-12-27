@@ -1,7 +1,8 @@
 # Known rough edges
 
 Seams left in place on purpose. Each one has the symptom to watch for, where the code is, and what
-to do if it turns into an issue. None of them is a bug we know of today.
+to do if it turns into an issue. Most are seams with nothing wrong on screen today; the sticker
+panel's colours are the one blemish here that is wrong now and left on purpose.
 
 ## A chat's scroll can still carry into the next one
 
@@ -77,16 +78,28 @@ same run, so only the first bubble of the two carries their name.
 WhatsApp does; it changes the tail and the name together, as both follow from `UpdateRuns` calling a
 message the first of its run.
 
-## A call card and an album row have no row chrome
+## The sticker panel keeps the theme it was built in
 
-The `Call` template's row has no `Tag`, no `ContextRequested`, no `SelectCircle` and no row
-`Background`; the `Album` row has a `Tag` but the same three are missing. So neither can be picked in
-select mode, and neither opens the message menu on a right click, where every other row does.
+**Watch for:** the GIF | Stickers pill at the bottom of the panel staying near-white in the dark
+theme, and the empty-state line — "no stickers yet", "the GIF search isn't set up" — keeping the
+first theme's grey, which reads washed out on the other one. Most visible after Windows switches
+light/dark on its own, and with High Contrast turned on, where the tiles around the pill do move to
+the system colours and the pill does not.
 
-**Next step if one is wanted:** add the missing pieces from any other row — `Tag="{x:Bind}"`,
-`ContextRequested="Message_ContextRequested"`, `x:Name="SelectCircle"` and
-`Background="{x:Bind helpers:Ui.SelectionTint(IsSelected), Mode=OneWay}"` — and check that a new call
-card springing in (`Messages_ElementPrepared` reads the row's `Tag`) is what you want.
+**Where:** the panel is made once, the first time the sticker button is clicked, and kept for the
+window's life ([`src/MainWindow.Media.cs`](../src/MainWindow.Media.cs), `if (_stickerFlyout is null)`).
+Its pill — a `Border` built in the constructor, filled with `CardBackgroundFillColorDefaultBrush` and
+stroked with `CardStrokeColorDefaultBrush` — and `_empty.Foreground` (`TextFillColorSecondaryBrush`)
+are read there and never again: the panel has no `ActualThemeChanged` hook of its own, and the only
+one in the file is on `StickerGlyph`, which hangs off buttons made later. Everything *inside* the
+scroller is rebuilt by `Show()` — which `SetItems`, a tab click, a GIPHY answer and every open call —
+so those re-read the current theme at the next rebuild. A panel left open across a theme change keeps
+them too until something rebuilds it: `FileCardBrush` behind the GIF tiles, `SubtleFillColorSecondaryBrush`
+in the eight placeholders, the "Powered by GIPHY" line and the selected tab's highlight.
+
+**Next step if it does:** hold the pill in a field, and on `ActualThemeChanged` re-read its two
+brushes and `_empty.Foreground`, then `Show(_showGifs)` to rebuild the content under it. `AlbumGrid`
+and `Bubble` already do the equivalent, and are the shape to copy.
 
 ## The height of a row never seen is a guess, fixed for the chat
 
