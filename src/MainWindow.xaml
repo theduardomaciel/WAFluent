@@ -481,7 +481,7 @@
                                   Tag="{x:Bind}" Tapped="Media_Tapped" helpers:HandCursor.On="True"
                                           CanDrag="True" DragStarting="Media_DragStarting">
                                 <ProgressRing Width="28" Height="28" IsActive="{x:Bind IsMediaLoading, Mode=OneWay}" />
-                                <controls:StickerView Source="{x:Bind MediaPath, Mode=OneWay}" />
+                                <controls:StickerView Source="{x:Bind MediaPath, Mode=OneWay}" Audio="{x:Bind IsAudioSticker}" />
                                 <!-- A sticker whose file couldn't be fetched: a ghost circle with a download
                                      glyph, like the phone's; the grid's tap already retries the download. -->
                                 <Border Width="52" Height="52" CornerRadius="26" Opacity="0.6"

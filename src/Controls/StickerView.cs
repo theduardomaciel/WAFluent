@@ -26,13 +26,47 @@ public sealed class StickerView : Grid
     /// <summary>Only the sticker under the pointer moves (Settings › Customization).</summary>
     public static bool AnimateOnHover { get; set; }
 
+    public static readonly DependencyProperty AudioProperty = DependencyProperty.Register(
+        nameof(Audio), typeof(bool), typeof(StickerView), new PropertyMetadata(false, OnAudioChanged));
+
+    /// <summary>
+    /// The phone sent this sticker with sound. WhatsApp's own client puts a mute button on those,
+    /// in the corner, the same shade as the button that opens the panel — this is the same mark:
+    /// the sound never plays here yet, so the button says how the sticker arrived, not that this
+    /// one is louder than the others.
+    /// </summary>
+    public bool Audio
+    {
+        get => (bool)GetValue(AudioProperty);
+        set => SetValue(AudioProperty, value);
+    }
+
     private readonly Image _image = new() { Stretch = Stretch.Uniform };
+    private readonly Border _sound = new()
+    {
+        Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x99, 0, 0, 0)),
+        CornerRadius = new CornerRadius(8),
+        Padding = new Thickness(4, 1, 4, 1),
+        HorizontalAlignment = HorizontalAlignment.Left,
+        VerticalAlignment = VerticalAlignment.Top,
+        Margin = new Thickness(2),
+        IsHitTestVisible = false,
+        Visibility = Visibility.Collapsed,
+        Child = new TextBlock
+        {
+            Text = Glyphs.Mute,
+            FontFamily = new FontFamily("Segoe Fluent Icons"),
+            FontSize = 12,
+            Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
+        },
+    };
     private bool _onScreen = true;
     private bool _hovered;
 
     public StickerView()
     {
         Children.Add(_image);
+        Children.Add(_sound);
         Unloaded += (_, _) => AnimatedWebp.Detach(_image);
         // A row can leave the list and come back (recycling, a re-template): when it does, it
         // asks for its animation again rather than keeping the still it was left with.
@@ -67,6 +101,9 @@ public sealed class StickerView : Grid
 
     private static void OnSourceChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) =>
         ((StickerView)d).Load(e.NewValue as string);
+
+    private static void OnAudioChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) =>
+        ((StickerView)d)._sound.Visibility = e.NewValue is true ? Visibility.Visible : Visibility.Collapsed;
 
     private void Load(string? path)
     {

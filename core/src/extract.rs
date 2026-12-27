@@ -95,31 +95,70 @@ pub fn animated_file(path: &str) -> bool {
     head[..read].windows(4).any(|w| w == b"ANIM")
 }
 
-/// The message inside the wrappers: device-sent, disappearing, view-once, document with
-/// caption, edited (all `get_base_message`), and the newer ones it doesn't know: album
-/// items, lottie stickers, @group mentions, spoilers, messages to Meta AI.
+/// One wrapper down, in the library's own order (`for_each_base_wrapper!`): device-sent,
+/// disappearing, view-once, document with caption, album items, lottie and audio stickers,
+/// @group mentions, spoilers, messages to Meta AI, edits.
+fn wrapped(m: &wa::Message) -> Option<&wa::Message> {
+    macro_rules! step {
+        ($($field:ident),+ $(,)?) => {
+            $(
+                if let Some(inner) = m.$field.as_option().and_then(|w| w.message.as_option()) {
+                    return Some(inner);
+                }
+            )+
+        };
+    }
+    step!(
+        device_sent_message,
+        ephemeral_message,
+        view_once_message,
+        view_once_message_v2,
+        view_once_message_v2_extension,
+        document_with_caption_message,
+        associated_child_message,
+        lottie_sticker_message,
+        audio_sticker_message,
+        group_mentioned_message,
+        spoiler_message,
+        bot_invoke_message,
+        bot_forwarded_message,
+        question_message,
+        question_reply_message,
+        limit_sharing_message,
+        edited_message,
+    );
+    None
+}
+
+/// The message inside the wrappers: the ones the library peels (`get_base_message`) and the
+/// ones it leaves alone ([`wrapped`]).
 pub fn base(message: &wa::Message) -> &wa::Message {
     let mut m = message.get_base_message();
     for _ in 0..4 {
-        let inner = [
-            &m.associated_child_message,
-            &m.lottie_sticker_message,
-            &m.group_mentioned_message,
-            &m.spoiler_message,
-            &m.bot_invoke_message,
-            &m.bot_forwarded_message,
-            &m.question_message,
-            &m.question_reply_message,
-            &m.limit_sharing_message,
-        ]
-        .into_iter()
-        .find_map(|w| w.as_option().and_then(|w| w.message.as_option()));
-        match inner {
+        match wrapped(m) {
             Some(next) => m = next.get_base_message(),
             None => break,
         }
     }
     m
+}
+
+/// Whether the phone sent this sticker with sound. Those arrive inside a future-proof message of
+/// their own, and the sticker within is shaped like any other, so the wrapper is the only place
+/// that says the file is more than a picture — which is why the walk has to look at every level
+/// on the way down, not at what is left at the bottom.
+pub fn audio_sticker(message: &wa::Message) -> bool {
+    let mut m = message;
+    for _ in 0..8 {
+        if m.audio_sticker_message.as_option().is_some() {
+            return true;
+        }
+        match wrapped(m) {
+            Some(next) => m = next,
+            None => break,
+        }
+    }
+    false
 }
 
 /// `None` for messages with nothing to show (reactions, edits, revokes, key
@@ -231,7 +270,10 @@ pub fn content(message: &wa::Message) -> Option<Content> {
         return Some(content);
     }
     if let Some(st) = m.sticker_message.as_option() {
-        return Some(Content::new("sticker", "").with_extra(json!({ "animated": st.is_animated == Some(true) })).with_media(Media {
+        return Some(Content::new("sticker", "").with_extra(json!({
+            "animated": st.is_animated == Some(true),
+            "audio": audio_sticker(message),
+        })).with_media(Media {
             media_type: "sticker",
             direct_path: st.direct_path.clone().unwrap_or_default(),
             media_key: bytes(&st.media_key),
@@ -728,4 +770,40 @@ pub fn quoted_message(kind: &str, text: &str, file_name: &str, mime: &str, secon
         _ => m.conversation = Some(text.to_string()),
     }
     m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sticker(direct_path: &str) -> wa::Message {
+        let mut st = wa::message::StickerMessage::default();
+        st.direct_path = Some(direct_path.to_string());
+        st.is_animated = Some(true);
+        let mut m = wa::Message::default();
+        m.sticker_message = MessageField::some(st);
+        m
+    }
+
+    /// A sticker the phone sends with sound arrives wrapped, and the wrapper is the only place
+    /// that says so: the sticker inside is shaped like any other.
+    #[test]
+    fn an_audio_sticker_is_a_sticker_with_its_media_and_says_it_has_sound() {
+        let mut proof = wa::message::FutureProofMessage::default();
+        proof.message = MessageField::some(sticker("https://example.invalid/audio.webp"));
+        let mut m = wa::Message::default();
+        m.audio_sticker_message = MessageField::some(proof);
+
+        let content = content(&m).expect("an audio sticker is a message to show");
+        assert_eq!(content.kind, "sticker");
+        assert_eq!(content.extra.and_then(|e| e["audio"].as_bool()), Some(true));
+        assert_eq!(content.media.expect("downloadable").direct_path, "https://example.invalid/audio.webp");
+    }
+
+    #[test]
+    fn a_sticker_without_sound_says_nothing_about_audio() {
+        let content = content(&sticker("https://example.invalid/plain.webp")).expect("a sticker");
+        assert_eq!(content.extra.and_then(|e| e["audio"].as_bool()), Some(false));
+        assert_eq!(audio_sticker(&sticker("x")), false);
+    }
 }

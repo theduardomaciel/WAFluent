@@ -368,6 +368,10 @@ public static class Format
             Thumb = dto.Thumb,
             IsVoiceNote = dto.Kind != "audio",
             IsGif = dto.Kind == "gif",
+            IsAudioSticker = dto.Kind == "sticker"
+                && dto.Extra is { ValueKind: JsonValueKind.Object } sticker
+                && sticker.TryGetProperty("audio", out var audio)
+                && audio.ValueKind == JsonValueKind.True,
             ReactionSummary = channel.Summary,
             PostReactions = channel.All,
             ForwardCount = channel.Forwards,

@@ -227,6 +227,13 @@ public sealed class Message : Observable
     /// <summary>Videos: a looping GIF, or a round video message.</summary>
     public bool IsGif { get; set; }
 
+    /// <summary>
+    /// A sticker the phone sent with sound. WhatsApp marks these in the wrapper around the
+    /// sticker, which is the only thing that says the file carries a track; the chat shows the
+    /// same mute button WhatsApp's own does.
+    /// </summary>
+    public bool IsAudioSticker { get; init; }
+
     // A call's card (Kind Call): Text is its heading ("Video call", "Missed voice call").
     public bool CallVideo { get; init; }
     /// <summary>A call that rang here and wasn't answered: its icon is red.</summary>
