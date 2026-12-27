@@ -1467,6 +1467,20 @@ fn apply_favorite_sticker(ctx: &Ctx, client: &Arc<Client>, key: &str, update: &w
     ctx.send(Out::FavoritesChanged);
 }
 
+/// A sticker message whose file hash is a favourite's key re-files that favourite under the
+/// message's media details (the star arrived before the message, or the file came back from
+/// the phone's favourites tray) and fetches it now.
+fn heal_favorites_from_copy(ctx: &Ctx, m: &extract::Media) {
+    let healed = ctx.db().heal_favorite_from_copy(m);
+    for key in &healed {
+        info!("favourite sticker re-filed from a chat copy: {}", key.chars().take(12).collect::<String>());
+        let _ = ctx.media.send(media::Request { chat_id: store::FAVORITES.into(), message_id: key.clone(), force: false });
+    }
+    if !healed.is_empty() {
+        ctx.send(Out::FavoritesChanged);
+    }
+}
+
 pub(crate) const STICKERS_SYNCED: &str = "favorite_stickers_synced_v5";
 
 /// Favourite stickers were dropped before the library patch; pull the app state once more
@@ -1999,6 +2013,7 @@ fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
         }
         if let Some(media) = &media {
             db.insert_media(&chat_id, &stored.id, media);
+            heal_favorites_from_copy(ctx, media);
         }
         db.insert_extra(&chat_id, &stored.id, &thumb, extra.as_ref());
         if extra.as_ref().is_some_and(|e| e.get("call").is_some()) {

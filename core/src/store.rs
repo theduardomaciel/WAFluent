@@ -2278,10 +2278,59 @@ impl Store {
                 direct_path = excluded.direct_path, media_key = excluded.media_key,
                 file_sha256 = excluded.file_sha256, file_enc_sha256 = excluded.file_enc_sha256,
                 file_length = excluded.file_length, mimetype = excluded.mimetype,
-                width = excluded.width, height = excluded.height",
-            params![FAVORITES, key, m.direct_path, m.media_key, m.file_sha256, m.file_enc_sha256, m.file_length as i64, m.mimetype, m.width, m.height],
+                width = excluded.width, height = excluded.height,
+                path = CASE WHEN media.path = ?11 AND excluded.direct_path <> ''
+                             AND excluded.direct_path <> media.direct_path
+                            THEN '' ELSE media.path END",
+            params![FAVORITES, key, m.direct_path, m.media_key, m.file_sha256, m.file_enc_sha256, m.file_length as i64, m.mimetype, m.width, m.height, crate::media::GONE],
         );
         let _ = self.db.execute("INSERT OR IGNORE INTO favorite_stickers(key, ts) VALUES(?1, ?2)", params![key, unix_now()]);
+    }
+
+    /// Favourites whose key is this sticker file's hash and that have no file of their own:
+    /// re-file them under this message's media details and return their keys. A star can
+    /// arrive before the message, or the file can come back from the phone's favourites tray.
+    pub fn heal_favorite_from_copy(&self, m: &Media) -> Vec<String> {
+        if m.media_type != "sticker" || m.file_sha256.len() != 32 || m.direct_path.is_empty() {
+            return Vec::new();
+        }
+        use base64::Engine as _;
+        let keys: Vec<String> = self
+            .db
+            .prepare("SELECT key FROM favorite_stickers")
+            .and_then(|mut stmt| stmt.query_map([], |r| r.get(0))?.collect())
+            .unwrap_or_default();
+        let mut healed = Vec::new();
+        for key in keys {
+            let Ok(raw) = base64::engine::general_purpose::STANDARD
+                .decode(&key)
+                .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(&key))
+            else {
+                continue;
+            };
+            if raw != m.file_sha256 {
+                continue;
+            }
+            let path: Option<String> = self
+                .db
+                .query_row(
+                    "SELECT path FROM media WHERE chat_id = ?1 AND message_id = ?2",
+                    params![FAVORITES, &key],
+                    |r| r.get(0),
+                )
+                .ok();
+            if let Some(p) = &path
+                && !p.is_empty()
+                && p != crate::media::GONE
+                && std::path::Path::new(p).exists()
+            {
+                continue; // the favourite already has its own file
+            }
+            self.set_favorite(&key, m);
+            self.set_media_path(FAVORITES, &key, "");
+            healed.push(key);
+        }
+        healed
     }
 
     pub fn remove_favorite(&self, key: &str) {
