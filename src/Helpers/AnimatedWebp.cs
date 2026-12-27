@@ -16,8 +16,9 @@ namespace WhatsAppNative.Helpers;
 /// (blend or replace, and clear what the frame disposed of), and the canvas is what the Image
 /// shows.
 ///
-/// Each playing sticker has a worker on a thread-pool thread that decodes frames, composites
-/// them and publishes them ahead of their time; the UI thread only copies a published frame
+/// Each playing sticker has a worker on a thread-pool thread that decodes frames already at
+/// the size they are shown, composites them and publishes them ahead of their time; the UI
+/// thread only copies a published frame
 /// into the sticker's bitmap when its time comes, so decoding never jitters the window. Frame
 /// times follow the file's own dwells on a fixed timeline, so a slow decode delays a frame
 /// instead of stretching the whole animation. A few stickers animate at once (<see cref="Max"/>);
@@ -67,12 +68,11 @@ public static class AnimatedWebp
         public required Animation Animation;
         public required BitmapDecoder Decoder;
         public required IRandomAccessStream Stream;
-        public required byte[] Canvas;   // premultiplied BGRA, the size of the canvas; frames accumulate on it
+        public required byte[] Canvas;   // premultiplied BGRA, the size the sticker is shown at; frames accumulate on it
         public required WriteableBitmap Picture;   // what the Image shows; written on the UI thread only
         public ImageSource? Still;                 // what the Image showed before the frames took over
         public required Slot Slot;
         public int Generation;                     // the load this player belongs to
-        public int Scale = 1;                      // canvas pixels per pixel shown
         public int OutWidth, OutHeight;
         public int Index = -1;           // the frame last composited
         public DateTime Created = DateTime.UtcNow;
@@ -190,11 +190,13 @@ public static class AnimatedWebp
             // However many the file and the codec agree on; one of them may count a frame less.
             if (animation.Frames.Length != (int)decoder.FrameCount) animation.Frames = [.. animation.Frames[..(int)Math.Min(animation.Frames.Length, decoder.FrameCount)]];
 
-            // A sticker is shown at 150-200 px: a 320 px canvas is enough, and the rest is bytes that
-            // never reach the screen. The canvas keeps the file's own size for its frame rectangles.
+            // A sticker is shown at 150-200 px: decoding each frame already at that size (see
+            // Scaled) means the canvas is the shown size too, the decoder transfers a quarter
+            // of the bytes, and the separate sampling pass disappears.
             var scale = Math.Max(1, (int)Math.Ceiling(Math.Max(animation.Width, animation.Height) / 320.0));
             var outWidth = Math.Max(1, animation.Width / scale);
             var outHeight = Math.Max(1, animation.Height / scale);
+            animation = Scaled(animation, outWidth, outHeight);
 
             // Room is made here, right before the add and with no await in between: two stickers
             // finishing their setup together can't both pass an earlier check and overlap the cap.
@@ -210,7 +212,6 @@ public static class AnimatedWebp
                 Stream = stream,
                 Decoder = decoder,
                 Canvas = new byte[animation.Width * animation.Height * 4],
-                Scale = scale,
                 OutWidth = outWidth,
                 OutHeight = outHeight,
                 Picture = new WriteableBitmap(outWidth, outHeight),
@@ -383,11 +384,15 @@ public static class AnimatedWebp
 
                     var frame = await player.Decoder.GetFrameAsync((uint)index);
                     if (player.Stopped || token != player.WorkerToken) return;
-                    var data = await frame.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight, new BitmapTransform(),
+                    // Decoded already at the shown size: the transform scales the frame during
+                    // decode, so the pixels that arrive are the ones composited.
+                    var data = await frame.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight,
+                                                             new BitmapTransform { ScaledWidth = (uint)animation.Frames[index].Width, ScaledHeight = (uint)animation.Frames[index].Height },
                                                              ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
                     if (player.Stopped || token != player.WorkerToken) return;
                     Composite(player.Canvas, animation.Width, animation.Frames[index], data.DetachPixelData());
-                    Downsample(player, output[writeIndex]);
+                    // The canvas is already the shown size; the publish buffer snapshots it.
+                    Array.Copy(player.Canvas, output[writeIndex], player.Canvas.Length);
                     player.Index = index;
                     player.Errors = 0;
                 }
@@ -514,27 +519,24 @@ public static class AnimatedWebp
     }
 
     /// <summary>
-    /// Samples the canvas down to the size the sticker is shown at, into the worker's buffer.
-    /// Done on the worker thread; a chat bubble shows 150-200 px, so a 320 px canvas crosses at
-    /// a quarter of the bytes, the canvas itself staying whole for the frames' own coordinates.
+    /// The animation in the size it is shown at: every frame's rectangle scaled into output
+    /// pixels, so frames are decoded already small and composited directly — no full-size
+    /// canvas and no sampling pass. Rounding can shift a rectangle's edge by a pixel; on a
+    /// 150 px sticker that is invisible, and the CPU and bytes saved are real.
     /// </summary>
-    private static void Downsample(Player player, byte[] output)
+    private static Animation Scaled(Animation animation, int outWidth, int outHeight)
     {
-        var (width, canvas) = (player.Animation.Width, player.Canvas);
-        var (outWidth, outHeight) = (player.OutWidth, player.OutHeight);
-        if (player.Scale == 1) { Array.Copy(canvas, output, canvas.Length); return; }
-        for (var y = 0; y < outHeight; y++)
+        var frames = new Frame[animation.Frames.Length];
+        for (var i = 0; i < frames.Length; i++)
         {
-            var from = y * player.Scale * width * 4;
-            var to = y * outWidth * 4;
-            for (var x = 0; x < outWidth; x++, to += 4, from += player.Scale * 4)
-            {
-                output[to] = canvas[from];
-                output[to + 1] = canvas[from + 1];
-                output[to + 2] = canvas[from + 2];
-                output[to + 3] = canvas[from + 3];
-            }
+            var f = animation.Frames[i];
+            var x = Math.Min(outWidth - 1, f.X * outWidth / animation.Width);
+            var y = Math.Min(outHeight - 1, f.Y * outHeight / animation.Height);
+            var w = Math.Max(1, Math.Min(outWidth - x, f.Width * outWidth / animation.Width));
+            var h = Math.Max(1, Math.Min(outHeight - y, f.Height * outHeight / animation.Height));
+            frames[i] = f with { X = x, Y = y, Width = w, Height = h };
         }
+        return new Animation { Width = outWidth, Height = outHeight, Frames = frames };
     }
 
     /// <summary>Copies a finished frame into the sticker's bitmap. UI thread only.</summary>
