@@ -1485,12 +1485,13 @@ fn heal_favorites_from_copy(ctx: &Ctx, db: &Store, m: &extract::Media) {
     }
 }
 
-pub(crate) const STICKERS_SYNCED: &str = "favorite_stickers_synced_v6";
+pub(crate) const STICKERS_SYNCED: &str = "favorite_stickers_synced_v7";
 
 /// Favourite stickers were dropped before the library patch; pull the app state once more
 /// so the ones starred earlier arrive too. Later changes come as they happen. v6: favourites
 /// are ordered by the mutation's star time and heal from chat copies, and a fresh full sync
-/// re-files the existing rows with both.
+/// re-files the existing rows with both. v7: the same replay now prints every contact update
+/// and removal, to date the entry of a contact whose name the phone's sync leaves out.
 fn resync_stickers_once(ctx: &Ctx, client: &Arc<Client>) {
     const FLAG: &str = STICKERS_SYNCED;
     if ctx.db().flag(FLAG) {
@@ -1934,6 +1935,17 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
             drop(db);
             ctx.chats_dirty.notify_one();
         }
+        Event::ContactRemoved(update) => {
+            // A removal is the other half of the contact sync, and it says nothing about who: it
+            // is logged with the mutation's own instant so a name that went missing can be dated.
+            info!(
+                "contact removed: jid={} at={:?} fallback={} full_sync={}",
+                update.jid.to_non_ad_string(),
+                update.action_timestamp.map(|t| t.as_secs()),
+                update.timestamp.as_secs(),
+                update.from_full_sync,
+            );
+        }
         Event::ClientOutdated(_) => ctx.status("error", Some("WhatsApp says this client version is outdated.".into())),
         Event::TemporaryBan(ban) => ctx.status("error", Some(format!("Temporarily banned by WhatsApp: {ban:?}"))),
         Event::ConnectFailure(fail) => ctx.status("error", Some(format!("Connection failed: {fail:?}"))),
@@ -2001,6 +2013,11 @@ fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
         let chat_id = db.canonical(&raw_chat);
         let sender = if source.is_from_me { String::new() } else { source.sender.to_non_ad_string() };
         if !source.is_from_me {
+            // Recon: a live message's push name is the only name a contact the phone's contact
+            // sync leaves out can get, so one line says whether the stanza still carries it.
+            if !info.push_name.is_empty() {
+                info!("push name from a live message: {} is {:?}", sender, info.push_name);
+            }
             db.set_push_name(&sender, &info.push_name);
         }
         if db.ensure_chat(&chat_id, source.is_group) {
