@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices.WindowsRuntime;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -13,28 +14,42 @@ namespace WhatsAppNative.Helpers;
 /// its own — a sub-rectangle of the canvas, not blended onto the last — so the picture is put
 /// together here: every frame is drawn onto one canvas following what the file asks for
 /// (blend or replace, and clear what the frame disposed of), and the canvas is what the Image
-/// shows. A few stickers animate at once (<see cref="Max"/>); the rest keep their first frame,
-/// so a chat full of them doesn't spend the window's time on stickers scrolled past.
-/// Losing the place is not losing the want: a sticker that makes room for a newer ask is paused
-/// (back to its still) and takes a free place again on its own, so none stays frozen on a
-/// random frame because somebody else wanted to play.
+/// shows.
+///
+/// Each playing sticker has a worker on a thread-pool thread that decodes frames, composites
+/// them and publishes them ahead of their time; the UI thread only copies a published frame
+/// into the sticker's bitmap when its time comes, so decoding never jitters the window. Frame
+/// times follow the file's own dwells on a fixed timeline, so a slow decode delays a frame
+/// instead of stretching the whole animation. A few stickers animate at once (<see cref="Max"/>);
+/// the rest keep their first frame. Losing the place is not losing the want: a sticker that
+/// makes room for a newer ask is paused (back to its still) and takes a free place again on
+/// its own, so none stays frozen on a random frame because somebody else wanted to play.
 /// </summary>
 public static class AnimatedWebp
 {
-    /// <summary>How many stickers may animate at the same time; the others show their first frame.</summary>
-    public const int Max = 6;
+    /// <summary>
+    /// How many stickers may animate at the same time; the others show their first frame.
+    /// Decoding happens off the UI thread, so this is about cores and memory, not window jank.
+    /// </summary>
+    public const int Max = 12;
 
     /// <summary>Failures (setting up or decoding a frame) before a sticker is left as a still.</summary>
     private const int MaxErrors = 3;
 
-    /// <summary>A frame decode taking this long counts as hung: its place is taken back.</summary>
+    /// <summary>A worker that publishes nothing for this long counts as hung: it is restarted.</summary>
     private static readonly TimeSpan WatchdogAfter = TimeSpan.FromSeconds(5);
+
+    /// <summary>A timeline this far behind is reset, so a stalled worker resyncs instead of bursting.</summary>
+    private static readonly TimeSpan ResyncAfter = TimeSpan.FromSeconds(1);
 
     /// <summary>A paused sticker whose Image left the tree without a word is dropped after this.</summary>
     private static readonly TimeSpan GhostGrace = TimeSpan.FromSeconds(3);
 
     /// <summary>Wait before retrying a failure: half a second, then a second, then give up.</summary>
     private static int Backoff(int errors) => 500 * (1 << (errors - 1));
+
+    /// <summary>A frame's dwell; browsers show anything up to 10 ms as 100 ms, and so do we.</summary>
+    private static int Dwell(int delay) => delay <= 10 ? 100 : delay;
 
     /// <summary>A frame's place on the canvas, its time, and how it goes on top of the last one.</summary>
     private sealed record Frame(int X, int Y, int Width, int Height, int Delay, bool Blend, bool Clear);
@@ -52,23 +67,32 @@ public static class AnimatedWebp
         public required Animation Animation;
         public required BitmapDecoder Decoder;
         public required IRandomAccessStream Stream;
-        public required byte[] Canvas;   // premultiplied BGRA, the size of the canvas
-        public required WriteableBitmap Picture;   // what the Image shows, written into each frame
-        public required byte[] Output;             // the canvas sampled down to it
+        public required byte[] Canvas;   // premultiplied BGRA, the size of the canvas; frames accumulate on it
+        public required WriteableBitmap Picture;   // what the Image shows; written on the UI thread only
         public ImageSource? Still;                 // what the Image showed before the frames took over
         public required Slot Slot;
         public int Generation;                     // the load this player belongs to
         public int Scale = 1;                      // canvas pixels per pixel shown
         public int OutWidth, OutHeight;
-        public int Index = -1;           // the frame on the canvas
+        public int Index = -1;           // the frame last composited
         public DateTime Created = DateTime.UtcNow;
-        public DateTime Due;
+        public DateTime Due;             // when the next prepared frame should appear (fixed timeline)
         public DateTime LastUsed;        // when a view last asked for it: the eviction order
         public int Errors;               // consecutive failures; a good frame resets them
-        public bool Busy;
-        public DateTime BusySince;
-        public int StepToken;            // bumped by the watchdog and by Stop: in-flight frames go stale
         public bool Stopped;
+
+        // Worker hand-off. The worker writes its own pair of buffers and publishes one under
+        // Gate; the UI copies a published buffer into Picture and releases Consumed, which is
+        // what paces the worker to one frame ahead.
+        public readonly object Gate = new();
+        public byte[]? Ready;            // newest published frame, sampled down to the shown size
+        public int ReadyFrame = -1;
+        public DateTime ReadyDue;
+        public readonly SemaphoreSlim Consumed = new(0, 1);
+        public CancellationTokenSource Cts = new();
+        public int WorkerToken;          // bumped by StartWorker and Stop: in-flight work goes stale
+        public DateTime LastPublish;
+        public int PresentedFrame = -1;  // UI thread only
     }
 
     /// <summary>
@@ -100,6 +124,7 @@ public static class AnimatedWebp
     private static readonly List<PausedWant> Paused = [];
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Image, Slot> Slots = new();
     private static DispatcherTimer? _ticker;
+    private static DispatcherQueue? _ui;   // captured on the UI thread; workers use it to call back
 
     /// <summary>Whether <paramref name="path"/> holds an animation at all (a cheap look at its header).</summary>
     public static bool LooksAnimated(string path)
@@ -144,13 +169,14 @@ public static class AnimatedWebp
     private static async Task<bool> StartAsync(Image image, string path, int generation, int errors)
     {
         var slot = Slots.GetOrCreateValue(image);
+        _ui ??= DispatcherQueue.GetForCurrentThread();
         IRandomAccessStream? stream = null;
         try
         {
             if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
             var now = DateTime.UtcNow;
             Prune(now);
-            var animation = Parse(File.ReadAllBytes(path));
+            var animation = Parse(await File.ReadAllBytesAsync(path));
             if (animation is null) return false;
             if (generation != slot.Generation) return false;
 
@@ -187,7 +213,6 @@ public static class AnimatedWebp
                 Scale = scale,
                 OutWidth = outWidth,
                 OutHeight = outHeight,
-                Output = new byte[outWidth * outHeight * 4],
                 Picture = new WriteableBitmap(outWidth, outHeight),
                 Still = image.Source,
                 Slot = slot,
@@ -197,8 +222,9 @@ public static class AnimatedWebp
             };
             Playing.Add(player);
             stream = null;   // the player owns it now
+            StartWorker(player);
             (_ticker ??= NewTicker()).Start();
-            return await Step(player, 0);   // the first frame at once, rather than an empty tile
+            return true;
         }
         catch (Exception e)
         {
@@ -266,7 +292,8 @@ public static class AnimatedWebp
     {
         Playing.Remove(player);
         player.Stopped = true;
-        player.StepToken++;   // an in-flight frame, if any, may no longer present
+        player.WorkerToken++;   // an in-flight worker frame is stale now
+        player.Cts.Cancel();    // wakes a worker parked on Consumed or on a backoff
         player.Stream.Dispose();
         // Back to the still the Image had before the frames took over, so a paused sticker looks
         // like a sticker and not like one frozen mid-animation — unless the Image moved on
@@ -279,6 +306,7 @@ public static class AnimatedWebp
     /// <summary>Leaves a sticker as a still for good (until a view asks again) and logs why.</summary>
     private static void GiveUp(Player player, string why)
     {
+        if (player.Stopped) return;   // a worker reporting late about a sticker already stopped
         AppLog.Write($"A sticker was left as a still ({why}): {player.Path}");
         RemovePaused(player.Target);
         Stop(player);
@@ -293,19 +321,132 @@ public static class AnimatedWebp
     /// </summary>
     private static void Prune(DateTime now)
     {
-        foreach (var player in Playing.ToArray())
+        for (var i = Playing.Count - 1; i >= 0; i--)
         {
+            var player = Playing[i];
             // A grace while its first frame is being decoded, before it is in the tree.
             var started = player.Index >= 0 || now - player.Created > TimeSpan.FromSeconds(3);
             if (started && !player.Target.IsLoaded) Pause(player, now);
         }
     }
 
+    /// <summary>
+    /// (Re)starts a player's worker: the thread-pool loop that decodes, composites and publishes
+    /// frames ahead of their time. Fresh buffers each time, so a worker being replaced can never
+    /// write into what its replacement reads.
+    /// </summary>
+    private static void StartWorker(Player player)
+    {
+        var token = ++player.WorkerToken;
+        player.Cts.Cancel();
+        player.Cts = new CancellationTokenSource();
+        while (player.Consumed.Wait(0)) { }   // drop releases nobody consumed
+        var output = new[] { new byte[player.OutWidth * player.OutHeight * 4], new byte[player.OutWidth * player.OutHeight * 4] };
+        lock (player.Gate)
+        {
+            player.Ready = null;
+            player.ReadyFrame = -1;
+            player.ReadyDue = default;
+        }
+        player.PresentedFrame = -1;
+        player.Due = DateTime.UtcNow;
+        player.LastPublish = DateTime.UtcNow;
+        _ = Task.Run(() => RunWorker(player, token, output));
+    }
+
+    /// <summary>
+    /// The player's worker, on a thread-pool thread: decodes each frame, draws it onto the
+    /// canvas, samples it down and publishes it ahead of its time. The UI thread only copies
+    /// published frames into the bitmap, so decoding never jitters the window. Paced by the
+    /// UI's presentation (one frame ahead), which is what keeps a slow decode from piling up.
+    /// </summary>
+    private static async Task RunWorker(Player player, int token, byte[][] output)
+    {
+        var cancel = player.Cts.Token;
+        var writeIndex = 0;
+        try
+        {
+            while (true)
+            {
+                if (player.Stopped || token != player.WorkerToken) return;
+                var animation = player.Animation;
+                var index = (player.Index + 1) % animation.Frames.Length;
+                try
+                {
+                    // What the frame before disposed of goes first: a cleared rectangle is left empty.
+                    if (player.Index >= 0 && animation.Frames[player.Index].Clear)
+                    {
+                        var gone = animation.Frames[player.Index];
+                        for (var y = 0; y < gone.Height; y++)
+                            Array.Clear(player.Canvas, ((gone.Y + y) * animation.Width + gone.X) * 4, gone.Width * 4);
+                    }
+
+                    var frame = await player.Decoder.GetFrameAsync((uint)index);
+                    if (player.Stopped || token != player.WorkerToken) return;
+                    var data = await frame.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight, new BitmapTransform(),
+                                                             ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+                    if (player.Stopped || token != player.WorkerToken) return;
+                    Composite(player.Canvas, animation.Width, animation.Frames[index], data.DetachPixelData());
+                    Downsample(player, output[writeIndex]);
+                    player.Index = index;
+                    player.Errors = 0;
+                }
+                catch (Exception e)
+                {
+                    // Stopped or replaced while decoding: not a failure, just late.
+                    if (player.Stopped || token != player.WorkerToken) return;
+                    // A bad frame is retried in place — the index doesn't advance — after a
+                    // backoff; a file that keeps failing is left as a still.
+                    player.Errors++;
+                    AppLog.Write($"A sticker frame failed ({player.Errors}/{MaxErrors}): {player.Path}", e);
+                    if (player.Errors >= MaxErrors)
+                    {
+                        _ui?.TryEnqueue(() => GiveUp(player, "too many bad frames"));
+                        return;
+                    }
+                    await Task.Delay(Backoff(player.Errors), cancel);
+                    continue;
+                }
+
+                // Publish ahead of the frame's time; the UI shows it when ReadyDue arrives. The
+                // timeline is fixed (each frame adds its own dwell), so decode time never
+                // stretches the animation; a worker that fell far behind resyncs instead of
+                // bursting through the backlog. Checked once more here: the composite above
+                // is synchronous, and a stop or restart may have landed during it.
+                if (player.Stopped || token != player.WorkerToken) return;
+                var now = DateTime.UtcNow;
+                if (player.Due < now - ResyncAfter) player.Due = now;
+                lock (player.Gate)
+                {
+                    player.Ready = output[writeIndex];
+                    player.ReadyFrame = index;
+                    player.ReadyDue = player.Due;
+                }
+                player.Due = player.Due.AddMilliseconds(Dwell(animation.Frames[index].Delay));
+                player.LastPublish = now;
+                writeIndex ^= 1;
+                await player.Consumed.WaitAsync(cancel);   // presented by the UI: one frame ahead, no more
+            }
+        }
+        catch (OperationCanceledException) { }   // stopped or replaced
+        catch (Exception e)
+        {
+            if (player.Stopped || token != player.WorkerToken) return;
+            AppLog.Write($"A sticker worker crashed: {player.Path}", e);
+            _ui?.TryEnqueue(() => GiveUp(player, "its worker crashed"));
+        }
+    }
+
     private static DispatcherTimer NewTicker()
     {
-        // Sticker frames dwell 50-100 ms: a 15 ms wake-up mostly found nothing to do.
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
-        timer.Tick += (_, _) => Tick();
+        // The UI only copies finished frames into bitmaps now, so a 15 ms wake-up is cheap; it
+        // also bounds how late a due frame is shown.
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(15) };
+        timer.Tick += (_, _) =>
+        {
+            try { Tick(); }
+            catch (Exception e) { AppLog.Write("The sticker ticker failed", e); }
+        };
         return timer;
     }
 
@@ -314,17 +455,42 @@ public static class AnimatedWebp
         var now = DateTime.UtcNow;
         Prune(now);
 
-        // A decode that never comes back would hold its place (and its Busy) forever: take the
-        // place back and count it as a failure, so the retry policy decides what happens next.
-        foreach (var player in Playing.ToArray())
+        for (var i = Playing.Count - 1; i >= 0; i--)
         {
-            if (!player.Busy || now - player.BusySince <= WatchdogAfter) continue;
-            player.StepToken++;   // whatever the hung frame brings back is stale now
-            player.Busy = false;
-            player.Errors++;
-            AppLog.Write($"A sticker frame hung for over {WatchdogAfter.TotalSeconds:0}s: {player.Path}");
-            if (player.Errors >= MaxErrors) GiveUp(player, "its frames hung");
-            else player.Due = now.AddMilliseconds(Backoff(player.Errors));
+            var player = Playing[i];
+
+            // A worker that stopped publishing would hold its place forever. A published frame
+            // still waiting for its time is not a hang — the worker is parked on purpose — and
+            // while the debugger is attached every await looks hung, so the watchdog sits out.
+            var waitingOnUi = false;
+            lock (player.Gate) { waitingOnUi = player.Ready is not null && player.ReadyFrame != player.PresentedFrame; }
+            if (!waitingOnUi && !System.Diagnostics.Debugger.IsAttached && now - player.LastPublish > WatchdogAfter)
+            {
+                player.Errors++;
+                AppLog.Write($"A sticker worker hung for over {WatchdogAfter.TotalSeconds:0}s: {player.Path}");
+                if (player.Errors >= MaxErrors) { GiveUp(player, "its worker hung"); continue; }
+                StartWorker(player);
+                continue;
+            }
+
+            // Show a published frame whose time has come. The copy runs outside the gate: the
+            // worker is parked on Consumed until this present releases it, so it cannot be
+            // writing the buffer being copied.
+            byte[]? buffer = null;
+            var frame = -1;
+            lock (player.Gate)
+            {
+                if (player.Ready is not null && player.ReadyFrame != player.PresentedFrame && now >= player.ReadyDue)
+                {
+                    buffer = player.Ready;
+                    frame = player.ReadyFrame;
+                }
+            }
+            if (buffer is null) continue;
+            Write(player.Picture, buffer, buffer.Length);
+            if (!ReferenceEquals(player.Target.Source, player.Picture)) player.Target.Source = player.Picture;
+            player.PresentedFrame = frame;
+            if (player.Consumed.CurrentCount == 0) player.Consumed.Release();
         }
 
         // Paused stickers take a free place on their own.
@@ -344,103 +510,34 @@ public static class AnimatedWebp
             _ = StartAsync(image, want.Path, Slots.GetOrCreateValue(image).Generation, want.Errors);
         }
 
-        foreach (var player in Playing.ToArray())
-        {
-            if (player.Busy || now < player.Due) continue;
-            _ = Step(player, (player.Index + 1) % player.Animation.Frames.Length);
-        }
-
         if (Playing.Count == 0 && Paused.Count == 0) _ticker?.Stop();
     }
 
-    /// <summary>Puts frame <paramref name="index"/> on the canvas and shows it.</summary>
-    private static async Task<bool> Step(Player player, int index)
-    {
-        var animation = player.Animation;
-        var token = ++player.StepToken;
-        player.Busy = true;
-        player.BusySince = DateTime.UtcNow;
-        try
-        {
-            // What the frame before disposed of goes first: a cleared rectangle is left empty.
-            if (player.Index >= 0 && animation.Frames[player.Index].Clear)
-            {
-                var gone = animation.Frames[player.Index];
-                for (var y = 0; y < gone.Height; y++)
-                    Array.Clear(player.Canvas, ((gone.Y + y) * animation.Width + gone.X) * 4, gone.Width * 4);
-            }
-
-            var frame = await player.Decoder.GetFrameAsync((uint)index);
-            if (Stale(player, token)) return false;
-            var data = await frame.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight, new BitmapTransform(),
-                                                     ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
-            if (Stale(player, token)) return false;
-            Composite(player.Canvas, animation.Width, animation.Frames[index], data.DetachPixelData());
-            player.Index = index;
-
-            Present(player);
-            player.Errors = 0;
-
-            var delay = animation.Frames[index].Delay;
-            player.Due = DateTime.UtcNow.AddMilliseconds(delay < 20 ? 100 : delay);
-            return true;
-        }
-        catch (Exception e)
-        {
-            // Stopped or superseded while decoding: not a failure, just late.
-            if (Stale(player, token)) return false;
-            // A bad frame is retried in place — the index doesn't advance, so the same frame is
-            // attempted again after a backoff; a file that keeps failing is left as a still.
-            player.Errors++;
-            AppLog.Write($"A sticker frame failed ({player.Errors}/{MaxErrors}): {player.Path}", e);
-            if (player.Errors >= MaxErrors) GiveUp(player, "too many bad frames");
-            else player.Due = DateTime.UtcNow.AddMilliseconds(Backoff(player.Errors));
-            return false;
-        }
-        finally
-        {
-            if (token == player.StepToken) player.Busy = false;
-        }
-    }
-
-    /// <summary>Whether this step may still touch its Image: not stopped, not replaced, not invalidated.</summary>
-    private static bool Stale(Player player, int token) =>
-        player.Stopped || token != player.StepToken || player.Generation != player.Slot.Generation;
-
     /// <summary>
-    /// Shows the canvas. One bitmap per sticker is kept and written into — a canvas-sized one per
-    /// frame was a megabyte of garbage sixteen times a second — and it is sampled down to the
-    /// sticker's size on screen first: a chat bubble shows 150-200 px, so a 320 px canvas crosses
-    /// at a quarter of the bytes, the canvas itself staying whole for the frames' own coordinates.
+    /// Samples the canvas down to the size the sticker is shown at, into the worker's buffer.
+    /// Done on the worker thread; a chat bubble shows 150-200 px, so a 320 px canvas crosses at
+    /// a quarter of the bytes, the canvas itself staying whole for the frames' own coordinates.
     /// </summary>
-    private static void Present(Player player)
+    private static void Downsample(Player player, byte[] output)
     {
         var (width, canvas) = (player.Animation.Width, player.Canvas);
-        var (outWidth, outHeight, output) = (player.OutWidth, player.OutHeight, player.Output);
-        if (player.Scale > 1)
+        var (outWidth, outHeight) = (player.OutWidth, player.OutHeight);
+        if (player.Scale == 1) { Array.Copy(canvas, output, canvas.Length); return; }
+        for (var y = 0; y < outHeight; y++)
         {
-            for (var y = 0; y < outHeight; y++)
+            var from = y * player.Scale * width * 4;
+            var to = y * outWidth * 4;
+            for (var x = 0; x < outWidth; x++, to += 4, from += player.Scale * 4)
             {
-                var from = y * player.Scale * width * 4;
-                var to = y * outWidth * 4;
-                for (var x = 0; x < outWidth; x++, to += 4, from += player.Scale * 4)
-                {
-                    output[to] = canvas[from];
-                    output[to + 1] = canvas[from + 1];
-                    output[to + 2] = canvas[from + 2];
-                    output[to + 3] = canvas[from + 3];
-                }
+                output[to] = canvas[from];
+                output[to + 1] = canvas[from + 1];
+                output[to + 2] = canvas[from + 2];
+                output[to + 3] = canvas[from + 3];
             }
         }
-        if (player.Scale == 1) Write(player.Picture, canvas, canvas.Length);
-        else
-        {
-            Write(player.Picture, output, output.Length);
-        }
-        // The same bitmap every frame; the Image is pointed at it once.
-        if (!ReferenceEquals(player.Target.Source, player.Picture)) player.Target.Source = player.Picture;
     }
 
+    /// <summary>Copies a finished frame into the sticker's bitmap. UI thread only.</summary>
     private static void Write(WriteableBitmap picture, byte[] pixels, int length)
     {
         using var buffer = picture.PixelBuffer.AsStream();
