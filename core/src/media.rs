@@ -227,7 +227,11 @@ async fn download(client: &Client, media: &Media) -> Result<Vec<u8>, ClientDownl
     let media_type = match media.media_type {
         "image" => MediaType::Image,
         "video" => MediaType::Video,
-        "audio" => MediaType::Audio,
+        // A sticker's sound is an audio file and is keyed as one: WhatsApp derives the decryption
+        // key from the kind, so filing it under the sticker's own kind (or falling through to a
+        // document) decrypts it to bytes whose hash is wrong — which is what "media_validation"
+        // in the log meant for every track before this.
+        "audio" | "sticker_audio" => MediaType::Audio,
         "sticker" => MediaType::Sticker,
         _ => MediaType::Document,
     };

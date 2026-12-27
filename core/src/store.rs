@@ -460,6 +460,9 @@ fn media_from_row(r: &rusqlite::Row) -> rusqlite::Result<(Media, String)> {
                 "video" => "video",
                 "audio" => "audio",
                 "sticker" => "sticker",
+                // A sticker's sound: its own kind, because the kind decides which key derives it
+                // and falling through to a document decrypted it to bytes that failed validation.
+                "sticker_audio" => "sticker_audio",
                 _ => "document",
             },
             direct_path: r.get(1)?,

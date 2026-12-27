@@ -283,6 +283,32 @@ public static class AnimatedWebp
     /// <summary>Whether <paramref name="image"/> is playing right now.</summary>
     public static bool IsPlaying(Image image) => Playing.Exists(p => ReferenceEquals(p.Target, image));
 
+    /// <summary>
+    /// Where a playing sticker is in its loop: the frame now shown and how long the loop takes.
+    /// A sticker with sound is timed to its own animation, so this is what the track follows —
+    /// starting with the frames, repeating with them, coming back to the frame it belongs to when
+    /// the two drift apart.
+    /// </summary>
+    public static bool TryGetFrame(Image image, out TimeSpan position, out TimeSpan period)
+    {
+        position = default;
+        period = default;
+        var player = Playing.Find(p => ReferenceEquals(p.Target, image));
+        if (player is null || player.PresentedFrame < 0) return false;
+        var frames = player.Animation.Frames;
+        var at = 0;
+        for (var i = 0; i < frames.Length; i++)
+        {
+            if (i == player.PresentedFrame) position = TimeSpan.FromMilliseconds(at);
+            at += Dwell(frames[i].Delay);
+        }
+        period = TimeSpan.FromMilliseconds(at);
+        return period > TimeSpan.Zero;
+    }
+
+    /// <summary>Each frame as it goes up, on the UI thread: the tick a sticker's sound waits for.</summary>
+    public static event Action<Image>? Presented;
+
     private static void StopFor(Image image)
     {
         var player = Playing.Find(p => ReferenceEquals(p.Target, image));
@@ -527,6 +553,7 @@ public static class AnimatedWebp
             if (!ReferenceEquals(player.Target.Source, player.Picture)) player.Target.Source = player.Picture;
             player.PresentedFrame = frame;
             if (player.Consumed.CurrentCount == 0) player.Consumed.Release();
+            Presented?.Invoke(player.Target);
         }
 
         // Paused stickers take a free place on their own.

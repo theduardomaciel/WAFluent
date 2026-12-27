@@ -1,8 +1,10 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Media.Imaging;
 using WhatsAppNative.Helpers;
+using WhatsAppNative.Services;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 
@@ -69,7 +71,7 @@ public sealed class StickerView : Grid
         BorderThickness = new Thickness(0),
         HorizontalAlignment = HorizontalAlignment.Left,
         VerticalAlignment = VerticalAlignment.Top,
-        Margin = new Thickness(2),
+        Margin = new Thickness(10, 10, 2, 2),
         Visibility = Visibility.Collapsed,
         Content = new FontIcon
         {
@@ -81,6 +83,13 @@ public sealed class StickerView : Grid
     };
     private MediaPlayer? _player;
     private bool _muted = true;
+    private bool _decoding;
+    /// <summary>
+    /// The one sticker allowed to be heard at a time. A chat is a row of stickers with sound and
+    /// playing all of them together is noise, so unmuting one silences whichever was speaking —
+    /// the button on that one goes back to the mute mark, which is what happened to it.
+    /// </summary>
+    private static WeakReference<StickerView>? _sounding;
 
     private bool _onScreen = true;
     private bool _hovered;
@@ -90,10 +99,15 @@ public sealed class StickerView : Grid
         Children.Add(_image);
         Children.Add(_sound);
         _sound.Click += (_, _) => Mute(!_muted);
-        Unloaded += (_, _) => { AnimatedWebp.Detach(_image); StopSound(); };
+        // The bubble behind opens the viewer on a tap and can start a drag: neither is meant for
+        // the button, so the press ends here.
+        _sound.Tapped += (_, e) => e.Handled = true;
+        _sound.DoubleTapped += (_, e) => e.Handled = true;
+        _sound.PointerPressed += (_, e) => e.Handled = true;
+        Unloaded += (_, _) => { AnimatedWebp.Presented -= Follow; AnimatedWebp.Detach(_image); StopSound(); };
         // A row can leave the list and come back (recycling, a re-template): when it does, it
         // asks for its animation again rather than keeping the still it was left with.
-        Loaded += (_, _) => Play();
+        Loaded += (_, _) => { Play(); AnimatedWebp.Presented -= Follow; AnimatedWebp.Presented += Follow; };
         // Scrolling one out of sight stops it and gives its place to a sticker still being looked
         // at: what counts as visible is the part of it inside the scroller's viewport, which the
         // window's height decides, not this element's own IsLoaded (which stays true once built).
@@ -134,29 +148,105 @@ public sealed class StickerView : Grid
     private void PlaySound()
     {
         if (_muted || AudioSource is not { Length: > 0 } file || !_onScreen) return;
-        if (_player is { } running)
+        Sole();
+        if (_player is null)
         {
-            // Returning to a row that never went away: carry on rather than start over.
-            if (running.Source is not null && running.CurrentState != MediaPlayerState.Paused) return;
+            // Looping: a track shorter than the animation rides it round.
+            _player = new MediaPlayer { IsLoopingEnabled = true };
+            // A sound that won't open leaves a log line instead of a button that does nothing.
+            _player.MediaFailed += (_, e) => AppLog.Write($"A sticker's sound would not play: {file} ({e.Error} {e.ExtendedErrorCode})");
         }
-        _player ??= new MediaPlayer();
-        _player.Source = MediaSource.CreateFromUri(new Uri(file));
+        if (_player.Source is not null)
+        {
+            _player.Play();
+            return;
+        }
+        // Windows on this PC has no Ogg/Opus decoder at all (a WAV opens, this doesn't), so the
+        // track is decoded to WAV first — the same way a voice note from the phone is played.
+        if (VoiceRecorder.DecodedCopy(file) is { } wav)
+        {
+            Start(wav);
+            return;
+        }
+        if (_decoding) return;
+        _decoding = true;
+        var ui = DispatcherQueue.GetForCurrentThread();
+        _ = Task.Run(() => VoiceRecorder.DecodeToWav(file)).ContinueWith(task =>
+        {
+            var decoded = task.Status == TaskStatus.RanToCompletion ? task.Result : null;
+            ui?.TryEnqueue(() =>
+            {
+                _decoding = false;
+                if (decoded is null)
+                {
+                    AppLog.Write($"A sticker's sound would not decode: {file}");
+                    return;
+                }
+                if (_muted || AudioSource != file) return;   // silenced or gone while it decoded
+                Start(decoded);
+            });
+        });
+    }
+
+    private void Start(string source)
+    {
+        if (_player is null) return;
+        _player.Source = MediaSource.CreateFromUri(new Uri(source));
         _player.Play();
+    }
+
+    /// <summary>
+    /// Keeps the sound on the frame it belongs to: a sticker's track is timed to its animation,
+    /// so it starts with the frames, repeats with the loop, and is nudged back when the two have
+    /// drifted. A track longer than the loop is cut where the loop ends.
+    /// </summary>
+    private void Follow(Image image)
+    {
+        if (!ReferenceEquals(image, _image) || _muted || _player is not { } player) return;
+        if (!AnimatedWebp.TryGetFrame(_image, out var position, out var period)) return;
+        var session = player.PlaybackSession;
+        if (session.PlaybackState is not (MediaPlaybackState.Playing or MediaPlaybackState.Buffering))
+        {
+            player.Play();   // the frames are running again: so is the sound
+            return;
+        }
+        var at = position;
+        var length = session.NaturalDuration;
+        if (length > TimeSpan.Zero && length < period) at = TimeSpan.FromTicks(position.Ticks % length.Ticks);
+        if ((session.Position - at).Duration() > TimeSpan.FromMilliseconds(120)) session.Position = at;
     }
 
     private void StopSound()
     {
         _player?.Pause();
         _player?.Source = null;
+        if (_sounding is { } previous && previous.TryGetTarget(out var other) && ReferenceEquals(other, this)) _sounding = null;
     }
 
     /// <summary>Silences the sticker or lets it be heard again, whichever the button now says.</summary>
     private void Mute(bool muted)
     {
         _muted = muted;
-        if ((_sound.Content as FontIcon) is { } icon) icon.Glyph = muted ? Glyphs.Mute : Glyphs.Volume;
-        if (muted) StopSound();
-        else PlaySound();
+        Silence(muted);
+        if (!muted) PlaySound();
+    }
+
+    /// <summary>Sets the button to match, and stops the track when it is now the silent one.</summary>
+    private void Silence(bool silent)
+    {
+        if ((_sound.Content as FontIcon) is { } icon) icon.Glyph = silent ? Glyphs.Mute : Glyphs.Volume;
+        if (silent) StopSound();
+    }
+
+    /// <summary>Takes the sound from whichever sticker had it, if that isn't this one.</summary>
+    private void Sole()
+    {
+        if (_sounding is { } previous && previous.TryGetTarget(out var other) && !ReferenceEquals(other, this))
+        {
+            other._muted = true;
+            other.Silence(silent: true);
+        }
+        _sounding = new WeakReference<StickerView>(this);
     }
 
     private static void OnSourceChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) =>
