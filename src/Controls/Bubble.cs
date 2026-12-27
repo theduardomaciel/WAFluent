@@ -58,8 +58,11 @@ public sealed partial class Bubble : ContentControl
 
         var radius = Helpers.Ui.IMessage ? Helpers.Ui.BubbleRadius : 8;
 
-        // Room for the tail on its side (anything past the bubble's edge would be clipped);
-        // every bubble keeps it so a run lines up.
+        // The body sits on the same edge as everything else in the conversation (a sticker, a
+        // photo): the control itself steps out by the gutter so the body lands flush, and the point
+        // fills the gutter beside it. Reserving the room inside the control instead (and leaving
+        // the control in place) pushed every bubble 8 px off the edge, which is what read as inset.
+        Margin = IsOutgoing ? new Thickness(0, 0, -TailWidth, 0) : new Thickness(-TailWidth, 0, 0, 0);
         chrome.Margin = IsOutgoing ? new Thickness(0, 0, TailWidth, 0) : new Thickness(TailWidth, 0, 0, 0);
         chrome.BorderThickness = Helpers.Ui.IMessage ? new Thickness(0) : new Thickness(0, 0, 0, 1);
         chrome.CornerRadius = !Tail ? new CornerRadius(radius)

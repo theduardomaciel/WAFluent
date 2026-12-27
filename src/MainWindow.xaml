@@ -2214,11 +2214,15 @@
 
                     <!-- Anchored to the bottom: older messages arriving above, or rows measuring
                          taller than guessed, don't move what you're reading. -->
-                    <ScrollViewer x:Name="MessagesScroller" Grid.Row="2" Padding="28,0,28,0" VerticalAnchorRatio="1"
+                    <!-- No horizontal padding on the scroller itself: its padding shrinks the viewport
+                         that clips, and the tail a bubble draws beside its body fell outside it. The
+                         28 px inset lives on the panel inside instead, so what is clipped is the pane's
+                         own edge and nothing else. -->
+                    <ScrollViewer x:Name="MessagesScroller" Grid.Row="2" Padding="0" VerticalAnchorRatio="1"
                                   Background="Transparent" ContextRequested="Conversation_ContextRequested"
                                   Visibility="{x:Bind ViewModel.HasSelection, Mode=OneWay}"
                                   ViewChanged="MessagesScroller_ViewChanged">
-                        <StackPanel Margin="0,8,0,12">
+                        <StackPanel Margin="28,8,28,12">
                             <!-- The very start of the conversation (nothing older exists): WhatsApp's encryption
                                  notice, and for a group its card (MainWindow.GroupInfo.cs). -->
                             <StackPanel Spacing="10" Margin="0,12,0,10"
