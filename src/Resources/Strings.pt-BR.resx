@@ -1456,6 +1456,9 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   <data name="text.thisGroup" xml:space="preserve">
     <value>“este grupo”</value>
   </data>
+  <data name="text.thisStickersSoundIsntOnThisPc" xml:space="preserve">
+    <value>O som desta figurinha não está neste PC. Ele toca no seu telefone.</value>
+  </data>
   <data name="text.thisIsAWhatsAppCallLink" xml:space="preserve">
     <value>Este é um link de chamada do WhatsApp. Entrar liga para quem estiver nele.</value>
   </data>

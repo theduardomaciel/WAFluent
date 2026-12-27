@@ -135,7 +135,7 @@ public sealed partial class MainViewModel : Observable
             // The track a sticker with sound carries comes with it, so asking for the sticker asks
             // for both and the mute button has something to play by the time it is drawn. A track
             // the store has no row for is not asked for again: that answer doesn't change.
-            if (m.ShowsStickerSound && m.StickerAudio is null) _core.DownloadMedia(chat.Id, m.SoundId);
+            if (m.IsAudioSticker && !m.StickerAudioMissing && m.StickerAudio is null) _core.DownloadMedia(chat.Id, m.SoundId);
         }
     }
 

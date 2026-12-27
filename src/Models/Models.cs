@@ -288,18 +288,12 @@ public sealed class Message : Observable
     /// The phone said this sticker carries a track, but this PC has none to play: a message stored
     /// before the track was read out of it wears the mark with no file behind it, so asking the
     /// store for the sound answers "no attachment" (see MainViewModel's media failure handler).
-    /// A button that presses and plays nothing is worse than no button, so this one isn't drawn.
+    /// The mark stays where WhatsApp puts it and says so — a warning, and a press that explains —
+    /// rather than a switch that does nothing and looks like the sticker's own fault.
     /// </summary>
-    public bool StickerAudioMissing
-    {
-        get => _stickerAudioMissing;
-        set { if (Set(ref _stickerAudioMissing, value)) Raise(nameof(ShowsStickerSound)); }
-    }
+    public bool StickerAudioMissing { get => _stickerAudioMissing; set => Set(ref _stickerAudioMissing, value); }
 
     private bool _stickerAudioMissing;
-
-    /// <summary>Whether the mute button is drawn: the phone sent a track, and there is one here.</summary>
-    public bool ShowsStickerSound => IsAudioSticker && !_stickerAudioMissing;
 
     /// <summary>
     /// A sticker's sound is filed by the core under the message's id plus this suffix, because an

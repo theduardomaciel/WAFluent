@@ -45,6 +45,21 @@ public sealed class StickerView : Grid
         set => SetValue(AudioProperty, value);
     }
 
+    public static readonly DependencyProperty AudioMissingProperty = DependencyProperty.Register(
+        nameof(AudioMissing), typeof(bool), typeof(StickerView), new PropertyMetadata(false, OnAudioMissingChanged));
+
+    /// <summary>
+    /// The phone sent this sticker with a track and this PC has no copy of it to play: a message
+    /// stored before the track was read out of it carries the mark with no file behind it. The
+    /// corner then wears a warning, and pressing it says why — a silence that reads as this app's
+    /// doing rather than as a sticker that was sent without sound.
+    /// </summary>
+    public bool AudioMissing
+    {
+        get => (bool)GetValue(AudioMissingProperty);
+        set => SetValue(AudioMissingProperty, value);
+    }
+
     public static readonly DependencyProperty AudioSourceProperty = DependencyProperty.Register(
         nameof(AudioSource), typeof(string), typeof(StickerView), new PropertyMetadata(null, OnAudioSourceChanged));
 
@@ -91,6 +106,8 @@ public sealed class StickerView : Grid
 
     private MediaPlayer? _player;
     private bool _muted = true;
+    /// <summary>No track to play at all (see <see cref="AudioMissing"/>): the mark is a warning.</summary>
+    private bool _missing;
     private bool _decoding;
     /// <summary>
     /// The one sticker allowed to be heard at a time. A chat is a row of stickers with sound and
@@ -110,7 +127,8 @@ public sealed class StickerView : Grid
         _sound.Resources["ButtonBackgroundPressed"] = SoundPressed;
         _sound.Resources["ButtonBorderBrushPointerOver"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         _sound.Resources["ButtonBorderBrushPressed"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        _sound.Click += (_, _) => Mute(!_muted);
+        // A warning is not a switch: there is nothing here to silence, and nothing to play.
+        _sound.Click += (_, _) => { if (!_missing) Mute(!_muted); };
         // The bubble behind opens the viewer on a tap and can start a drag: neither is meant for
         // the button, so the press ends here.
         _sound.Tapped += (_, e) => e.Handled = true;
@@ -256,8 +274,29 @@ public sealed class StickerView : Grid
     /// <summary>Sets the button to match, and stops the track when it is now the silent one.</summary>
     private void Silence(bool silent)
     {
-        if ((_sound.Content as FontIcon) is { } icon) icon.Glyph = silent ? Glyphs.Mute : Glyphs.Volume;
+        ShowMark(silent);
         if (silent) StopSound();
+    }
+
+    /// <summary>
+    /// The corner's mark: the warning while there is no track to play at all, otherwise the mute
+    /// or the speaker, whichever the sound is now doing.
+    /// </summary>
+    private void ShowMark(bool silent)
+    {
+        if ((_sound.Content as FontIcon) is { } icon)
+            icon.Glyph = _missing ? Glyphs.Warning : silent ? Glyphs.Mute : Glyphs.Volume;
+    }
+
+    /// <summary>
+    /// Turns the button into a warning that says why it does nothing, or back into the switch it
+    /// was: the words live on the button itself, since a sticker has no room for anything else.
+    /// </summary>
+    private void Missing(bool missing)
+    {
+        _missing = missing;
+        ShowMark(_muted);
+        ToolTipService.SetToolTip(_sound, missing ? Loc.T("text.thisStickersSoundIsntOnThisPc") : null);
     }
 
     /// <summary>Takes the sound from whichever sticker had it, if that isn't this one.</summary>
@@ -276,6 +315,9 @@ public sealed class StickerView : Grid
 
     private static void OnAudioChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) =>
         ((StickerView)d)._sound.Visibility = e.NewValue is true ? Visibility.Visible : Visibility.Collapsed;
+
+    private static void OnAudioMissingChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) =>
+        ((StickerView)d).Missing(e.NewValue is true);
 
     private static void OnAudioSourceChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) =>
         ((StickerView)d).PlaySound();
