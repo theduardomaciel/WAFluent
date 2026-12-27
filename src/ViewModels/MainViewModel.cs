@@ -1286,7 +1286,18 @@ public sealed partial class MainViewModel : Observable
     }
 
     /// <summary>Where the open chat's "unread messages" band is (-1: none).</summary>
-    public int UnreadDividerIndex => _selectedChat is null ? -1 : _selectedChat.Messages.ToList().FindIndex(m => m.IsUnreadDivider);
+    public int UnreadDividerIndex
+    {
+        get
+        {
+            // Asked once to choose the jump and again on every attempt it makes: a copy of the page
+            // per ask (ToList().FindIndex) was a few hundred messages read to find a marker.
+            if (_selectedChat is not { } chat) return -1;
+            for (var i = 0; i < chat.Messages.Count; i++)
+                if (chat.Messages[i].IsUnreadDivider) return i;
+            return -1;
+        }
+    }
 
     /// <summary>Sends a message that failed again (same pending bubble).</summary>
     public void RetrySend(Message message)
