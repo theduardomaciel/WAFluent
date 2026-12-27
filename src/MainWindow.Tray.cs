@@ -222,11 +222,11 @@ public sealed partial class MainWindow
 
     /// <summary>
     /// Like WhatsApp Desktop: a notification unless you're looking at that chat right now, and
-    /// never for muted chats (or with notifications off in Settings).
+    /// never for muted or archived chats (or with notifications off in Settings).
     /// </summary>
     private void Notify(Chat chat, Message m)
     {
-        if (!_ui.Notifications || chat.IsMuted) return;
+        if (!_ui.Notifications || chat.IsMuted || chat.IsArchived) return;
         if (_windowActive && !_hiddenToTray && ViewModel.SelectedChat == chat) return;
         var body = Helpers.Format.QuotePreview(m);
         if (chat.IsGroup && m.SenderName.Length > 0) body = $"{m.SenderName}: {body}";
