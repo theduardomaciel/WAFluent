@@ -1510,6 +1510,12 @@ fn resync_stickers_once(ctx: &Ctx, client: &Arc<Client>) {
         resync_sticker_collections(&client).await;
         ctx.db().set_flag(FLAG);
         info!("favourite stickers synced: {}", ctx.db().favorites().len());
+        // The same replay is the only way the app-state contacts come back, and it has been seen
+        // to start past the beginning of a collection, leaving the first stretch of it unapplied
+        // for good. One line with the tally makes a short replay a number to read, not a hunch:
+        // WhatsApp Web holds 314 of these for this account.
+        let (names, lids) = ctx.db().named_contacts();
+        info!("contacts after replay: {names} address-book names, {lids} of them under a LID");
     });
 }
 

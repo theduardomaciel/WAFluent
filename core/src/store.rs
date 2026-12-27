@@ -1562,6 +1562,17 @@ impl Store {
         self.db.query_row("SELECT COUNT(*) FROM chats WHERE pinned > 0", [], |r| r.get(0)).unwrap_or(0)
     }
 
+    /// How many address-book names are on file, and how many of those are filed under a LID:
+    /// the tally that says whether an app-state replay brought the whole contact collection.
+    pub fn named_contacts(&self) -> (u32, u32) {
+        let names = self.db.query_row("SELECT COUNT(*) FROM names WHERE full_name != ''", [], |r| r.get(0)).unwrap_or(0);
+        let lids = self
+            .db
+            .query_row("SELECT COUNT(*) FROM names WHERE full_name != '' AND jid LIKE '%@lid'", [], |r| r.get(0))
+            .unwrap_or(0);
+        (names, lids)
+    }
+
     /// Small key/value flags (one-time migrations).
     pub fn flag(&self, key: &str) -> bool {
         let _ = self.db.execute("CREATE TABLE IF NOT EXISTS flags(key TEXT PRIMARY KEY)", []);
