@@ -1685,10 +1685,10 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
     <value> (Você)</value>
   </data>
   <data name="text.youReceivedAViewOnce" xml:space="preserve">
-    <value>① Você recebeu {0} de visualização única. Para mais privacidade, só é possível abrir no celular.</value>
+    <value>① {0} de visualização única. Para mais privacidade, só é possível abrir no celular.</value>
   </data>
   <data name="text.youSentAViewOnce" xml:space="preserve">
-    <value>① Você enviou {0} de visualização única. Para mais privacidade, só é possível abrir no celular.</value>
+    <value>① {0} de visualização única. Para mais privacidade, só é possível abrir no celular.</value>
   </data>
   <data name="text.yourNewPinWillReplaceTheOldestOne" xml:space="preserve">
     <value>Seu novo fixado vai substituir o mais antigo.</value>

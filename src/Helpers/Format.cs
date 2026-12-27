@@ -107,7 +107,11 @@ public static class Format
         _ => Loc.T("text.message"),
     };
 
-    /// <summary>The noun a view-once message names itself with, in the user's language.</summary>
+    /// <summary>
+    /// The noun a view-once message names itself with, in the user's language. The warning puts it
+    /// in front ("Foto de visualização única"), so no article is needed and none of the agreement
+    /// that Portuguese would then demand of "uma foto" against "um vídeo".
+    /// </summary>
     private static string ViewOnceNoun(string noun) => noun switch
     {
         "video" => Loc.T("text.video"),
