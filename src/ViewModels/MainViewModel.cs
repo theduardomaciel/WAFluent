@@ -69,9 +69,20 @@ public sealed partial class MainViewModel : Observable
             }
             if (Find(chatId, messageId) is { } m) { m.MediaPath = path; m.MediaFailed = false; }
         };
-        core.MediaFailed += (chatId, messageId, _) =>
+        core.MediaFailed += (chatId, messageId, reason) =>
         {
-            if (messageId.EndsWith(Message.SoundSuffix)) return;
+            if (messageId.EndsWith(Message.SoundSuffix))
+            {
+                // "No attachment" is the store saying it has no row for this track at all, which
+                // is permanent: the message was stored before the track was read out of it, and a
+                // row is never written for a message afterwards. The sticker keeps its mark from
+                // the wrapper, so the button is taken away instead of left pressing into nothing.
+                // Any other reason (offline, a link that expired) may yet succeed on the next open.
+                if (reason == "no attachment"
+                    && Find(chatId, messageId[..^Message.SoundSuffix.Length]) is { } trackless)
+                    trackless.StickerAudioMissing = true;
+                return;
+            }
             if (Find(chatId, messageId) is { } m) m.MediaFailed = true;
         };
         core.ChatMediaReceived += OnChatMedia;
@@ -122,8 +133,9 @@ public sealed partial class MainViewModel : Observable
             if (m.HasMedia && m.MediaPath is null && !m.MediaFailed && m.AutoDownloads)
                 _core.DownloadMedia(chat.Id, m.Id);
             // The track a sticker with sound carries comes with it, so asking for the sticker asks
-            // for both and the mute button has something to play by the time it is drawn.
-            if (m.IsAudioSticker && m.StickerAudio is null) _core.DownloadMedia(chat.Id, m.SoundId);
+            // for both and the mute button has something to play by the time it is drawn. A track
+            // the store has no row for is not asked for again: that answer doesn't change.
+            if (m.ShowsStickerSound && m.StickerAudio is null) _core.DownloadMedia(chat.Id, m.SoundId);
         }
     }
 

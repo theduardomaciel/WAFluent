@@ -493,7 +493,7 @@
                                               CanDrag="True" DragStarting="Media_DragStarting"
                                               ContextRequested="Message_ContextRequested">
                                             <ProgressRing Width="28" Height="28" IsActive="{x:Bind IsMediaLoading, Mode=OneWay}" />
-                                            <controls:StickerView Source="{x:Bind MediaPath, Mode=OneWay}" Audio="{x:Bind IsAudioSticker}"
+                                            <controls:StickerView Source="{x:Bind MediaPath, Mode=OneWay}" Audio="{x:Bind ShowsStickerSound, Mode=OneWay}"
                                                                   AudioSource="{x:Bind StickerAudio, Mode=OneWay}" />
                                             <!-- A sticker whose file couldn't be fetched: a ghost circle with a download
                                                  glyph, like the phone's; the tile's tap already retries the download. -->

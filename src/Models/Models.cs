@@ -273,11 +273,33 @@ public sealed class Message : Observable
     public string? StickerAudio
     {
         get => _stickerAudio;
-        set { if (Set(ref _stickerAudio, value)) Raise(nameof(HasStickerAudio)); }
+        set
+        {
+            if (!Set(ref _stickerAudio, value)) return;
+            if (value is not null) StickerAudioMissing = false;   // it arrived, after all
+            Raise(nameof(HasStickerAudio));
+        }
     }
 
     private string? _stickerAudio;
     public bool HasStickerAudio => _stickerAudio is not null;
+
+    /// <summary>
+    /// The phone said this sticker carries a track, but this PC has none to play: a message stored
+    /// before the track was read out of it wears the mark with no file behind it, so asking the
+    /// store for the sound answers "no attachment" (see MainViewModel's media failure handler).
+    /// A button that presses and plays nothing is worse than no button, so this one isn't drawn.
+    /// </summary>
+    public bool StickerAudioMissing
+    {
+        get => _stickerAudioMissing;
+        set { if (Set(ref _stickerAudioMissing, value)) Raise(nameof(ShowsStickerSound)); }
+    }
+
+    private bool _stickerAudioMissing;
+
+    /// <summary>Whether the mute button is drawn: the phone sent a track, and there is one here.</summary>
+    public bool ShowsStickerSound => IsAudioSticker && !_stickerAudioMissing;
 
     /// <summary>
     /// A sticker's sound is filed by the core under the message's id plus this suffix, because an
