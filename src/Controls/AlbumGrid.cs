@@ -140,15 +140,11 @@ public sealed partial class AlbumGrid : Grid
         Children.Add(tile);
     }
 
-    /// <summary>The picture (preview until downloaded), a play button on videos, "+N" on the last.</summary>
+    /// <summary>The picture, a play button on videos, "+N" on the last.</summary>
     private static void Fill(Grid tile, Message item, int more)
     {
         tile.Children.Clear();
-        ImageSource? picture = item.MediaPath is { } path && item.Kind == MessageKind.Image && File.Exists(path)
-            ? new BitmapImage(new Uri(path)) { DecodePixelWidth = 400 }
-            : Ui.Thumb(item.Thumb);
-        if (picture is not null)
-            tile.Children.Add(new Border { Background = new ImageBrush { ImageSource = picture, Stretch = Stretch.UniformToFill } });
+        Picture(tile, item, 400);
         if (item.IsMediaLoading && item.Kind == MessageKind.Image)
             tile.Children.Add(new ProgressRing { Width = 26, Height = 26, IsActive = true });
         if (item.Kind == MessageKind.Video)
@@ -176,6 +172,39 @@ public sealed partial class AlbumGrid : Grid
                 VerticalAlignment = VerticalAlignment.Center,
             });
         }
+    }
+
+    /// <summary>
+    /// The tile's picture, as its bottom layer: a photo's own file once it's downloaded, the
+    /// sender's preview until then, and — for a video sent with no preview, as most arrive — a
+    /// frame of the video's file once it's here. That one is a disk read, so it lands a moment
+    /// later; the tile shows its play button until it does.
+    /// </summary>
+    public static void Picture(Grid tile, Message item, int decodeWidth)
+    {
+        if (PictureOf(item, decodeWidth) is { } picture) Put(tile, picture);
+        else if (item.Kind == MessageKind.Video && item.MediaPath is { } video && File.Exists(video)) _ = PosterLaterAsync(tile, video);
+    }
+
+    private static ImageSource? PictureOf(Message item, int decodeWidth)
+    {
+        if (item.MediaPath is { } path && item.Kind == MessageKind.Image && File.Exists(path))
+            return new BitmapImage(new Uri(path)) { DecodePixelWidth = decodeWidth };
+        if (Ui.Thumb(item.Thumb) is { } preview) return preview;
+        return item.Kind == MessageKind.Video && item.MediaPath is { } video && File.Exists(video) ? VideoPoster.Cached(video) : null;
+    }
+
+    private static void Put(Grid tile, ImageSource picture) =>
+        tile.Children.Insert(0, new Border { Background = new ImageBrush { ImageSource = picture, Stretch = Stretch.UniformToFill } });
+
+    /// <summary>The tile already shows a picture: its first layer is one, whatever else it holds.</summary>
+    private static bool HasPicture(Grid tile) => tile.Children.FirstOrDefault() is Border { Background: ImageBrush };
+
+    private static async Task PosterLaterAsync(Grid tile, string video)
+    {
+        if (await VideoPoster.GetAsync(video) is not { } poster) return;
+        // The tile may have been drawn again meanwhile — the download landed, the theme changed.
+        if (!HasPicture(tile)) Put(tile, poster);
     }
 
     private void Item_PropertyChanged(object? sender, PropertyChangedEventArgs e)

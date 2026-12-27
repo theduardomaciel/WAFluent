@@ -189,8 +189,12 @@ public sealed partial class MainWindow
     /// <summary>Scale/position of the full picture plus the part of it that shows (in its own coordinates).</summary>
     private readonly record struct Pose(float Scale, Vector3 Translation, Vector2 ClipOffset, Vector2 ClipSize, float Radius);
 
-    /// <summary>How the full picture (laid out at <paramref name="full"/>) looks as its bubble.</summary>
-    private static Pose BubblePose(Rect bubble, Rect full, bool cropped)
+    /// <summary>
+    /// How the full picture (laid out at <paramref name="full"/>) looks as its bubble. The corners
+    /// are the bubble's own where it has some (a group's cell, a video's): they are given in the
+    /// picture's coordinates, so they shrink with it.
+    /// </summary>
+    private static Pose BubblePose(Rect bubble, Rect full, bool cropped, double corner = BubbleCornerRadius)
     {
         var fill = Math.Max(bubble.Width / full.Width, bubble.Height / full.Height);   // UniformToFill
         var fit = Math.Min(bubble.Width / full.Width, bubble.Height / full.Height);    // Uniform
@@ -198,7 +202,7 @@ public sealed partial class MainWindow
         var clip = cropped ? new Vector2((float)(bubble.Width / s), (float)(bubble.Height / s))
                            : new Vector2((float)full.Width, (float)full.Height);
         var offset = new Vector2(((float)full.Width - clip.X) / 2, ((float)full.Height - clip.Y) / 2);   // centred crop
-        return new((float)s, Offset(bubble, full), offset, clip, cropped ? BubbleCornerRadius / (float)s : 0);
+        return new((float)s, Offset(bubble, full), offset, clip, cropped ? (float)(corner / s) : 0);
     }
 
     private static Pose FullPose(Rect full) =>

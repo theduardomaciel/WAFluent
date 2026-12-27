@@ -105,7 +105,13 @@ public sealed partial class MainWindow
 
     // ───── The flight, as the photos' (MainWindow.Lightbox.cs) ─────
 
-    /// <summary>The video grows out of (or shrinks back into) its bubble; the bar fades after.</summary>
+    /// <summary>
+    /// The video grows out of (or shrinks back into) its tile, cropped as the tile shows it: the
+    /// whole frame is scaled to cover the tile, and a rounded window opens from the tile's crop of
+    /// it to the whole video. A tile crops every item of an album to its cell, so a video that
+    /// only scaled out of it showed its whole frame at once, over the cells around it — and a
+    /// video sent with no preview at all grew out of an empty rectangle. The bar fades after.
+    /// </summary>
     private void FlyVideo(FrameworkElement bubble, bool opening)
     {
         var full = BoundsIn(VideoPlayer, VideoViewer);
@@ -115,24 +121,38 @@ public sealed partial class MainWindow
             if (opening) PopVideo(true); else FinishCloseVideo();
             return;
         }
+
+        // The tile's own curve, taken as the roundest of its corners (a window has one radius;
+        // an album's outer corners are rounder than its inner ones).
+        var corner = bubble is Grid cell
+            ? Math.Max(Math.Max(cell.CornerRadius.TopLeft, cell.CornerRadius.TopRight),
+                       Math.Max(cell.CornerRadius.BottomLeft, cell.CornerRadius.BottomRight))
+            : BubbleCornerRadius;
+
+        bubble.Opacity = 0;   // the video has "left" its tile
+        VideoBar.Opacity = 0;
+
         ElementCompositionPreview.SetIsTranslationEnabled(VideoPlayer, true);
         var visual = ElementCompositionPreview.GetElementVisual(VideoPlayer);
+        // A finished flight stays bound to what it moved, so the next one would start where the
+        // last ended; the old ones come off first, and then this one's first pose goes in.
+        visual.StopAnimation("Scale");
+        visual.StopAnimation("Translation");
         visual.CenterPoint = new Vector3((float)full.Width / 2, (float)full.Height / 2, 0);
-        var scale = (float)Math.Max(from.Width / full.Width, from.Height / full.Height);
-        var small = new Vector3(scale, scale, 1);
-        var offset = Offset(from, full);
-
-        bubble.Opacity = 0;   // the video has "left" its bubble
-        VideoBar.Opacity = 0;
+        var clip = ClipOf(visual);
+        var tile = BubblePose(from, full, cropped: true, corner: corner);
         if (opening)
         {
-            visual.Scale = small;
-            visual.Properties.InsertVector3("Translation", offset);
+            visual.Scale = new Vector3(tile.Scale, tile.Scale, 1);
+            visual.Properties.InsertVector3("Translation", tile.Translation);
+            clip.Offset = tile.ClipOffset;
+            clip.Size = tile.ClipSize;
+            clip.CornerRadius = new Vector2(tile.Radius);
         }
+
         var c = visual.Compositor;
         var batch = c.CreateScopedBatch(CompositionBatchTypes.Animation);
-        visual.StartAnimation("Scale", opening ? Spring(c, Vector3.One) : Ease(c, small));
-        visual.StartAnimation("Translation", opening ? Spring(c, Vector3.Zero) : Ease(c, offset));
+        AnimateTo(visual, clip, opening ? FullPose(full) : tile, spring: opening);
         batch.End();
         batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
@@ -203,15 +223,19 @@ public sealed partial class MainWindow
     /// <summary>Rounded like the photos, square in full screen.</summary>
     private void RoundVideoCorners()
     {
-        var visual = ElementCompositionPreview.GetElementVisual(VideoPlayer);
-        var geometry = visual.Clip is CompositionGeometricClip { Geometry: CompositionRoundedRectangleGeometry g } ? g : null;
-        if (geometry is null)
-        {
-            geometry = visual.Compositor.CreateRoundedRectangleGeometry();
-            visual.Clip = visual.Compositor.CreateGeometricClip(geometry);
-        }
+        var geometry = ClipOf(ElementCompositionPreview.GetElementVisual(VideoPlayer));
+        geometry.Offset = Vector2.Zero;   // a flight leaves the window where it landed
         geometry.Size = new Vector2((float)VideoPlayer.Width, (float)VideoPlayer.Height);
         geometry.CornerRadius = new Vector2(_videoFullScreen ? 0 : CornerRadius);
+    }
+
+    /// <summary>The rounded rectangle the player draws within: its corners, and in a flight its crop window.</summary>
+    private static CompositionRoundedRectangleGeometry ClipOf(Visual visual)
+    {
+        if (visual.Clip is CompositionGeometricClip { Geometry: CompositionRoundedRectangleGeometry kept }) return kept;
+        var geometry = visual.Compositor.CreateRoundedRectangleGeometry();
+        visual.Clip = visual.Compositor.CreateGeometricClip(geometry);
+        return geometry;
     }
 
     private void SetVideoFullScreen(bool on)
