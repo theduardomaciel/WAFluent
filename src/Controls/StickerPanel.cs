@@ -47,6 +47,7 @@ public sealed partial class StickerPanel : Grid
     };
     private readonly Button _gifTab, _stickerTab;
     private readonly Dictionary<(string, string), Grid> _cells = new();
+    private readonly HashSet<(string, string)> _failed = new();
     private IReadOnlyList<StickerDto> _favorites = [], _stickers = [];
     private bool _showGifs;
 
@@ -113,6 +114,7 @@ public sealed partial class StickerPanel : Grid
     /// <summary>A sticker's file finished downloading.</summary>
     public void MediaArrived(string chatId, string messageId, string path)
     {
+        _failed.Remove((chatId, messageId));
         if (!_cells.Remove((chatId, messageId), out var cell)) return;
         cell.Children.Clear();
         cell.Children.Add(new Image { Source = new BitmapImage(new Uri(path)) { DecodePixelWidth = 180 }, Stretch = Stretch.Uniform });
@@ -121,6 +123,7 @@ public sealed partial class StickerPanel : Grid
     /// <summary>A sticker's file couldn't be fetched (expired on the server).</summary>
     public void MediaFailed(string chatId, string messageId)
     {
+        _failed.Add((chatId, messageId));
         if (!_cells.Remove((chatId, messageId), out var cell)) return;
         cell.Children.Clear();
         var glyph = StickerGlyph(22);
@@ -322,8 +325,18 @@ public sealed partial class StickerPanel : Grid
         Image? picture = null;
         if (item.Path is { Length: > 0 } path && File.Exists(path))
         {
+            _failed.Remove((item.ChatId, item.MessageId));
             picture = new Image { Source = new BitmapImage(new Uri(path)) { DecodePixelWidth = 180 }, Stretch = Stretch.Uniform };
             cell.Children.Add(picture);
+        }
+        else if (_failed.Contains((item.ChatId, item.MessageId)))
+        {
+            // Already failed this session: show the glyph instead of asking again on every rebuild.
+            var glyph = StickerGlyph(22);
+            glyph.Opacity = 0.35;
+            cell.Children.Add(glyph);
+            ToolTipService.SetToolTip(cell, Loc.T("text.couldntLoadThisSticker"));
+            _cells[(item.ChatId, item.MessageId)] = cell;
         }
         else
         {

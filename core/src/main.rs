@@ -1351,9 +1351,36 @@ fn favorite_sticker(ctx: &Ctx, client: &Arc<Client>, update: &whatsapp_rust::wac
         action.image_hash.is_some(),
         action.is_lottie,
     );
+    // A full sync replays a key's whole star/unstar history in one burst; applying every
+    // intermediate state makes the panel flicker, deletes files an earlier add just fetched
+    // and re-triggers every failed download on each FavoritesChanged. Collapse the burst to
+    // the last state per key.
+    lock(&STICKER_PENDING).insert(key, update.clone());
+    if !STICKER_DRAIN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let (ctx, client) = (ctx.clone(), Arc::clone(client));
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            STICKER_DRAIN.store(false, std::sync::atomic::Ordering::SeqCst);
+            let pending = std::mem::take(&mut *lock(&STICKER_PENDING));
+            for (key, update) in pending {
+                apply_favorite_sticker(&ctx, &client, &key, &update);
+            }
+        });
+    }
+}
+
+static STICKER_PENDING: std::sync::LazyLock<Mutex<HashMap<String, whatsapp_rust::wacore::types::events::FavoriteStickerUpdate>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static STICKER_DRAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn apply_favorite_sticker(ctx: &Ctx, client: &Arc<Client>, key: &str, update: &whatsapp_rust::wacore::types::events::FavoriteStickerUpdate) {
+    let action = &update.action;
     if action.is_favorite == Some(false) {
         // Un-starred on the phone (WA Web writes every change as a Set, so this is the remove).
-        ctx.db().remove_favorite(&key);
+        ctx.db().remove_favorite(key);
         info!("favourite sticker removed (full sync: {})", update.from_full_sync);
         ctx.send(Out::FavoritesChanged);
         return;
@@ -1363,8 +1390,8 @@ fn favorite_sticker(ctx: &Ctx, client: &Arc<Client>, update: &whatsapp_rust::wac
     // CDN fields (a live star omits them).
     use base64::Engine as _;
     let hash = base64::engine::general_purpose::STANDARD
-        .decode(&key)
-        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(&key))
+        .decode(key)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(key))
         .ok()
         .filter(|h| h.len() == 32);
     let build = |a: &wa::sync_action_value::StickerAction| -> Option<extract::Media> {
@@ -1396,12 +1423,12 @@ fn favorite_sticker(ctx: &Ctx, client: &Arc<Client>, update: &whatsapp_rust::wac
     };
     match media {
         Some(media) => {
-            ctx.db().set_favorite(&key, &media);
+            ctx.db().set_favorite(key, &media);
             if !media.direct_path.is_empty() {
                 // Fetched now, while its link is good: the panel is usually opened days later, and
                 // an app-state link that has expired is one the phone can't be asked to upload
                 // again (there's no message behind it).
-                let _ = ctx.media.send(media::Request { chat_id: store::FAVORITES.into(), message_id: key.clone(), force: false });
+                let _ = ctx.media.send(media::Request { chat_id: store::FAVORITES.into(), message_id: key.to_string(), force: false });
             }
             info!("favourite sticker added (full sync: {}, from {source})", update.from_full_sync);
         }
@@ -1411,7 +1438,7 @@ fn favorite_sticker(ctx: &Ctx, client: &Arc<Client>, update: &whatsapp_rust::wac
             // carries the media fields a live one omits, and the fetch then gets the file.
             // Full-sync events themselves never retrigger this, so a phone that omits the fields
             // everywhere cannot loop us.
-            ctx.db().set_favorite(&key, &extract::Media {
+            ctx.db().set_favorite(key, &extract::Media {
                 media_type: "sticker",
                 direct_path: String::new(),
                 media_key: Vec::new(),
