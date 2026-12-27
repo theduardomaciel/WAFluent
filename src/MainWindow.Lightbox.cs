@@ -25,6 +25,8 @@ public sealed partial class MainWindow
     private int _viewerIndex;
     private Message? _viewerOpenedFrom;        // the message whose bubble the viewer grew out of
     private FrameworkElement? _viewerSource;   // that bubble's picture element
+    private BitmapImage? _viewerBitmap;        // the still the viewer is showing — what flies
+    private int _viewerFlight;                 // the opening or closing under way; older ones ignore themselves
     private bool _viewerClosing;
 
     // ───────────── Open / close ─────────────
@@ -49,6 +51,7 @@ public sealed partial class MainWindow
         _viewerOpenedFrom = message;
         _viewerSource = source;
         _viewerClosing = false;
+        _viewerFlight++;
 
         EnsureViewerSetup();
         Lightbox.Visibility = Visibility.Visible;
@@ -62,7 +65,12 @@ public sealed partial class MainWindow
     {
         if (Lightbox.Visibility != Visibility.Visible || _viewerClosing) return;
         _viewerClosing = true;
+        _viewerFlight++;
         SetChrome(visible: false);
+
+        // An animated sticker's frames are not what flies back: take them off here, while the
+        // picture is still the one that grew out of the bubble, so it can go home the same way.
+        Helpers.AnimatedWebp.Detach(LightboxImage);
 
         var current = _viewerItems.Count > 0 ? _viewerItems[_viewerIndex] : null;
         var canFlyBack = current == _viewerOpenedFrom && _viewerSource is { IsLoaded: true }
@@ -79,7 +87,18 @@ public sealed partial class MainWindow
         LightboxImage.Source = null;   // release the full-size bitmap
         FlyImage.Source = null;
         if (_viewerSource is not null) _viewerSource.Opacity = 1;
-        ElementCompositionPreview.GetElementVisual(LightboxImage).Scale = Vector3.One;
+        // A finished animation is still bound to its property and goes on masking whatever is set
+        // on it afterwards — an off-centre scale from a fade, say, that every later picture would
+        // be shown at. Both are stopped here, and the base values put back.
+        var visual = ElementCompositionPreview.GetElementVisual(LightboxImage);
+        visual.StopAnimation("Scale");
+        visual.StopAnimation("Opacity");
+        visual.Scale = Vector3.One;
+        LightboxImage.Opacity = 0;   // the next open starts with the flying copy alone
+        var fly = ElementCompositionPreview.GetElementVisual(FlyImage);
+        fly.StopAnimation("Scale");
+        fly.StopAnimation("Translation");
+        _viewerBitmap = null;
         _viewerSource = null;
         _viewerClosing = false;
     }
@@ -103,6 +122,7 @@ public sealed partial class MainWindow
         // Full resolution here (bubbles decode small copies) so zooming stays sharp.
         AnimatedWebp.Detach(LightboxImage);   // the last sticker's frames stop when the viewer moves on
         var bitmap = new BitmapImage();
+        _viewerBitmap = bitmap;
         LightboxImage.Source = bitmap;
         LightboxScroller.ChangeView(0, 0, 1, disableAnimation: true);
 
@@ -121,15 +141,30 @@ public sealed partial class MainWindow
                 FlyIn(animateFrom, bitmap);
             }
             bitmap.ImageOpened += Opened;
-            bitmap.ImageFailed += (_, _) => LightboxImage.Opacity = 1;
+            bitmap.ImageFailed += (_, _) => Land();
         }
         else
         {
-            LightboxImage.Opacity = 1;
+            Land();
+            PlayStickerFrames(m, bitmap);
         }
         bitmap.UriSource = new Uri(m.MediaPath!);
-        // An animated sticker plays here too: once its still is up, the frames take over.
-        if (m.Kind == MessageKind.Sticker) _ = AnimatedWebp.AttachAsync(LightboxImage, m.MediaPath!);
+    }
+
+    /// <summary>The still takes over from the flying copy: opaque, in its own place.</summary>
+    private void Land() => LightboxImage.Opacity = 1;
+
+    /// <summary>
+    /// An animated sticker plays here too, but only once its still is where it belongs: the frames
+    /// take the Image's source over, and the still is what flies and what flies back, so attaching
+    /// them mid-flight would leave the picture that grew out of the bubble behind.
+    /// </summary>
+    private void PlayStickerFrames(Message m, BitmapImage bitmap)
+    {
+        // The viewer may have moved on (another picture, or closed) since the flight began.
+        if (_viewerClosing || m.Kind != MessageKind.Sticker || m.MediaPath is not { } path) return;
+        if (!ReferenceEquals(LightboxImage.Source, bitmap)) return;
+        _ = AnimatedWebp.AttachAsync(LightboxImage, path);
     }
 
     /// <summary>
@@ -177,7 +212,7 @@ public sealed partial class MainWindow
         var bubble = BoundsIn(from, Lightbox);
         if (full.Width < 1 || bubble.Width < 1 || _viewerClosing)
         {
-            LightboxImage.Opacity = 1;
+            Land();
             return;
         }
 
@@ -186,15 +221,18 @@ public sealed partial class MainWindow
         from.Opacity = 0;   // the picture has "left" its bubble
 
         var compositor = visual.Compositor;
+        var flight = _viewerFlight;
         var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
         AnimateTo(visual, clip, FullPose(full), spring: true);
         batch.End();
         batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
-            if (_viewerClosing) return;
-            LightboxImage.Opacity = 1;          // hand over to the zoomable picture
+            if (flight != _viewerFlight || _viewerClosing) return;
+            Land();                             // hand over to the zoomable picture
             FlyImage.Visibility = Visibility.Collapsed;
             // The bubble stays empty while its picture is out; FinishClose puts it back.
+            // A sticker's frames take over only now, with its still where the flight landed.
+            PlayStickerFrames(_viewerItems[_viewerIndex], bitmap);
         });
     }
 
@@ -203,7 +241,8 @@ public sealed partial class MainWindow
     {
         var full = BoundsIn(LightboxImage, Lightbox);
         var bubble = BoundsIn(to, Lightbox);
-        if (full.Width < 1 || LightboxImage.Source is not BitmapImage bitmap)
+        // The still, not whatever the Image shows: a sticker's frames are a bitmap of their own.
+        if (full.Width < 1 || _viewerBitmap is not { } bitmap)
         {
             FadeAway();
             return;
@@ -214,10 +253,15 @@ public sealed partial class MainWindow
         LightboxImage.Opacity = 0;
         to.Opacity = 0;
 
+        var flight = _viewerFlight;
         var batch = visual.Compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
         AnimateTo(visual, clip, BubblePose(bubble, full, cropped), spring: false);
         batch.End();
-        batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(FinishClose);
+        batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (flight != _viewerFlight) return;
+            FinishClose();
+        });
     }
 
     /// <summary>Shows FlyImage at the full picture's layout rect, set to <paramref name="pose"/>.</summary>
@@ -229,9 +273,21 @@ public sealed partial class MainWindow
         Canvas.SetLeft(FlyImage, full.X);
         Canvas.SetTop(FlyImage, full.Y);
         FlyImage.Visibility = Visibility.Visible;
+        FlyImage.Opacity = 1;
+        // The copy is laid out at this picture's size before the pose below is set: a Canvas keeps
+        // its child's last measured size until the next pass, and one flight's box outliving it
+        // drew the expanded picture at the *previous* picture's size, above the viewer, from the
+        // first frame of the animation on.
+        FlyImage.UpdateLayout();
 
         ElementCompositionPreview.SetIsTranslationEnabled(FlyImage, true);
         var visual = ElementCompositionPreview.GetElementVisual(FlyImage);
+        // A flight that has finished stays bound to the property it moved and keeps returning its
+        // own last value, so the next spring would start where the last one ended — at the
+        // viewer's size and place, showing the expanded picture before the animation began. The
+        // old flights are taken off first, and then the pose this one starts from is put in.
+        visual.StopAnimation("Scale");
+        visual.StopAnimation("Translation");
         visual.CenterPoint = new Vector3((float)full.Width / 2, (float)full.Height / 2, 0);
 
         var clip = visual.Compositor.CreateRoundedRectangleGeometry();
@@ -270,14 +326,14 @@ public sealed partial class MainWindow
         fade.InsertKeyFrame(1f, 0f);
         fade.Duration = TimeSpan.FromMilliseconds(180);
 
+        var flight = _viewerFlight;
         var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
         visual.StartAnimation("Scale", scale);
         visual.StartAnimation("Opacity", fade);
         batch.End();
         batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
-            visual.StopAnimation("Opacity");
-            visual.Opacity = 1;
+            if (flight != _viewerFlight) return;
             FinishClose();
         });
     }
