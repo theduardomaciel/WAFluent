@@ -7,13 +7,20 @@ publish = false
 
 [dependencies]
 # Defaults minus "simd" (nightly-only portable_simd) and "signal" (we shut down on stdin EOF),
-# plus "voip-mlow": calls, with the pure-Rust voice codec (calls.rs).
-whatsapp-rust = { version = "0.7", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "tokio-native", "ureq-client", "voip-mlow"] }
+# plus the call stack: "voip-mlow" (pure-Rust voice codec, calls.rs) and "voip-relay-native"
+# (the relay media transport — DTLS/SCTP over UDP; 0.7.0 built it unconditionally, 0.9.0 gates
+# it behind this feature, and without it outgoing calls die at media setup with "noAnswer").
+# "ring" stays: 0.9.0's transport only carries a TLS crypto provider behind it (0.7.0 installed
+# one unconditionally), and without it the connection retries forever. "sqlite-storage-bundled"
+# compiles SQLite from source (no system sqlite3.lib here); it needs rusqlite on the same
+# libsqlite3-sys line (below).
+whatsapp-rust = { version = "0.9", default-features = false, features = ["sqlite-storage-bundled", "tokio-transport", "tokio-runtime", "tokio-native", "ureq-client", "voip-mlow", "voip-relay-native", "ring"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std", "io-util", "sync", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Must stay on the libsqlite3-sys line whatsapp-rust bundles (0.37 -> rusqlite 0.39).
-rusqlite = "0.39"
+# On the libsqlite3-sys line whatsapp-rust 0.9 bundles (0.40 -> rusqlite 0.42): cargo allows only
+# one crate linking sqlite3, so this must move together with "sqlite-storage-bundled" above.
+rusqlite = "0.42"
 # Same major as whatsapp-rust's HTTP client; used to download profile pictures.
 ureq = "3"
 log = "0.4"
@@ -23,6 +30,8 @@ phonenumber = "0.3"
 sha2 = { version = "0.11", default-features = false }
 # Poll secrets (already in whatsapp-rust's tree).
 getrandom = "0.4"
+# Chat export timestamps (wacore no longer re-exports chrono).
+chrono = "0.4"
 # Calls: the channels whatsapp-rust's voip takes sound through, and base64 for the frames
 # that cross the pipe to the app (both already in its tree).
 async-channel = "2"
@@ -44,7 +53,7 @@ lto = "thin"
 codegen-units = 4
 strip = true
 
-# whatsapp-rust 0.7.0 with one addition: favourite-sticker app-state mutations reach the
+# whatsapp-rust 0.9.0 with the WAFluent patch: favourite-sticker app-state mutations reach the
 # app (vendor/whatsapp-rust/src/wafluent_hooks.rs). See vendor/README.md.
 [patch.crates-io]
 whatsapp-rust = { path = "vendor/whatsapp-rust" }

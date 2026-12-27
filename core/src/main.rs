@@ -296,7 +296,7 @@ async fn run(dir: PathBuf) {
     avatars::retry_missing_once(&ctx);
 
     let session = dir.join("whatsapp.db");
-    let backend = match SqliteStore::new(&session.to_string_lossy()).await {
+    let backend = match SqliteStore::open(&session.to_string_lossy()).await {
         Ok(b) => b,
         Err(e) => {
             ctx.status("error", Some(format!("Session store: {e}")));
@@ -311,11 +311,12 @@ async fn run(dir: PathBuf) {
         .with_os("Windows")
         .with_platform_type(wa::device_props::PlatformType::UWP)
         .with_require_full_sync(true)
-        .with_history_sync_config(wa::device_props::HistorySyncConfig {
-            full_sync_days_limit: Some(365),
-            on_demand_ready: Some(true),
-            complete_on_demand_ready: Some(true),
-            ..whatsapp_rust::wacore::store::device::default_history_sync_config()
+        .with_history_sync_config({
+            let mut config = whatsapp_rust::wacore::store::device::default_history_sync_config();
+            config.full_sync_days_limit = Some(365);
+            config.on_demand_ready = Some(true);
+            config.complete_on_demand_ready = Some(true);
+            config
         });
 
     let bot = Bot::builder()
@@ -745,15 +746,15 @@ async fn on_command(ctx: &Ctx, client: &Arc<Client>, cmd: Command) {
             });
         }
         Command::SendTyping { chat_id, state } => {
-            use whatsapp_rust::features::ChatStateType;
+            use whatsapp_rust::wacore::types::presence::ChatActivity;
             if ctx.db().is_me(&chat_id) {
                 return;   // nobody to tell in "Message yourself"
             }
             let Ok(jid) = chat_id.parse::<Jid>() else { return };
             let state = match state.as_str() {
-                "typing" => ChatStateType::Composing,
-                "recording" => ChatStateType::Recording,
-                _ => ChatStateType::Paused,
+                "typing" => ChatActivity::Typing,
+                "recording" => ChatActivity::RecordingAudio,
+                _ => ChatActivity::Idle,
             };
             let client = Arc::clone(client);
             tokio::spawn(async move {
@@ -913,7 +914,7 @@ async fn on_command(ctx: &Ctx, client: &Arc<Client>, cmd: Command) {
             }
         }
         Command::Logout => {
-            client.logout().await;
+            let _ = client.logout().await;
             forget_everything(ctx);
         }
     }
@@ -925,9 +926,9 @@ pub(crate) fn name_group(ctx: &Ctx, client: &Arc<Client>, chat_id: String) {
     let (ctx, client) = (ctx.clone(), client.clone());
     tokio::spawn(async move {
         let Ok(jid) = chat_id.parse::<Jid>() else { return };
-        match client.groups().get_metadata(&jid).await {
-            Ok(meta) if !meta.subject.is_empty() => {
-                ctx.db().set_chat_name(&chat_id, &meta.subject);
+        match client.groups().fetch_metadata(&jid).await {
+            Ok(meta) if meta.subject.as_deref().is_some_and(|s| !s.is_empty()) => {
+                ctx.db().set_chat_name(&chat_id, meta.subject.as_deref().unwrap_or(""));
                 send_chat(&ctx, &chat_id);
             }
             Ok(_) => {}
@@ -944,7 +945,7 @@ pub(crate) async fn refresh_group(ctx: &Ctx, client: &Arc<Client>, chat_id: Stri
 
 async fn group_members(ctx: &Ctx, client: &Arc<Client>, chat_id: String) {
     let Ok(jid) = chat_id.parse::<Jid>() else { return };
-    let meta = match client.groups().get_metadata(&jid).await {
+    let meta = match client.groups().fetch_metadata(&jid).await {
         Ok(meta) => meta,
         Err(e) => {
             warn!("members of {chat_id}: {e}");
@@ -976,8 +977,8 @@ async fn group_members(ctx: &Ctx, client: &Arc<Client>, chat_id: String) {
         }
     };
     ctx.send(Out::GroupInfo { chat_id: chat_id.clone(), info });
-    if !meta.subject.is_empty() && ctx.db().group_is_nameless(&chat_id) {
-        ctx.db().set_chat_name(&chat_id, &meta.subject);
+    if meta.subject.as_deref().is_some_and(|s| !s.is_empty()) && ctx.db().group_is_nameless(&chat_id) {
+        ctx.db().set_chat_name(&chat_id, meta.subject.as_deref().unwrap_or(""));
         send_chat(ctx, &chat_id);
     }
     let members = {
@@ -1053,9 +1054,10 @@ async fn send_text(
         message
     } else {
         let mut message = message;
-        let mut ext = message.extended_text_message.as_option().cloned().unwrap_or_else(|| wa::message::ExtendedTextMessage {
-            text: Some(text.clone()),
-            ..Default::default()
+        let mut ext = message.extended_text_message.as_option().cloned().unwrap_or_else(|| {
+            let mut ext = wa::message::ExtendedTextMessage::default();
+            ext.text = Some(text.clone());
+            ext
         });
         if !mentions.is_empty() {
             let mut context = ext.context_info.as_option().cloned().unwrap_or_default();
@@ -1093,7 +1095,7 @@ async fn send_text(
     let (dto, chat) = {
         let db = ctx.db();
         let stored = StoredMessage {
-            id: sent.message_id,
+            id: sent.message_id.to_string(),
             from_me: true,
             sender: String::new(),
             push_name: String::new(),
@@ -1446,13 +1448,15 @@ async fn react(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_id: Str
     } else {
         Some(target.sender.clone())
     };
-    let key = wa::MessageKey {
-        remote_jid: Some(chat_id.clone()),
-        from_me: Some(target.from_me),
-        id: Some(message_id.clone()),
-        participant,
+    let key = {
+        let mut key = wa::MessageKey::default();
+        key.remote_jid = Some(chat_id.clone());
+        key.from_me = Some(target.from_me);
+        key.id = Some(message_id.clone());
+        key.participant = participant;
+        key
     };
-    match client.send_reaction(jid, key, &emoji).await {
+    match client.send_reaction_raw(jid, key, &emoji).await {
         Ok(_) => ctx.db().set_reaction(&chat_id, &message_id, "me", &emoji, store::unix_now() * 1000),
         Err(e) => warn!("reaction in {chat_id} failed: {e}"),
     }
@@ -1583,7 +1587,7 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
             ctx.status("connecting", None);
         }
         Event::IncomingCall(call) => calls::signal(ctx, client, call).await,
-        Event::MissedCall(missed) => calls::missed(ctx, client, &missed.from, &missed.call_id, missed.timestamp.timestamp()).await,
+        Event::MissedCall(missed) => calls::missed(ctx, client, &missed.from, &missed.call_id, missed.timestamp.as_secs()).await,
         Event::CallEndedElsewhere(ended) => calls::elsewhere(ctx, &ended.call_id),
         Event::LoggedOut(_) => forget_everything(ctx),
         // Something about your channels changed on another device (followed, left, muted): the lists are read again.
@@ -1597,7 +1601,7 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
             channels::counts(ctx, &update.newsletter_jid.to_string(), &changes);
         }
         Event::ChatPresence(update) => {
-            use whatsapp_rust::wacore::types::presence::{ChatPresence, ChatPresenceMedia};
+            use whatsapp_rust::wacore::types::presence::ChatActivity;
             // Your own typing (in "Message yourself", or echoed from your other devices) isn't shown.
             if update.source.is_from_me
                 || ctx.db().is_me(&update.source.sender.to_non_ad_string())
@@ -1611,16 +1615,16 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
                 let who = if update.source.is_group { db.person_name(&update.source.sender.to_non_ad_string(), "") } else { String::new() };
                 (chat_id, who)
             };
-            let state = match (&update.state, &update.media) {
-                (ChatPresence::Composing, ChatPresenceMedia::Audio) => "recording",
-                (ChatPresence::Composing, _) => "typing",
+            let state = match update.state {
+                ChatActivity::RecordingAudio => "recording",
+                ChatActivity::Typing => "typing",
                 _ => "paused",
             };
             ctx.send(Out::Typing { chat_id, who, state });
         }
         Event::Presence(update) => {
             let chat_id = ctx.db().canonical(&update.from.to_non_ad_string());
-            ctx.send(Out::Presence { chat_id, online: !update.unavailable, last_seen: update.last_seen.map(|t| t.timestamp()) });
+            ctx.send(Out::Presence { chat_id, online: update.status == whatsapp_rust::wacore::types::presence::PresenceStatus::Available, last_seen: update.last_seen.map(|t| t.as_secs()) });
         }
         Event::PictureUpdate(update) => {
             let jid = update.jid.to_non_ad();
@@ -1671,13 +1675,13 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
         // Chat settings from the phone (app-state sync): pins, archive, mute.
         Event::PinUpdate(update) => {
             let pinned = update.action.pinned.unwrap_or(false);
-            let at = update.timestamp.timestamp();
+            let at = update.timestamp.as_secs();
             let taken = chat_setting_at(ctx, client, &update.jid, "pin", at, |db, id| db.set_pinned(id, if pinned { at } else { 0 })).await;
             info!("a chat's pin from the phone: pinned {pinned}, dated {at}, {}", if taken { "taken" } else { "older than what's known: left" });
         }
         Event::ArchiveUpdate(update) => {
             let archived = update.action.archived.unwrap_or(false);
-            chat_setting_at(ctx, client, &update.jid, "archive", update.timestamp.timestamp(), |db, id| db.set_archived(id, archived)).await;
+            chat_setting_at(ctx, client, &update.jid, "archive", update.timestamp.as_secs(), |db, id| db.set_archived(id, archived)).await;
         }
         Event::MuteUpdate(update) => {
             let end = match (update.action.muted.unwrap_or(false), update.action.mute_end_timestamp) {
@@ -1685,7 +1689,7 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
                 (true, Some(t)) if t > 0 => t / if t > 100_000_000_000 { 1000 } else { 1 },
                 (true, _) => -1,
             };
-            chat_setting_at(ctx, client, &update.jid, "mute", update.timestamp.timestamp(), |db, id| db.set_mute_end(id, end)).await;
+            chat_setting_at(ctx, client, &update.jid, "mute", update.timestamp.as_secs(), |db, id| db.set_mute_end(id, end)).await;
         }
         Event::StarUpdate(update) => {
             let id = chat_for(ctx, client, &update.chat_jid).await;
@@ -1719,21 +1723,21 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
         }
         Event::GroupUpdate(update) => {
             use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction;
-            if let GroupNotificationAction::Subject { subject, .. } = &update.action
+            if let GroupNotificationAction::Subject { subject, .. } = &*update.action
                 && !subject.is_empty()
             {
                 let chat_id = ctx.db().canonical(&update.group_jid.to_non_ad_string());
                 ctx.db().set_chat_name(&chat_id, subject);
                 send_chat(ctx, &chat_id);
             }
-            if let GroupNotificationAction::Ephemeral { expiration, .. } = update.action {
+            if let GroupNotificationAction::Ephemeral { expiration, .. } = *update.action {
                 let chat_id = ctx.db().canonical(&update.group_jid.to_non_ad_string());
                 let who = match &update.participant {
                     Some(p) if ctx.db().is_me(&p.to_non_ad_string()) => "You".to_string(),
                     Some(p) => ctx.db().person_label(&p.to_non_ad_string(), update.notify.as_deref().unwrap_or("")),
                     None => "Someone".to_string(),
                 };
-                ephemeral_changed(ctx, &chat_id, expiration, &who, update.timestamp.timestamp());
+                ephemeral_changed(ctx, &chat_id, expiration, &who, update.timestamp.as_secs());
             }
         }
         Event::Receipt(receipt) => {
@@ -1756,11 +1760,12 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
                     // No participant: nothing to say who.
                 } else {
                 for id in &receipt.message_ids {
-                    db.set_receipt(&chat_id, id, &who, status, receipt.timestamp.timestamp());
+                    db.set_receipt(&chat_id, id, &who, status, receipt.timestamp.as_secs());
                 }
                 recorded = true;
                 }
-                let changed = db.upgrade_status(&chat_id, &receipt.message_ids, status);
+                let ids: Vec<String> = receipt.message_ids.iter().map(|id| id.to_string()).collect();
+                let changed = db.upgrade_status(&chat_id, &ids, status);
                 let chat = if changed.is_empty() { None } else { db.chat(&chat_id) };
                 (changed, chat)
             };
@@ -1768,7 +1773,7 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
                 ctx.statuses_dirty.notify_one();   // one more view
             }
             if recorded {
-                ctx.send(Out::ReceiptsChanged { chat_id: chat_id.clone(), message_ids: receipt.message_ids.clone() });
+                ctx.send(Out::ReceiptsChanged { chat_id: chat_id.clone(), message_ids: receipt.message_ids.iter().map(|id| id.to_string()).collect() });
             }
             if !changed.is_empty() {
                 ctx.send(Out::Receipt { chat_id, message_ids: changed, status });
@@ -1785,10 +1790,6 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
                 db.set_full_name(alt, name);
             }
             drop(db);
-            ctx.chats_dirty.notify_one();
-        }
-        Event::PushNameUpdate(update) => {
-            ctx.db().set_push_name(&update.jid.to_non_ad_string(), &update.new_push_name);
             ctx.chats_dirty.notify_one();
         }
         Event::ClientOutdated(_) => ctx.status("error", Some("WhatsApp says this client version is outdated.".into())),
@@ -1821,7 +1822,7 @@ fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
     if let Some(seconds) = extract::ephemeral_setting(message) {
         let chat_id = ctx.db().canonical(&raw_chat);
         let who = if source.is_from_me { "You".to_string() } else { ctx.db().person_label(&source.sender.to_non_ad_string(), &info.push_name) };
-        ephemeral_changed(ctx, &chat_id, seconds, &who, info.timestamp.timestamp());
+        ephemeral_changed(ctx, &chat_id, seconds, &who, info.timestamp.as_secs());
         return;
     }
     if let Some(control) = extract::control(message) {
@@ -1833,7 +1834,7 @@ fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
     if let Some((target, emoji)) = extract::reaction(message) {
         let reactor = if source.is_from_me { "me".to_string() } else { source.sender.to_non_ad_string() };
         let chat_id = ctx.db().canonical(&raw_chat);
-        ctx.db().set_reaction(&chat_id, &target, &reactor, &emoji, info.timestamp.timestamp_millis());
+        ctx.db().set_reaction(&chat_id, &target, &reactor, &emoji, info.timestamp.as_millis());
         send_reactions(ctx, chat_id, target);
         return;
     }
@@ -1867,8 +1868,8 @@ fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
             id: info.id.to_string(),
             from_me: source.is_from_me,
             sender,
-            push_name: info.push_name.clone(),
-            ts: info.timestamp.timestamp(),
+            push_name: info.push_name.to_string(),
+            ts: info.timestamp.as_secs(),
             kind: content.kind.to_string(),
             text: content.text,
             file_name: content.file_name,
@@ -2320,15 +2321,15 @@ async fn poll_vote(ctx: &Ctx, client: &Arc<Client>, info: &MessageInfo, vote: ex
         warn!("vote for unknown poll {chat_id}/{}", vote.poll_id);
         return;
     };
-    let late = whatsapp_rust::wacore::time::now_millis() - if vote.ts > 0 { vote.ts } else { info.timestamp.timestamp_millis() };
+    let late = whatsapp_rust::wacore::time::now_millis() - if vote.ts > 0 { vote.ts } else { info.timestamp.as_millis() };
     info!("vote on {chat_id}/{} from {} (from me: {}), arrived {late} ms after it was cast", vote.poll_id, info.source.sender, info.source.is_from_me);
     let Some(creator) = poll_creator(client, &chat_id, &creator) else { return };
     let voter = info.source.sender.to_non_ad();
     let ciphertext = whatsapp_rust::features::PollVoteCiphertext { enc_payload: &vote.payload, enc_iv: &vote.iv };
-    match client.polls().decrypt_vote(ciphertext, &secret, &vote.poll_id, &creator, &voter).await {
+    match client.polls().decrypt_vote_raw(ciphertext, &secret, &vote.poll_id, &creator, &voter).await {
         Ok(hashes) => {
             let who = if info.source.is_from_me { "me".to_string() } else { voter.to_string() };
-            let ts = if vote.ts > 0 { vote.ts } else { info.timestamp.timestamp_millis() };
+            let ts = if vote.ts > 0 { vote.ts } else { info.timestamp.as_millis() };
             if ctx.db().set_vote(&chat_id, &vote.poll_id, &who, &option_names(&options, &hashes), ts) {
                 send_message_update(ctx, &chat_id, &vote.poll_id);
             }
@@ -2420,18 +2421,30 @@ async fn send_vote(
     let hashes: Vec<Vec<u8>> = options.iter().map(|o| poll::compute_option_hash(o).to_vec()).collect();
     let (payload, iv) = poll::encrypt_poll_vote_with_secret(&hashes, secret, poll_id, &creator.to_non_ad_string(), &voter.to_string())
         .map_err(|e| e.to_string())?;
-    let update = wa::message::PollUpdateMessage {
-        poll_creation_message_key: whatsapp_rust::buffa::MessageField::some(wa::MessageKey {
-            remote_jid: Some(chat_jid.to_string()),
-            from_me: Some(from_me),
-            id: Some(poll_id.to_string()),
-            participant: group.then(|| creator.to_string()),
-        }),
-        vote: whatsapp_rust::buffa::MessageField::some(wa::message::PollEncValue { enc_payload: Some(payload), enc_iv: Some(iv.to_vec()) }),
-        metadata: whatsapp_rust::buffa::MessageField::none(),
-        sender_timestamp_ms: Some(whatsapp_rust::wacore::time::now_millis()),
+    let update = {
+        let mut update = wa::message::PollUpdateMessage::default();
+        update.poll_creation_message_key = MessageField::some({
+            let mut key = wa::MessageKey::default();
+            key.remote_jid = Some(chat_jid.to_string());
+            key.from_me = Some(from_me);
+            key.id = Some(poll_id.to_string());
+            key.participant = group.then(|| creator.to_string());
+            key
+        });
+        update.vote = MessageField::some({
+            let mut vote = wa::message::PollEncValue::default();
+            vote.enc_payload = Some(payload);
+            vote.enc_iv = Some(iv.to_vec());
+            vote
+        });
+        update.sender_timestamp_ms = Some(whatsapp_rust::wacore::time::now_millis());
+        update
     };
-    let message = wa::Message { poll_update_message: whatsapp_rust::buffa::MessageField::some(update), ..Default::default() };
+    let message = {
+        let mut message = wa::Message::default();
+        message.poll_update_message = MessageField::some(update);
+        message
+    };
     info!("vote key: chat {chat_jid}, creator {creator}, voter {voter}, from me {from_me}");
     client.send_message(chat_jid, message).await.map(|_| ()).map_err(|e| e.to_string())
 }

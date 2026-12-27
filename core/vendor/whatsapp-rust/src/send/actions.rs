@@ -1,7 +1,96 @@
 use super::*;
 
 impl Client {
-    /// Delete a message for everyone in the chat (revoke).
+    pub(crate) async fn message_ref_addon_key(
+        &self,
+        target: &crate::MessageRef<'_>,
+    ) -> Result<wa::MessageKey, SendError> {
+        let mut key = target.to_raw_key();
+        // Add-ons carry the original group author, not their own sender. A
+        // borrowed own-send reference lacks that author; resolve it here without
+        // the raw identity helper's fallback on unavailable routing/LID state.
+        if target.chat().is_group() && target.from_me() && key.participant.is_none() {
+            let routing = self.groups().routing_info(target.chat()).await?;
+            let own = self.persistence_manager.get_device_snapshot();
+            let author = match routing.addressing_mode {
+                AddressingMode::Pn => own.pn.as_ref().ok_or(SendError::NotLoggedIn)?,
+                AddressingMode::Lid => own
+                    .lid
+                    .as_ref()
+                    .ok_or(crate::MessageRefError::MissingSender)?,
+            };
+            key.participant = Some(author.to_non_ad_string());
+        }
+        Ok(key)
+    }
+
+    /// Revoke using the original author/from-me scope. Own messages use a
+    /// sender revoke (no participant); other authors require group admin
+    /// rights, checked by the server. The reference grants no permissions.
+    pub async fn revoke_message(
+        &self,
+        target: &crate::MessageRef<'_>,
+    ) -> Result<SendResult, SendError> {
+        target.require_chat_operation()?;
+        let kind = if target.from_me() {
+            RevokeType::Sender
+        } else {
+            if !target.chat().is_group() {
+                return Err(crate::MessageRefError::UnsupportedOrigin.into());
+            }
+            RevokeType::Admin {
+                original_sender: target
+                    .sender()
+                    .ok_or(crate::MessageRefError::MissingSender)?
+                    .clone(),
+            }
+        };
+        self.revoke_message_raw(target.chat(), target.id().as_str(), kind)
+            .await
+    }
+
+    /// Keep/unkeep the addressed message. Use [`Client::keep_message_raw`]
+    /// for explicit chat/key interop.
+    pub async fn keep_message(
+        &self,
+        target: &crate::MessageRef<'_>,
+        keep: bool,
+    ) -> Result<SendResult, SendError> {
+        target.require_chat_operation()?;
+        self.keep_message_raw(
+            target.chat(),
+            self.message_ref_addon_key(target).await?,
+            keep,
+        )
+        .await
+    }
+
+    /// Pin the addressed message with a fresh operation id.
+    pub async fn pin_message(
+        &self,
+        target: &crate::MessageRef<'_>,
+        duration: PinDuration,
+    ) -> Result<SendResult, SendError> {
+        target.require_chat_operation()?;
+        self.pin_message_raw(
+            target.chat(),
+            self.message_ref_addon_key(target).await?,
+            duration,
+        )
+        .await
+    }
+
+    /// Unpin the addressed message with a fresh operation id.
+    pub async fn unpin_message(
+        &self,
+        target: &crate::MessageRef<'_>,
+    ) -> Result<SendResult, SendError> {
+        target.require_chat_operation()?;
+        self.unpin_message_raw(target.chat(), self.message_ref_addon_key(target).await?)
+            .await
+    }
+
+    /// Explicit raw addressing and revoke scope for advanced hosts.
     ///
     /// This sends a revoke protocol message that removes the message for all participants.
     /// The message will show as "This message was deleted" for recipients.
@@ -11,12 +100,16 @@ impl Client {
     /// * `message_id` - The ID of the message to delete
     /// * `revoke_type` - Use `RevokeType::Sender` to delete your own message,
     ///   or `RevokeType::Admin { original_sender }` to delete another user's message as group admin
-    pub async fn revoke_message(
+    ///
+    /// The returned [`SendResult`] describes the revoke itself: `message_id`
+    /// is the revoke stanza's own fresh id, and `message` the protocol message
+    /// it carried, keyed by the message being deleted.
+    pub async fn revoke_message_raw(
         &self,
         to: impl Into<Jid>,
         message_id: impl Into<String>,
         revoke_type: RevokeType,
-    ) -> Result<(), SendError> {
+    ) -> Result<SendResult, SendError> {
         self.revoke_message_inner(to.into(), message_id.into(), revoke_type)
             .await
     }
@@ -27,8 +120,8 @@ impl Client {
         to: Jid,
         message_id: String,
         revoke_type: RevokeType,
-    ) -> Result<(), SendError> {
-        self.require_pn().map_err(SendError::from_anyhow)?;
+    ) -> Result<SendResult, SendError> {
+        self.require_pn()?;
 
         let (from_me, participant, edit_attr) = match &revoke_type {
             RevokeType::Sender => {
@@ -60,31 +153,20 @@ impl Client {
         // The message_id being revoked is already in protocolMessage.key.id
         // Passing None generates a fresh stanza ID
         //
-        // For admin revokes, force SKDM distribution to get the proper message structure
-        // with phash, <participants>, and <device-identity> that WhatsApp Web uses
-        let force_skdm = matches!(revoke_type, RevokeType::Admin { .. });
-        self.send_message_impl(
-            to,
-            &revoke_message,
-            SendPipelineOptions {
-                force_key_distribution: force_skdm,
-                edit: Some(edit_attr),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(SendError::from_anyhow)?;
-        Ok(())
+        // A revoke is an ordinary group message: the sender key goes only to devices
+        // that do not have it yet, like every other send.
+        self.send_built_message(to, revoke_message, edit_attr, None)
+            .await
     }
 
-    /// Keep (or un-keep) a message in a disappearing chat for everyone.
+    /// Explicit raw chat/key interop to keep or unkeep a disappearing message.
     ///
     /// Sends a `keepInChatMessage` add-on (WA Web `WAWebKeepInChatMsgAction`):
     /// `keep = true` requests `KEEP_FOR_ALL`, `keep = false` requests
     /// `UNDO_KEEP_FOR_ALL`. `key` is the target (kept) message's key; the keep
     /// message itself is sent with a fresh id. The send path classifies this as a
     /// text add-on and maps the undo case to a sender-revoke edit attribute.
-    pub async fn keep_message(
+    pub async fn keep_message_raw(
         &self,
         chat: impl Into<Jid>,
         key: wa::MessageKey,
@@ -94,18 +176,21 @@ impl Client {
         let message = wacore::proto_helpers::build_keep_in_chat_message(
             key,
             keep,
-            wacore::time::now_millis(),
+            self.runtime.wall_time_millis(),
         );
         self.send_message(chat, message).await
     }
 
-    /// Pin a message in a chat for all participants.
-    pub async fn pin_message(
+    /// Explicit raw chat/key interop to pin a message for all participants.
+    ///
+    /// The returned [`SendResult`] describes the pin itself: its own fresh
+    /// `message_id`, and in `message` the `pinInChatMessage` that was sent.
+    pub async fn pin_message_raw(
         &self,
         chat: impl Into<Jid>,
         key: wa::MessageKey,
         duration: PinDuration,
-    ) -> Result<(), SendError> {
+    ) -> Result<SendResult, SendError> {
         self.send_pin(
             chat.into(),
             key,
@@ -115,12 +200,13 @@ impl Client {
         .await
     }
 
-    /// Unpin a previously pinned message.
-    pub async fn unpin_message(
+    /// Explicit raw chat/key interop to unpin a message. Returns the unpin's
+    /// own [`SendResult`], like [`Client::pin_message`].
+    pub async fn unpin_message_raw(
         &self,
         chat: impl Into<Jid>,
         key: wa::MessageKey,
-    ) -> Result<(), SendError> {
+    ) -> Result<SendResult, SendError> {
         self.send_pin(
             chat.into(),
             key,
@@ -137,30 +223,25 @@ impl Client {
         key: wa::MessageKey,
         pin_type: wa::message::pin_in_chat_message::Type,
         duration_secs: u32,
-    ) -> Result<(), SendError> {
-        let message = wa::Message {
-            pin_in_chat_message: buffa::MessageField::some(wa::message::PinInChatMessage {
-                key: buffa::MessageField::some(key),
-                r#type: Some(pin_type),
-                sender_timestamp_ms: Some(wacore::time::now_millis()),
-            }),
-            message_context_info: buffa::MessageField::some(wa::MessageContextInfo {
-                message_add_on_duration_in_secs: Some(duration_secs),
-                ..Default::default()
-            }),
-            ..Default::default()
+    ) -> Result<SendResult, SendError> {
+        let message = {
+            let mut proto = wa::Message::default();
+            proto.pin_in_chat_message = waproto::protobuf::MessageField::some({
+                let mut proto = wa::message::PinInChatMessage::default();
+                proto.key = waproto::protobuf::MessageField::some(key);
+                proto.r#type = Some(pin_type);
+                proto.sender_timestamp_ms = Some(self.runtime.wall_time_millis());
+                proto
+            });
+            proto.message_context_info = waproto::protobuf::MessageField::some({
+                let mut proto = wa::MessageContextInfo::default();
+                proto.message_add_on_duration_in_secs = Some(duration_secs);
+                proto
+            });
+            proto
         };
 
-        self.send_message_impl(
-            chat,
-            &message,
-            SendPipelineOptions {
-                edit: Some(EditAttribute::PinInChat),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(SendError::from_anyhow)?;
-        Ok(())
+        self.send_built_message(chat, message, EditAttribute::PinInChat, None)
+            .await
     }
 }

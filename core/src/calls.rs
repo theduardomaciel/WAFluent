@@ -355,7 +355,7 @@ pub(crate) async fn reject(ctx: &Ctx, client: &Arc<Client>, call_id: String) {
         warn!("call: couldn't decline {call_id}: {e}");
     }
     ctx.call(&call_id, &ring.chat_id, false, ring.video, "ended", Some("declined"), None);
-    log(ctx, &call_id, &ring.chat_id, ring.incoming.timestamp.timestamp(), 0, true, ring.video, "rejected");
+    log(ctx, &call_id, &ring.chat_id, ring.incoming.timestamp.map(|t| t.as_secs()).unwrap_or(0), 0, true, ring.video, "rejected");
 }
 
 /// Writes a call into the history.
@@ -399,13 +399,18 @@ pub(crate) async fn end(ctx: &Ctx, client: &Arc<Client>, reason: &'static str) {
     if let Err(e) = client.voip().terminate(handle.call_id(), &peer, handle.call_creator()).await {
         warn!("call: hanging up {} wasn't sent: {e}", handle.call_id());
     }
-    handle.hangup().await;
+    handle.hangup_local().await;
 }
 
 pub(crate) fn mute(ctx: &Ctx, muted: bool) {
-    if let Some(active) = ctx.calls().active.as_ref() {
-        active.handle.set_muted(muted);
-    }
+    let handle = ctx.calls().active.as_ref().map(|a| a.handle.clone());
+    let Some(handle) = handle else { return };
+    // set_muted is async now (it announces <mute_v2>); dropping the future would never mute.
+    tokio::spawn(async move {
+        if let Err(e) = handle.set_muted(muted).await {
+            warn!("call: muting failed: {e}");
+        }
+    });
 }
 
 /// A frame from your microphone.
@@ -649,7 +654,7 @@ pub(crate) async fn missed(ctx: &Ctx, client: &Arc<Client>, from: &Jid, call_id:
 pub(crate) fn elsewhere(ctx: &Ctx, call_id: &str) {
     if let Some(ring) = ctx.calls().ringing.remove(call_id) {
         ctx.call(call_id, &ring.chat_id, false, ring.video, "ended", Some("elsewhere"), None);
-        log(ctx, call_id, &ring.chat_id, ring.incoming.timestamp.timestamp(), 0, true, ring.video, "elsewhere");
+        log(ctx, call_id, &ring.chat_id, ring.incoming.timestamp.map(|t| t.as_secs()).unwrap_or(0), 0, true, ring.video, "elsewhere");
     }
 }
 
@@ -699,20 +704,24 @@ async fn drive(ctx: Ctx, handle: CallHandle, media: Media) {
             }
         }
     });
-    let events = handle.events();
+    // The event receiver can only be taken once, by one owner; without it, just wait for the end.
     let ended = handle.wait_ended();
     tokio::pin!(ended);
-    loop {
-        tokio::select! {
-            _ = &mut ended => break,
-            event = events.recv() => match event {
-                Ok(event) => on_call_event(&ctx, &handle, event).await,
-                Err(_) => {
-                    ended.await;
-                    break;
-                }
-            },
+    if let Some(mut events) = handle.take_events() {
+        loop {
+            tokio::select! {
+                _ = &mut ended => break,
+                event = events.recv() => match event {
+                    Ok(event) => on_call_event(&ctx, &handle, event).await,
+                    Err(_) => {
+                        ended.await;
+                        break;
+                    }
+                },
+            }
         }
+    } else {
+        ended.await;
     }
     voice.abort();
     picture.abort();
@@ -743,14 +752,14 @@ async fn on_call_event(ctx: &Ctx, handle: &CallHandle, event: CallEvent) {
         CallEvent::RelayAllocateFailed(code) => {
             warn!("call: WhatsApp's relay refused the call ({code})");
             failed("WhatsApp's call server refused the call.");
-            handle.hangup().await;
+            handle.hangup_local().await;
         }
         CallEvent::RelayAllocateTimedOut | CallEvent::RelayReconnectTimedOut => {
             warn!("call: WhatsApp's relay didn't answer");
             failed("Couldn't reach WhatsApp's call server.");
-            handle.hangup().await;
+            handle.hangup_local().await;
         }
-        CallEvent::VideoStateChanged { state, upgrade_token, .. } => peer_video(ctx, handle, state, upgrade_token),
+        CallEvent::PeerVideoStateChanged { state, upgrade_token, .. } => peer_video(ctx, handle, state, upgrade_token),
         CallEvent::GroupUpdated(update) => group_updated(ctx, handle, &update),
         // They lost part of your picture and ask for a whole one.
         CallEvent::RtcpReceived { feedback, .. } if feedback.iter().any(|f| f.packet_type == RTCP_FEEDBACK && matches!(f.fmt, 1 | 4)) => {

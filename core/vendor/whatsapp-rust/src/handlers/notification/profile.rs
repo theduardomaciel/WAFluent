@@ -1,6 +1,6 @@
 use crate::client::Client;
 use crate::lid_pn_cache::LearningSource;
-use crate::types::events::Event;
+use crate::types::events::{Event, EventKind};
 use log::{debug, warn};
 use std::sync::Arc;
 use wacore::types::events::{
@@ -34,7 +34,7 @@ pub(crate) fn handle_picture_notification(client: &Arc<Client>, node: &NodeRef<'
         "picture notification"
     );
 
-    let timestamp = notification_timestamp(node);
+    let timestamp = notification_timestamp(node, || client.runtime.wall_time_utc());
 
     // Look for <set>, <delete>, or <request> child to determine the action.
     // WhatsApp Web has two formats:
@@ -124,7 +124,7 @@ pub(crate) fn handle_status_notification(client: &Arc<Client>, node: &NodeRef<'_
         "status notification"
     );
 
-    let timestamp = notification_timestamp(node);
+    let timestamp = notification_timestamp(node, || client.runtime.wall_time_utc());
 
     if let Some(set_node) = node.get_optional_child("set") {
         let status_text = match set_node.content.as_ref() {
@@ -154,12 +154,15 @@ pub(crate) fn handle_status_notification(client: &Arc<Client>, node: &NodeRef<'_
     }
 }
 
-pub(crate) fn notification_timestamp(node: &NodeRef<'_>) -> chrono::DateTime<chrono::Utc> {
+pub(crate) fn notification_timestamp(
+    node: &NodeRef<'_>,
+    now: impl FnOnce() -> wacore::time::Timestamp,
+) -> wacore::time::Timestamp {
     node.attrs()
         .optional_u64("t")
         .and_then(|t| i64::try_from(t).ok())
         .and_then(wacore::time::from_secs)
-        .unwrap_or_else(wacore::time::now_utc)
+        .unwrap_or_else(now)
 }
 
 /// Learn LID-PN mappings from a contacts modify notification.
@@ -214,7 +217,7 @@ pub(crate) async fn learn_contact_modify_mappings(
 /// - `<sync after="..."/>` — server requests full contact re-sync.
 /// - `<add .../>` or `<remove .../>` — lightweight roster changes (ACK only).
 pub(crate) async fn handle_contacts_notification(client: &Arc<Client>, node: &NodeRef<'_>) {
-    let timestamp = notification_timestamp(node);
+    let timestamp = notification_timestamp(node, || client.runtime.wall_time_utc());
 
     let Some(child) = node.children().and_then(|children| children.first()) else {
         debug!(
@@ -271,15 +274,20 @@ pub(crate) async fn handle_contacts_notification(client: &Arc<Client>, node: &No
                 "Contact number changed: {} -> {} (old_lid={:?}, new_lid={:?})",
                 old_jid.observe(), new_jid.observe(), old_lid, new_lid
             );
-            client.core.event_bus.dispatch(Event::ContactNumberChanged(
-                ContactNumberChanged::builder()
-                    .old_jid(old_jid)
-                    .new_jid(new_jid)
-                    .maybe_old_lid(old_lid)
-                    .maybe_new_lid(new_lid)
-                    .timestamp(timestamp)
-                    .build(),
-            ));
+            client
+                .core
+                .event_bus
+                .dispatch_with(EventKind::ContactNumberChanged, || {
+                    Event::ContactNumberChanged(
+                        ContactNumberChanged::builder()
+                            .old_jid(old_jid)
+                            .new_jid(new_jid)
+                            .maybe_old_lid(old_lid)
+                            .maybe_new_lid(new_lid)
+                            .timestamp(timestamp)
+                            .build(),
+                    )
+                });
         }
         "sync" => {
             let after = child

@@ -1,6 +1,10 @@
 //! Build-time client plugins and their capability-scoped host.
 
 mod events;
+mod iq_reply;
+
+use iq_reply::PluginIqInterceptorAdapter;
+pub use iq_reply::{PluginIqInterceptor, PluginIqReply};
 
 pub use events::{
     PluginEventEndpointConfig, PluginEventEndpointStats, PluginEventEnvelope, PluginEventOverflow,
@@ -14,7 +18,7 @@ use std::any::{Any, TypeId};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -32,15 +36,25 @@ use wacore_binary::Jid;
 use waproto::whatsapp::Message;
 
 use crate::Client;
-use crate::client::{ClientLifecycle, ConnectionScope, ConnectionScopeState, RawNodeLease};
+use crate::client::interceptor::{
+    Interception, InterceptionScope, InterceptorHandle, StanzaInterceptor,
+};
+use crate::client::{
+    ClientLifecycle, ConnectionScope, ConnectionScopeState, DecryptedPayloadLease,
+    EncDecryptFailedLease, LifecycleError, RawNodeLease, SentFrameLease,
+};
 use crate::request::IqError;
 use crate::send::{SendError, SendResult};
+use wacore_binary::node::OwnedNodeRef;
 
 const CAP_CORE_EVENTS: u64 = 1 << 0;
 const CAP_TASKS: u64 = 1 << 1;
 const CAP_MESSAGING: u64 = 1 << 2;
 const CAP_IQ: u64 = 1 << 3;
 const CAP_PLUGIN_EVENTS: u64 = 1 << 4;
+const CAP_STANZA_INTERCEPTION: u64 = 1 << 5;
+const CAP_CLIENT_INFO: u64 = 1 << 6;
+const CAP_IQ_REPLY: u64 = 1 << 7;
 const DEFAULT_PLUGIN_INSTALL_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_PLUGIN_CALLBACK_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_PLUGIN_TASK_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -54,6 +68,11 @@ pub enum PluginCapability {
     Messaging,
     Iq,
     PluginEvents,
+    StanzaInterception,
+    ClientInfo,
+    /// Reply once to a claimed, authenticated inbound IQ request. Requires
+    /// `StanzaInterception` to register its handler.
+    IqReply,
 }
 
 impl PluginCapability {
@@ -64,6 +83,9 @@ impl PluginCapability {
             Self::Messaging => "messaging.send",
             Self::Iq => "iq.execute",
             Self::PluginEvents => "events.plugin.publish",
+            Self::StanzaInterception => "stanza.intercept",
+            Self::ClientInfo => "client.info.read",
+            Self::IqReply => "iq.reply",
         }
     }
 
@@ -74,6 +96,9 @@ impl PluginCapability {
             Self::Messaging => CAP_MESSAGING,
             Self::Iq => CAP_IQ,
             Self::PluginEvents => CAP_PLUGIN_EVENTS,
+            Self::StanzaInterception => CAP_STANZA_INTERCEPTION,
+            Self::ClientInfo => CAP_CLIENT_INFO,
+            Self::IqReply => CAP_IQ_REPLY,
         }
     }
 }
@@ -198,6 +223,12 @@ impl PluginManifest {
 /// Target-correct future returned by native plugin entry points.
 pub type PluginFuture<'a, T> = BoxFuture<'a, T>;
 
+/// Erased error returned by client plugins during lifecycle methods.
+pub type PluginError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Convenience alias for results returned by client plugins.
+pub type PluginResult<T = ()> = Result<T, PluginError>;
+
 /// A trusted native plugin installed exactly once while the client is still inert.
 /// Capabilities shape the handles it receives; they are not an in-process sandbox.
 /// A plugin value belongs to one client installation, even when registered through an `Arc`.
@@ -206,18 +237,18 @@ pub trait ClientPlugin: MaybeSendSync + 'static {
 
     fn manifest(&self) -> PluginManifest;
 
-    fn install(&self, context: PluginContext) -> PluginFuture<'_, anyhow::Result<Arc<Self::Api>>>;
+    fn install(&self, context: PluginContext) -> PluginFuture<'_, PluginResult<Arc<Self::Api>>>;
 
-    fn on_ready(&self, _scope: PluginConnectionScope) -> PluginFuture<'_, anyhow::Result<()>> {
+    fn on_ready(&self, _scope: PluginConnectionScope) -> PluginFuture<'_, PluginResult<()>> {
         Box::pin(async { Ok(()) })
     }
 
-    fn on_closed(&self, _scope: PluginConnectionScope) -> PluginFuture<'_, anyhow::Result<()>> {
+    fn on_closed(&self, _scope: PluginConnectionScope) -> PluginFuture<'_, PluginResult<()>> {
         Box::pin(async { Ok(()) })
     }
 
     /// Release plugin-owned state. This may run after `install` began but returned an error.
-    fn shutdown(&self) -> PluginFuture<'_, anyhow::Result<()>> {
+    fn shutdown(&self) -> PluginFuture<'_, PluginResult<()>> {
         Box::pin(async { Ok(()) })
     }
 }
@@ -230,17 +261,17 @@ pub trait ClientPlugin: MaybeSendSync + 'static {
 pub trait UntypedClientPlugin: MaybeSendSync + 'static {
     fn manifest(&self) -> PluginManifest;
 
-    fn install(&self, context: PluginContext) -> PluginFuture<'_, anyhow::Result<()>>;
+    fn install(&self, context: PluginContext) -> PluginFuture<'_, PluginResult<()>>;
 
-    fn on_ready(&self, _scope: PluginConnectionScope) -> PluginFuture<'_, anyhow::Result<()>> {
+    fn on_ready(&self, _scope: PluginConnectionScope) -> PluginFuture<'_, PluginResult<()>> {
         Box::pin(async { Ok(()) })
     }
 
-    fn on_closed(&self, _scope: PluginConnectionScope) -> PluginFuture<'_, anyhow::Result<()>> {
+    fn on_closed(&self, _scope: PluginConnectionScope) -> PluginFuture<'_, PluginResult<()>> {
         Box::pin(async { Ok(()) })
     }
 
-    fn shutdown(&self) -> PluginFuture<'_, anyhow::Result<()>> {
+    fn shutdown(&self) -> PluginFuture<'_, PluginResult<()>> {
         Box::pin(async { Ok(()) })
     }
 }
@@ -268,6 +299,12 @@ pub enum PluginPlanError {
     MissingDependency {
         plugin_id: String,
         dependency: String,
+    },
+    #[error("plugin `{plugin_id}` capability {capability:?} requires {required:?}")]
+    MissingCapabilityDependency {
+        plugin_id: String,
+        capability: PluginCapability,
+        required: PluginCapability,
     },
     #[error("plugin dependency cycle involves: {plugins:?}")]
     DependencyCycle { plugins: Vec<String> },
@@ -303,6 +340,28 @@ pub enum PluginIqError {
     Resource(#[from] PluginResourceError),
     #[error("{0}")]
     Iq(#[from] IqError),
+}
+
+/// Failure to admit or send one inbound IQ reply.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum PluginIqReplyError {
+    #[error("{0}")]
+    Resource(#[from] PluginResourceError),
+    #[error("the IQ reply capability was not requested")]
+    CapabilityRequired,
+    #[error("the interceptor did not claim this IQ")]
+    NotClaimed,
+    #[error("this IQ reply grant has already been used")]
+    AlreadyUsed,
+    #[error("the IQ's connection has retired")]
+    ConnectionRetired,
+    #[error("IQ error codes must be between 400 and 599")]
+    InvalidErrorCode,
+    #[error("IQ error text must not be empty")]
+    InvalidErrorText,
+    #[error("{0}")]
+    Send(#[from] crate::client::ClientError),
 }
 
 /// Lifecycle state of one installed plugin.
@@ -348,6 +407,9 @@ pub struct PluginStats {
     pub connection_tasks: u64,
     pub connection_generations: u64,
     pub core_event_subscriptions: u64,
+    pub stanza_interceptors: u64,
+    /// Panics isolated before they could unwind through the read loop.
+    pub stanza_interception_panics: u64,
     pub events: Option<PluginEventPublisherStats>,
 }
 
@@ -371,6 +433,7 @@ struct PluginResources {
     install_tasks: Arc<TaskTracker>,
     connection_tasks: Mutex<ConnectionTaskRegistry>,
     subscriptions: Mutex<Vec<Weak<PluginCoreEventSubscriptionInner>>>,
+    interceptors: Mutex<Vec<Weak<PluginInterceptorRegistrationInner>>>,
     teardown_panics: AtomicU64,
 }
 
@@ -380,21 +443,23 @@ struct ConnectionTaskRegistry {
     trackers: HashMap<u64, Arc<TaskTracker>>,
 }
 
-#[derive(Default)]
-struct TaskTrackerState {
-    active: usize,
-    closed: bool,
-}
+/// Bit 0 of [`TaskTracker::state`]: the tracker is closed to new leases.
+const TRACKER_CLOSED: usize = 1;
+/// One live [`TaskLease`]; the count occupies bits 1.. of the same word.
+/// Packing the flag next to the count makes "refuse if closed, otherwise
+/// increment" a single read-modify-write, which is what guarantees no lease is
+/// handed out after `close()` returns.
+const ONE_TASK: usize = 2;
 
 struct TaskTracker {
-    state: Mutex<TaskTrackerState>,
+    state: AtomicUsize,
     idle: ShutdownNotifier,
 }
 
 impl TaskTracker {
     fn new() -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new(TaskTrackerState::default()),
+            state: AtomicUsize::new(0),
             idle: ShutdownNotifier::new(),
         })
     }
@@ -406,32 +471,38 @@ impl TaskTracker {
     }
 
     fn register(self: &Arc<Self>) -> Result<TaskLease, PluginResourceError> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.closed {
-            return Err(PluginResourceError::ShuttingDown);
-        }
-        state.active = state
-            .active
-            .checked_add(1)
-            .ok_or(PluginResourceError::TaskCapacityExceeded)?;
+        // Relaxed: no data crosses here, and the exclusion against `close`
+        // comes from both being read-modify-writes on one location, which the
+        // per-location modification order already totally orders.
+        self.state
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |state| {
+                if state & TRACKER_CLOSED != 0 {
+                    return None;
+                }
+                state.checked_add(ONE_TASK)
+            })
+            .map_err(|state| {
+                if state & TRACKER_CLOSED != 0 {
+                    PluginResourceError::ShuttingDown
+                } else {
+                    PluginResourceError::TaskCapacityExceeded
+                }
+            })?;
         Ok(TaskLease {
             tracker: Arc::clone(self),
         })
     }
 
     fn close(&self) {
-        let idle = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.closed = true;
-            state.active == 0
-        };
-        if idle {
+        // Without the lock, a concurrent last `TaskLease::drop` can reach the
+        // same idle edge and both sides notify. That is sound because
+        // `ShutdownNotifier::notify` is sticky and wakes every listener, so the
+        // second call changes nothing an observer can see.
+        //
+        // Acquire: whoever declares idle must have observed the work of every
+        // lease that finished before it, which is the happens-before the lock
+        // used to provide to the waiter it wakes.
+        if self.state.fetch_or(TRACKER_CLOSED, Ordering::Acquire) >> 1 == 0 {
             self.idle.notify();
         }
     }
@@ -441,10 +512,7 @@ impl TaskTracker {
     }
 
     fn active(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .active
+        self.state.load(Ordering::Acquire) >> 1
     }
 }
 
@@ -454,24 +522,99 @@ struct TaskLease {
 
 impl Drop for TaskLease {
     fn drop(&mut self) {
-        let idle = {
-            let mut state = self
-                .tracker
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.active = state.active.saturating_sub(1);
-            state.closed && state.active == 0
-        };
-        if idle {
+        // AcqRel: release publishes this task's work, acquire makes the thread
+        // that sees the idle edge observe every other lease's work too.
+        let previous = self.tracker.state.fetch_sub(ONE_TASK, Ordering::AcqRel);
+        debug_assert!(previous >> 1 > 0, "TaskLease outlived its registration");
+        if previous >> 1 == 1 && previous & TRACKER_CLOSED != 0 {
             self.tracker.idle.notify();
+        }
+    }
+}
+
+/// Forwarding leases held on behalf of one subscription's interest.
+///
+/// A few events are gated: the client produces them only while a consumer asks,
+/// so subscribing to one is not enough — the subscription has to hold the lease
+/// for as long as its interest names the kind, and give it up as soon as it
+/// stops. Adding a gated kind means adding it here; nothing else in the
+/// subscription path knows which kinds are gated.
+#[derive(Default)]
+struct GatedForwarding {
+    raw_node: Option<RawNodeLease>,
+    decrypted_payload: Option<DecryptedPayloadLease>,
+    sent_frame: Option<SentFrameLease>,
+    enc_decrypt_failed: Option<EncDecryptFailedLease>,
+}
+
+impl GatedForwarding {
+    /// Whether `interest` names a gated kind this does not already cover.
+    ///
+    /// Checked before upgrading the client so an interest change that needs no
+    /// lease cannot fail on a client that is going away.
+    fn is_short_for(&self, interest: EventInterest) -> bool {
+        (interest.wants(EventKind::RawNode) && self.raw_node.is_none())
+            || (interest.wants(EventKind::DecryptedPayload) && self.decrypted_payload.is_none())
+            || (interest.wants(EventKind::SentFrame) && self.sent_frame.is_none())
+            || (interest.wants(EventKind::EncDecryptFailed) && self.enc_decrypt_failed.is_none())
+    }
+
+    /// Acquire what `interest` needs and this does not hold yet.
+    ///
+    /// Kept separate from committing it: the caller may still abandon the
+    /// interest change, and dropping the result is then the whole rollback.
+    fn acquire_missing(&self, client: &Arc<Client>, interest: EventInterest) -> Self {
+        Self {
+            raw_node: (interest.wants(EventKind::RawNode) && self.raw_node.is_none())
+                .then(|| client.acquire_raw_node_forwarding()),
+            decrypted_payload: (interest.wants(EventKind::DecryptedPayload)
+                && self.decrypted_payload.is_none())
+            .then(|| client.acquire_decrypted_payload_forwarding()),
+            sent_frame: (interest.wants(EventKind::SentFrame) && self.sent_frame.is_none())
+                .then(|| client.acquire_sent_frame_forwarding()),
+            enc_decrypt_failed: (interest.wants(EventKind::EncDecryptFailed)
+                && self.enc_decrypt_failed.is_none())
+            .then(|| client.acquire_enc_decrypt_failed_forwarding()),
+        }
+    }
+
+    /// Take over leases from [`Self::acquire_missing`], keeping those held.
+    fn commit(&mut self, acquired: Self) {
+        self.raw_node = self.raw_node.take().or(acquired.raw_node);
+        self.decrypted_payload = self.decrypted_payload.take().or(acquired.decrypted_payload);
+        self.sent_frame = self.sent_frame.take().or(acquired.sent_frame);
+        self.enc_decrypt_failed = self
+            .enc_decrypt_failed
+            .take()
+            .or(acquired.enc_decrypt_failed);
+    }
+
+    /// Give up what `interest` no longer asks for.
+    ///
+    /// Returned rather than dropped so the caller releases it outside the state
+    /// lock, where a consumer's `Drop` cannot deadlock against this one.
+    #[must_use]
+    fn retire_unwanted(&mut self, interest: EventInterest) -> Self {
+        Self {
+            raw_node: (!interest.wants(EventKind::RawNode))
+                .then(|| self.raw_node.take())
+                .flatten(),
+            decrypted_payload: (!interest.wants(EventKind::DecryptedPayload))
+                .then(|| self.decrypted_payload.take())
+                .flatten(),
+            sent_frame: (!interest.wants(EventKind::SentFrame))
+                .then(|| self.sent_frame.take())
+                .flatten(),
+            enc_decrypt_failed: (!interest.wants(EventKind::EncDecryptFailed))
+                .then(|| self.enc_decrypt_failed.take())
+                .flatten(),
         }
     }
 }
 
 struct PluginCoreEventSubscriptionState {
     subscription: Option<Subscription>,
-    raw_node_lease: Option<RawNodeLease>,
+    leases: GatedForwarding,
     interest: EventInterest,
 }
 
@@ -504,36 +647,30 @@ impl PluginCoreEventSubscriptionInner {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let wants_raw_node = interest.wants(EventKind::RawNode);
-        let acquired_raw_node_lease = if wants_raw_node && state.raw_node_lease.is_none() {
-            Some(
-                self.client
-                    .upgrade()
-                    .ok_or(PluginResourceError::ClientUnavailable)?
-                    .acquire_raw_node_forwarding(),
-            )
+        let acquired = if state.leases.is_short_for(interest) {
+            let client = self
+                .client
+                .upgrade()
+                .ok_or(PluginResourceError::ClientUnavailable)?;
+            state.leases.acquire_missing(&client, interest)
         } else {
-            None
+            GatedForwarding::default()
         };
         let Some(subscription) = state.subscription.as_ref() else {
             return Ok(false);
         };
         if !subscription.update_interest(interest) {
             drop(state);
-            drop(acquired_raw_node_lease);
+            drop(acquired);
             self.close();
             return Ok(false);
         }
 
         state.interest = interest;
-        if let Some(lease) = acquired_raw_node_lease {
-            state.raw_node_lease = Some(lease);
-        }
-        let retired_raw_node_lease = (!wants_raw_node)
-            .then(|| state.raw_node_lease.take())
-            .flatten();
+        state.leases.commit(acquired);
+        let retired = state.leases.retire_unwanted(interest);
         drop(state);
-        drop(retired_raw_node_lease);
+        drop(retired);
         Ok(true)
     }
 
@@ -544,7 +681,7 @@ impl PluginCoreEventSubscriptionInner {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            (state.subscription.take(), state.raw_node_lease.take())
+            (state.subscription.take(), std::mem::take(&mut state.leases))
         };
         let active = registration.0.is_some();
         if std::panic::catch_unwind(AssertUnwindSafe(|| drop(registration))).is_err() {
@@ -612,6 +749,7 @@ impl PluginResources {
             install_tasks: TaskTracker::new(),
             connection_tasks: Mutex::new(ConnectionTaskRegistry::default()),
             subscriptions: Mutex::new(Vec::new()),
+            interceptors: Mutex::new(Vec::new()),
             teardown_panics: AtomicU64::new(0),
         })
     }
@@ -652,7 +790,7 @@ impl PluginResources {
         plugin_id: Arc<str>,
         interest: EventInterest,
         subscription: Subscription,
-        raw_node_lease: Option<RawNodeLease>,
+        leases: GatedForwarding,
     ) -> Result<PluginCoreEventSubscription, PluginResourceError> {
         let registration = Arc::new(PluginCoreEventSubscriptionInner {
             client,
@@ -660,24 +798,33 @@ impl PluginResources {
             plugin_id,
             state: Mutex::new(PluginCoreEventSubscriptionState {
                 subscription: Some(subscription),
-                raw_node_lease,
+                leases,
                 interest,
             }),
         });
+        self.retain_weakly(&self.subscriptions, registration)
+            .map(|inner| PluginCoreEventSubscription { inner })
+    }
+
+    /// Index a registration weakly, refusing once this plugin is closing.
+    ///
+    /// Weakly, so terminal shutdown can invalidate a token a plugin API
+    /// retained without keeping alive one the plugin already released. Dead and
+    /// closed entries are swept here, which is the only place the index grows.
+    fn retain_weakly<T: WeaklyIndexed>(
+        &self,
+        index: &Mutex<Vec<Weak<T>>>,
+        registration: Arc<T>,
+    ) -> Result<Arc<T>, PluginResourceError> {
         let rejected = {
-            let mut subscriptions = self
-                .subscriptions
+            let mut index = index
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if self.closed.load(Ordering::Acquire) {
                 true
             } else {
-                subscriptions.retain(|subscription| {
-                    subscription
-                        .upgrade()
-                        .is_some_and(|subscription| subscription.is_active())
-                });
-                subscriptions.push(Arc::downgrade(&registration));
+                index.retain(|entry| entry.upgrade().is_some_and(|entry| entry.is_active()));
+                index.push(Arc::downgrade(&registration));
                 false
             }
         };
@@ -685,20 +832,31 @@ impl PluginResources {
             registration.close();
             Err(PluginResourceError::ShuttingDown)
         } else {
-            Ok(PluginCoreEventSubscription {
-                inner: registration,
-            })
+            Ok(registration)
         }
     }
 
+    fn retain_interceptor(
+        &self,
+        resources: Weak<PluginResources>,
+        plugin_id: Arc<str>,
+        handle: InterceptorHandle,
+    ) -> Result<PluginInterceptorRegistration, PluginResourceError> {
+        let registration = Arc::new(PluginInterceptorRegistrationInner {
+            resources,
+            plugin_id,
+            handle: Mutex::new(Some(handle)),
+        });
+        self.retain_weakly(&self.interceptors, registration)
+            .map(|inner| PluginInterceptorRegistration { inner })
+    }
+
+    fn forget_interceptor(&self, registration: &PluginInterceptorRegistrationInner) {
+        forget_weakly(&self.interceptors, registration);
+    }
+
     fn forget_subscription(&self, subscription: &PluginCoreEventSubscriptionInner) {
-        let subscription_ptr = std::ptr::from_ref(subscription);
-        self.subscriptions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .retain(|candidate| {
-                candidate.strong_count() != 0 && !std::ptr::eq(candidate.as_ptr(), subscription_ptr)
-            });
+        forget_weakly(&self.subscriptions, subscription);
     }
 
     fn connection_task_tracker(&self, generation: u64) -> (Arc<TaskTracker>, bool) {
@@ -797,19 +955,82 @@ impl PluginResources {
             tracker.close();
         }
         self.shutdown.notify();
-        let subscriptions = {
-            let mut subscriptions = self
-                .subscriptions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            std::mem::take(&mut *subscriptions)
-        };
-        for subscription in subscriptions {
-            if let Some(subscription) = subscription.upgrade() {
-                subscription.close();
-            }
+        close_weakly(&self.subscriptions);
+        close_weakly(&self.interceptors);
+    }
+}
+
+/// A registration the host holds weakly and can invalidate on shutdown.
+///
+/// Core-event subscriptions and stanza interceptors are the same object with
+/// different contents: an owned token the plugin drops, indexed weakly so the
+/// host can close it first. One implementation of the indexing keeps the two
+/// from drifting.
+trait WeaklyIndexed {
+    /// Whether this registration is still installed.
+    fn is_active(&self) -> bool;
+    /// Remove it, returning whether it was installed. Must not unwind.
+    fn close(&self) -> bool;
+}
+
+// Both forward to the inherent method of the same name. Naming the type is not
+// redundant: `self.is_active()` inside a trait impl resolves to the inherent
+// method only because inherent methods win, and a later refactor that removed
+// one would turn the call into infinite recursion instead of a compile error.
+impl WeaklyIndexed for PluginCoreEventSubscriptionInner {
+    fn is_active(&self) -> bool {
+        PluginCoreEventSubscriptionInner::is_active(self)
+    }
+
+    fn close(&self) -> bool {
+        PluginCoreEventSubscriptionInner::close(self)
+    }
+}
+
+impl WeaklyIndexed for PluginInterceptorRegistrationInner {
+    fn is_active(&self) -> bool {
+        PluginInterceptorRegistrationInner::is_active(self)
+    }
+
+    fn close(&self) -> bool {
+        PluginInterceptorRegistrationInner::close(self)
+    }
+}
+
+/// Drop `registration` from its index, along with any entry already dead.
+fn forget_weakly<T: WeaklyIndexed>(index: &Mutex<Vec<Weak<T>>>, registration: &T) {
+    let registration_ptr = std::ptr::from_ref(registration);
+    index
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .retain(|candidate| {
+            candidate.strong_count() != 0 && !std::ptr::eq(candidate.as_ptr(), registration_ptr)
+        });
+}
+
+/// Close every live registration in an index and empty it.
+fn close_weakly<T: WeaklyIndexed>(index: &Mutex<Vec<Weak<T>>>) {
+    let entries = {
+        let mut index = index
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::mem::take(&mut *index)
+    };
+    for entry in entries {
+        if let Some(entry) = entry.upgrade() {
+            entry.close();
         }
     }
+}
+
+fn count_active<T: WeaklyIndexed>(index: &Mutex<Vec<Weak<T>>>) -> usize {
+    index
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .filter_map(Weak::upgrade)
+        .filter(|entry| entry.is_active())
+        .count()
 }
 
 fn close_plugin_resources(plugin_id: &str, resources: &PluginResources) {
@@ -840,14 +1061,8 @@ impl PluginResources {
             install_tasks: self.install_tasks.active(),
             connection_tasks,
             connection_generations,
-            core_event_subscriptions: self
-                .subscriptions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .iter()
-                .filter_map(Weak::upgrade)
-                .filter(|subscription| subscription.is_active())
-                .count(),
+            core_event_subscriptions: count_active(&self.subscriptions),
+            stanza_interceptors: count_active(&self.interceptors),
             teardown_panics: self.teardown_panics.load(Ordering::Relaxed),
         }
     }
@@ -861,6 +1076,7 @@ struct PluginResourceStats {
     connection_tasks: usize,
     connection_generations: usize,
     core_event_subscriptions: usize,
+    stanza_interceptors: usize,
     teardown_panics: u64,
 }
 
@@ -873,6 +1089,7 @@ struct PluginDiagnostics {
     task_panics: AtomicU64,
     core_events_delivered: AtomicU64,
     core_event_panics: AtomicU64,
+    stanza_interception_panics: AtomicU64,
     shutdown_complete: AtomicBool,
 }
 
@@ -887,6 +1104,7 @@ impl PluginDiagnostics {
             task_panics: AtomicU64::new(0),
             core_events_delivered: AtomicU64::new(0),
             core_event_panics: AtomicU64::new(0),
+            stanza_interception_panics: AtomicU64::new(0),
             shutdown_complete: AtomicBool::new(false),
         })
     }
@@ -946,6 +1164,7 @@ impl PluginDiagnostics {
         let task_panics = self.task_panics.load(Ordering::Relaxed);
         let core_events_delivered = self.core_events_delivered.load(Ordering::Relaxed);
         let core_event_panics = self.core_event_panics.load(Ordering::Relaxed);
+        let stanza_interception_panics = self.stanza_interception_panics.load(Ordering::Relaxed);
         let state = if self.shutdown_complete.load(Ordering::Acquire) {
             PluginState::Stopped
         } else if resources.closed || terminal {
@@ -963,6 +1182,7 @@ impl PluginDiagnostics {
             || task_drain_timeouts > 0
             || task_panics > 0
             || core_event_panics > 0
+            || stanza_interception_panics > 0
             || resources.teardown_panics > 0
             || event_degraded
         {
@@ -988,6 +1208,8 @@ impl PluginDiagnostics {
                 .unwrap_or(u64::MAX),
             core_event_subscriptions: u64::try_from(resources.core_event_subscriptions)
                 .unwrap_or(u64::MAX),
+            stanza_interceptors: u64::try_from(resources.stanza_interceptors).unwrap_or(u64::MAX),
+            stanza_interception_panics,
             events,
         }
     }
@@ -1127,9 +1349,7 @@ impl PluginCoreEvents {
             .client
             .upgrade()
             .ok_or(PluginResourceError::ClientUnavailable)?;
-        let raw_node_lease = interest
-            .wants(EventKind::RawNode)
-            .then(|| client.acquire_raw_node_forwarding());
+        let leases = GatedForwarding::default().acquire_missing(&client, interest);
         let handler = Arc::new(PluginCoreEventHandler {
             plugin_id: Arc::clone(&self.plugin_id),
             inner: Some(handler),
@@ -1143,8 +1363,234 @@ impl PluginCoreEvents {
             Arc::clone(&self.plugin_id),
             interest,
             subscription,
-            raw_node_lease,
+            leases,
         )
+    }
+}
+
+/// Claiming a stanza before the built-in pipeline sees it.
+///
+/// Observation is [`PluginCoreEvents`]' job. This is the other half: a plugin
+/// that can *act* on a stanza the client does not model, instead of watching it
+/// get nacked. See [`crate::client::interceptor`] for what may be claimed and
+/// what the server is owed afterwards.
+///
+/// # What a claim skips
+///
+/// A claim skips the built-in handler. Claiming a Signal message transfers
+/// decryption, session state and receipt handling to the plugin. Direct/group
+/// messages and IQ claims receive no generic ACK; other classes follow the rules in
+/// [`crate::client::interceptor`]. Claims do not establish server redelivery
+/// policy. Match narrowly.
+#[derive(Clone)]
+pub struct PluginStanzaInterception {
+    client: Weak<Client>,
+    resources: Arc<PluginResources>,
+    plugin_id: Arc<str>,
+    diagnostics: Arc<PluginDiagnostics>,
+    iq_reply_allowed: bool,
+}
+
+impl PluginStanzaInterception {
+    /// Register a narrowly matched inbound IQ handler with a one-use reply grant.
+    ///
+    /// Both `StanzaInterception` and `IqReply` must be declared. Only authenticated
+    /// `get`/`set` requests with nonempty `id` and valid `from` are offered here.
+    /// Pings, connection-critical stanzas and correlated responses remain owned
+    /// by the core. Returning `Handled` authorizes the grant; returning `Pass`
+    /// or panicking permanently rejects it. The callback runs inline and must
+    /// return promptly. Move the grant into a bounded worker for async work.
+    ///
+    /// A grant fixes the destination, ID and connection. It can send one result
+    /// with extension-defined children, or an error with a code/text pair. It
+    /// cannot initiate IQs, alter the envelope, access storage or send receipts.
+    /// `xmlns` must be present and the request must contain exactly one child;
+    /// pairing namespace `md` and ping payloads are excluded.
+    ///
+    /// ```no_run
+    /// use std::sync::Arc;
+    /// use whatsapp_rust::client::interceptor::Interception;
+    /// use whatsapp_rust::plugins::{PluginContext, PluginInterceptorRegistration, PluginIqReply};
+    /// use wacore_binary::node::OwnedNodeRef;
+    ///
+    /// // The plugin manifest declares StanzaInterception, IqReply and Tasks.
+    /// fn install(context: PluginContext) -> Result<PluginInterceptorRegistration, Box<dyn std::error::Error>> {
+    ///     let (sender, receiver) = async_channel::bounded::<PluginIqReply>(8);
+    ///     context.tasks().ok_or("Tasks required")?
+    ///         .spawn(async move {
+    ///             // One worker. Host shutdown aborts it and drops queued grants.
+    ///             while let Ok(reply) = receiver.recv().await {
+    ///                 if let Err(error) = reply.result(Vec::new()).await {
+    ///                     log::debug!("extension reply incomplete: {error}");
+    ///                 }
+    ///             }
+    ///         })?;
+    ///     let registration = context.stanza_interception()
+    ///         .ok_or("StanzaInterception required")?
+    ///         .register_iq(Arc::new(move |node: &OwnedNodeRef, reply: PluginIqReply| {
+    ///             if node.get().get_attr("xmlns")
+    ///                 .is_some_and(|namespace| namespace.as_str() == "test:extension")
+    ///                 && sender.try_send(reply).is_ok()
+    ///             {
+    ///                 Interception::Handled
+    ///             } else {
+    ///                 // Full/closed queues decline ownership without blocking.
+    ///                 Interception::Pass
+    ///             }
+    ///         }))?;
+    ///     Ok(registration) // Retain this in the plugin's API.
+    /// }
+    /// ```
+    pub fn register_iq(
+        &self,
+        interceptor: Arc<dyn PluginIqInterceptor>,
+    ) -> Result<PluginInterceptorRegistration, PluginIqReplyError> {
+        if !self.iq_reply_allowed {
+            return Err(PluginIqReplyError::CapabilityRequired);
+        }
+        Ok(self.register(Arc::new(PluginIqInterceptorAdapter {
+            client: self.client.clone(),
+            resources: Arc::clone(&self.resources),
+            inner: interceptor,
+        }))?)
+    }
+
+    /// Register `interceptor` for the life of the returned token.
+    ///
+    /// Dropping the token removes it, and host shutdown invalidates a token a
+    /// plugin API retained.
+    pub fn register(
+        &self,
+        interceptor: Arc<dyn StanzaInterceptor>,
+    ) -> Result<PluginInterceptorRegistration, PluginResourceError> {
+        let client = self
+            .client
+            .upgrade()
+            .ok_or(PluginResourceError::ClientUnavailable)?;
+        if self.resources.closed.load(Ordering::Acquire) {
+            return Err(PluginResourceError::ShuttingDown);
+        }
+        let handle = client.add_stanza_interceptor(Arc::new(GuardedStanzaInterceptor {
+            plugin_id: Arc::clone(&self.plugin_id),
+            inner: interceptor,
+            diagnostics: Arc::clone(&self.diagnostics),
+        }));
+        self.resources.retain_interceptor(
+            Arc::downgrade(&self.resources),
+            Arc::clone(&self.plugin_id),
+            handle,
+        )
+    }
+}
+
+/// Wraps a plugin's interceptor so a panic cannot unwind through the read loop.
+///
+/// The trait asks implementations not to panic, and a directly registered
+/// interceptor is trusted to honour that. A plugin is not: one faulty plugin
+/// must not take the connection with it. A panicking interceptor passes, which
+/// leaves the stanza with the client — the same outcome as not being there.
+struct GuardedStanzaInterceptor {
+    plugin_id: Arc<str>,
+    inner: Arc<dyn StanzaInterceptor>,
+    diagnostics: Arc<PluginDiagnostics>,
+}
+
+impl StanzaInterceptor for GuardedStanzaInterceptor {
+    fn intercept(&self, node: &OwnedNodeRef) -> Interception {
+        match std::panic::catch_unwind(AssertUnwindSafe(|| self.inner.intercept(node))) {
+            Ok(interception) => interception,
+            Err(_) => {
+                self.diagnostics
+                    .stanza_interception_panics
+                    .fetch_add(1, Ordering::Relaxed);
+                log::warn!("Plugin `{}` stanza interceptor panicked", self.plugin_id);
+                Interception::Pass
+            }
+        }
+    }
+
+    fn intercept_scoped(&self, node: &OwnedNodeRef, scope: &InterceptionScope) -> Interception {
+        match std::panic::catch_unwind(AssertUnwindSafe(|| {
+            self.inner.intercept_scoped(node, scope)
+        })) {
+            Ok(interception) => interception,
+            Err(_) => {
+                self.diagnostics
+                    .stanza_interception_panics
+                    .fetch_add(1, Ordering::Relaxed);
+                log::warn!("Plugin `{}` stanza interceptor panicked", self.plugin_id);
+                Interception::Pass
+            }
+        }
+    }
+}
+
+struct PluginInterceptorRegistrationInner {
+    resources: Weak<PluginResources>,
+    plugin_id: Arc<str>,
+    handle: Mutex<Option<InterceptorHandle>>,
+}
+
+impl PluginInterceptorRegistrationInner {
+    fn is_active(&self) -> bool {
+        self.handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+    }
+
+    fn close(&self) -> bool {
+        let resources = self.resources.upgrade();
+        let handle = self
+            .handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        let active = handle.is_some();
+        // Dropping the handle drops the plugin's interceptor, whose destructor
+        // is the plugin's code. An unwind here during shutdown would leave
+        // every later registration open, so it is isolated like the
+        // core-event subscription path isolates its own.
+        if std::panic::catch_unwind(AssertUnwindSafe(|| drop(handle))).is_err() {
+            if let Some(resources) = &resources {
+                resources.teardown_panics.fetch_add(1, Ordering::Relaxed);
+            }
+            log::warn!(
+                "Plugin `{}` stanza interceptor panicked while being dropped",
+                self.plugin_id
+            );
+        }
+        if let Some(resources) = resources {
+            resources.forget_interceptor(self);
+        }
+        active
+    }
+}
+
+/// Ownership token for one plugin stanza interceptor.
+///
+/// Dropping the token unregisters immediately. Host shutdown also invalidates a
+/// retained token, so keeping it in a plugin API cannot leave an interceptor
+/// deciding for a client that is shutting down.
+#[must_use = "dropping the token immediately unregisters the interceptor"]
+pub struct PluginInterceptorRegistration {
+    inner: Arc<PluginInterceptorRegistrationInner>,
+}
+
+impl PluginInterceptorRegistration {
+    pub fn is_active(&self) -> bool {
+        self.inner.is_active()
+    }
+
+    /// Unregister now instead of waiting for `Drop`.
+    pub fn unregister(&self) -> bool {
+        self.inner.close()
+    }
+}
+
+impl Drop for PluginInterceptorRegistration {
+    fn drop(&mut self) {
+        self.inner.close();
     }
 }
 
@@ -1204,8 +1650,40 @@ impl PluginIq {
     }
 }
 
+/// Read-only access to the profile and app version used to build `ClientPayload`.
+/// Reads the existing device snapshot; no plugin-specific cache is maintained.
+#[derive(Clone)]
+pub struct PluginClientInfo {
+    client: Weak<Client>,
+}
+
+impl PluginClientInfo {
+    /// Return both values from one coherent device snapshot.
+    /// Remains readable during shutdown so tasks can finish buffered work.
+    /// Profile changes apply to the next handshake. This is configuration,
+    /// not proof that a server has accepted a connection with these values.
+    pub fn identity(
+        &self,
+    ) -> Result<(wacore::client_profile::ClientProfile, (u32, u32, u32)), PluginResourceError> {
+        let client = self
+            .client
+            .upgrade()
+            .ok_or(PluginResourceError::ClientUnavailable)?;
+        let device = client.persistence_manager.get_device_snapshot();
+        Ok((
+            device.client_profile.clone(),
+            (
+                device.app_version_primary,
+                device.app_version_secondary,
+                device.app_version_tertiary,
+            ),
+        ))
+    }
+}
+
 /// Capabilities and already-installed dependencies visible during installation.
 pub struct PluginContext {
+    client_info: Option<PluginClientInfo>,
     plugin_id: String,
     dependencies: HashMap<TypeId, WeakErasedApi>,
     core_events: Option<PluginCoreEvents>,
@@ -1213,9 +1691,14 @@ pub struct PluginContext {
     messaging: Option<PluginMessaging>,
     iq: Option<PluginIq>,
     plugin_events: Option<PluginEvents>,
+    stanza_interception: Option<PluginStanzaInterception>,
 }
 
 impl PluginContext {
+    pub fn client_info(&self) -> Option<&PluginClientInfo> {
+        self.client_info.as_ref()
+    }
+
     pub fn plugin_id(&self) -> &str {
         &self.plugin_id
     }
@@ -1245,6 +1728,10 @@ impl PluginContext {
 
     pub fn plugin_events(&self) -> Option<&PluginEvents> {
         self.plugin_events.as_ref()
+    }
+
+    pub fn stanza_interception(&self) -> Option<&PluginStanzaInterception> {
+        self.stanza_interception.as_ref()
     }
 }
 
@@ -1557,10 +2044,10 @@ trait ErasedClientPlugin: MaybeSendSync {
     fn marker_type_id(&self) -> Option<TypeId>;
     fn marker_type_name(&self) -> &'static str;
     fn manifest(&self) -> PluginManifest;
-    fn install(&self, context: PluginContext) -> BoxFuture<'_, anyhow::Result<Option<ErasedApi>>>;
-    fn on_ready(&self, scope: PluginConnectionScope) -> BoxFuture<'_, anyhow::Result<()>>;
-    fn on_closed(&self, scope: PluginConnectionScope) -> BoxFuture<'_, anyhow::Result<()>>;
-    fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>>;
+    fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Option<ErasedApi>>>;
+    fn on_ready(&self, scope: PluginConnectionScope) -> BoxFuture<'_, PluginResult<()>>;
+    fn on_closed(&self, scope: PluginConnectionScope) -> BoxFuture<'_, PluginResult<()>>;
+    fn shutdown(&self) -> BoxFuture<'_, PluginResult<()>>;
 }
 
 struct PluginAdapter<P>(Arc<P>);
@@ -1578,22 +2065,22 @@ impl<P: ClientPlugin> ErasedClientPlugin for PluginAdapter<P> {
         self.0.manifest()
     }
 
-    fn install(&self, context: PluginContext) -> BoxFuture<'_, anyhow::Result<Option<ErasedApi>>> {
+    fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Option<ErasedApi>>> {
         Box::pin(async move {
             let api = self.0.install(context).await?;
             Ok(Some(Arc::new(TypedApi(api)) as ErasedApi))
         })
     }
 
-    fn on_ready(&self, scope: PluginConnectionScope) -> BoxFuture<'_, anyhow::Result<()>> {
+    fn on_ready(&self, scope: PluginConnectionScope) -> BoxFuture<'_, PluginResult<()>> {
         self.0.on_ready(scope)
     }
 
-    fn on_closed(&self, scope: PluginConnectionScope) -> BoxFuture<'_, anyhow::Result<()>> {
+    fn on_closed(&self, scope: PluginConnectionScope) -> BoxFuture<'_, PluginResult<()>> {
         self.0.on_closed(scope)
     }
 
-    fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+    fn shutdown(&self) -> BoxFuture<'_, PluginResult<()>> {
         self.0.shutdown()
     }
 }
@@ -1613,22 +2100,22 @@ impl<P: UntypedClientPlugin + ?Sized> ErasedClientPlugin for UntypedPluginAdapte
         self.0.manifest()
     }
 
-    fn install(&self, context: PluginContext) -> BoxFuture<'_, anyhow::Result<Option<ErasedApi>>> {
+    fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Option<ErasedApi>>> {
         Box::pin(async move {
             self.0.install(context).await?;
             Ok(None)
         })
     }
 
-    fn on_ready(&self, scope: PluginConnectionScope) -> BoxFuture<'_, anyhow::Result<()>> {
+    fn on_ready(&self, scope: PluginConnectionScope) -> BoxFuture<'_, PluginResult<()>> {
         self.0.on_ready(scope)
     }
 
-    fn on_closed(&self, scope: PluginConnectionScope) -> BoxFuture<'_, anyhow::Result<()>> {
+    fn on_closed(&self, scope: PluginConnectionScope) -> BoxFuture<'_, PluginResult<()>> {
         self.0.on_closed(scope)
     }
 
-    fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+    fn shutdown(&self) -> BoxFuture<'_, PluginResult<()>> {
         self.0.shutdown()
     }
 }
@@ -1785,6 +2272,17 @@ fn validate_manifest(manifest: &PluginManifest) -> Result<(), PluginPlanError> {
         return Err(PluginPlanError::InvalidVersion {
             plugin_id: manifest.id.clone(),
             version: manifest.version.clone(),
+        });
+    }
+    if manifest.capabilities.contains(PluginCapability::IqReply)
+        && !manifest
+            .capabilities
+            .contains(PluginCapability::StanzaInterception)
+    {
+        return Err(PluginPlanError::MissingCapabilityDependency {
+            plugin_id: manifest.id.clone(),
+            capability: PluginCapability::IqReply,
+            required: PluginCapability::StanzaInterception,
         });
     }
     Ok(())
@@ -2109,6 +2607,11 @@ impl PluginHost {
         let capabilities = manifest.capabilities;
         let plugin_id: Arc<str> = Arc::from(manifest.id.as_str());
         PluginContext {
+            client_info: capabilities
+                .contains(PluginCapability::ClientInfo)
+                .then(|| PluginClientInfo {
+                    client: client.clone(),
+                }),
             plugin_id: manifest.id.clone(),
             dependencies: apis.dependency_view(&planned.dependency_markers),
             core_events: capabilities
@@ -2125,7 +2628,7 @@ impl PluginHost {
                     runtime: Arc::clone(&runtime),
                     resources: Arc::clone(&resources),
                     diagnostics: Arc::clone(&diagnostics),
-                    plugin_id,
+                    plugin_id: Arc::clone(&plugin_id),
                 }),
             messaging: capabilities.contains(PluginCapability::Messaging).then(|| {
                 PluginMessaging {
@@ -2138,6 +2641,15 @@ impl PluginHost {
                 .then(|| PluginIq {
                     client: client.clone(),
                     resources: Arc::clone(&resources),
+                }),
+            stanza_interception: capabilities
+                .contains(PluginCapability::StanzaInterception)
+                .then(|| PluginStanzaInterception {
+                    client: client.clone(),
+                    resources: Arc::clone(&resources),
+                    plugin_id,
+                    diagnostics: Arc::clone(&diagnostics),
+                    iq_reply_allowed: capabilities.contains(PluginCapability::IqReply),
                 }),
             plugin_events: self
                 .event_router
@@ -2198,16 +2710,16 @@ impl PluginHost {
         .await
     }
 
-    async fn install_all(&self, client: Weak<Client>) -> anyhow::Result<()> {
+    async fn install_all(&self, client: Weak<Client>) -> Result<(), PluginError> {
         let Some(strong_client) = client.upgrade() else {
-            anyhow::bail!("client was dropped during plugin installation");
+            return Err("client was dropped during plugin installation".into());
         };
         let runtime = strong_client.runtime.clone();
         let connection_generation = strong_client.connection_generation.clone();
         drop(strong_client);
         self.runtime
             .set(runtime.clone())
-            .map_err(|_| anyhow::anyhow!("plugin host was installed more than once"))?;
+            .map_err(|_| -> PluginError { "plugin host was installed more than once".into() })?;
 
         let installing_resources = &self.installing_resources;
         let _installing_resources = scopeguard::guard((), move |_| {
@@ -2258,7 +2770,7 @@ impl PluginHost {
             });
             if !self.track_installing_resources(&resources) {
                 rollback.rollback().await;
-                anyhow::bail!("plugin host shut down during installation");
+                return Err("plugin host shut down during installation".into());
             }
             let terminal = self.terminal_notifier.subscribe();
             let cancelled = Box::pin(wait_for_shutdown(&terminal));
@@ -2276,7 +2788,7 @@ impl PluginHost {
                         );
                     }
                     rollback.rollback().await;
-                    anyhow::bail!("plugin host shut down during installation");
+                    return Err("plugin host shut down during installation".into());
                 }
                 futures::future::Either::Right((result, _)) => result,
             };
@@ -2284,10 +2796,11 @@ impl PluginHost {
                 Ok(api) => api,
                 Err(error) => {
                     rollback.rollback().await;
-                    anyhow::bail!(
+                    return Err(format!(
                         "plugin `{}` installation failed: {error:#}",
                         planned.manifest.id
-                    );
+                    )
+                    .into());
                 }
             };
             match (planned.plugin.marker_type_id(), api) {
@@ -2295,16 +2808,17 @@ impl PluginHost {
                 (None, None) => {}
                 _ => {
                     rollback.rollback().await;
-                    anyhow::bail!(
+                    return Err(format!(
                         "plugin `{}` returned an API inconsistent with its registration",
                         planned.manifest.id
-                    );
+                    )
+                    .into());
                 }
             }
             self.abort_install_if_terminal(&mut rollback).await?;
             let Some(installed) = rollback.current.take() else {
                 rollback.rollback().await;
-                anyhow::bail!("plugin installation rollback state was lost");
+                return Err("plugin installation rollback state was lost".into());
             };
             rollback.installed.push(installed);
         }
@@ -2317,7 +2831,7 @@ impl PluginHost {
         };
         if let Err(installed) = self.installed.set(installed) {
             rollback.restore_installed(installed.plugins);
-            anyhow::bail!("plugins were installed more than once");
+            return Err("plugins were installed more than once".into());
         }
         rollback.disarm();
         Ok(())
@@ -2326,12 +2840,12 @@ impl PluginHost {
     async fn abort_install_if_terminal(
         &self,
         rollback: &mut PluginInstallRollback,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), PluginError> {
         if !self.terminal.load(Ordering::Acquire) {
             return Ok(());
         }
         rollback.rollback().await;
-        anyhow::bail!("plugin host shut down during installation")
+        Err("plugin host shut down during installation".into())
     }
 
     fn track_installing_resources(&self, resources: &Arc<PluginResources>) -> bool {
@@ -2405,11 +2919,12 @@ impl PluginHost {
 
     async fn run_callback<'a>(
         &'a self,
-        make_future: impl FnOnce() -> BoxFuture<'a, anyhow::Result<()>>,
+        make_future: impl FnOnce() -> BoxFuture<'a, Result<(), PluginError>>,
     ) -> Result<(), PluginCallbackError> {
-        let runtime = self.runtime.get().ok_or_else(|| {
-            PluginCallbackError::Callback(anyhow::anyhow!("plugin runtime is unavailable"))
-        })?;
+        let runtime = self
+            .runtime
+            .get()
+            .ok_or_else(|| PluginCallbackError::Callback("plugin runtime is unavailable".into()))?;
         bounded_plugin_callback(&**runtime, self.config.callback_timeout(), make_future).await
     }
 
@@ -2435,11 +2950,11 @@ impl PluginHost {
 }
 
 impl ClientLifecycle for PluginHost {
-    fn install(&self, client: Weak<Client>) -> BoxFuture<'_, anyhow::Result<()>> {
+    fn install(&self, client: Weak<Client>) -> BoxFuture<'_, Result<(), LifecycleError>> {
         Box::pin(async move { self.install_all(client).await })
     }
 
-    fn on_ready(&self, scope: ConnectionScope) -> BoxFuture<'_, anyhow::Result<()>> {
+    fn on_ready(&self, scope: ConnectionScope) -> BoxFuture<'_, Result<(), LifecycleError>> {
         Box::pin(async move {
             let mut failures = Vec::new();
             if let Some(upstream) = &self.upstream {
@@ -2480,7 +2995,7 @@ impl ClientLifecycle for PluginHost {
         })
     }
 
-    fn on_closed(&self, scope: ConnectionScope) -> BoxFuture<'_, anyhow::Result<()>> {
+    fn on_closed(&self, scope: ConnectionScope) -> BoxFuture<'_, Result<(), LifecycleError>> {
         Box::pin(async move {
             let mut failures = Vec::new();
             for plugin in self.installed_plugins().iter().rev() {
@@ -2540,7 +3055,7 @@ impl ClientLifecycle for PluginHost {
         }
     }
 
-    fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+    fn shutdown(&self) -> BoxFuture<'_, Result<(), LifecycleError>> {
         Box::pin(async move {
             let mut failures = Vec::new();
             self.signal_shutdown();
@@ -2586,7 +3101,7 @@ enum PluginCallbackError {
     )]
     TimeoutCancellationPanic { timeout_seconds: f64 },
     #[error("{0}")]
-    Callback(#[from] anyhow::Error),
+    Callback(#[from] PluginError),
 }
 
 #[derive(Debug, Error)]
@@ -2688,7 +3203,7 @@ async fn wait_for_plugin_tasks(
 async fn bounded_plugin_callback<'a>(
     runtime: &dyn Runtime,
     timeout: Duration,
-    make_future: impl FnOnce() -> BoxFuture<'a, anyhow::Result<()>>,
+    make_future: impl FnOnce() -> BoxFuture<'a, Result<(), PluginError>>,
 ) -> Result<(), PluginCallbackError> {
     let callback = Box::pin(plugin_callback(make_future));
     match futures::future::select(callback, runtime.sleep(timeout)).await {
@@ -2709,37 +3224,37 @@ async fn bounded_plugin_callback<'a>(
 }
 
 async fn plugin_callback<'a>(
-    make_future: impl FnOnce() -> BoxFuture<'a, anyhow::Result<()>>,
-) -> anyhow::Result<()> {
+    make_future: impl FnOnce() -> BoxFuture<'a, Result<(), PluginError>>,
+) -> Result<(), PluginError> {
     let mut future = std::panic::catch_unwind(AssertUnwindSafe(make_future))
-        .map_err(|_| anyhow::anyhow!("callback panicked before returning a future"))?;
+        .map_err(|_| -> PluginError { "callback panicked before returning a future".into() })?;
     let result = AssertUnwindSafe(std::future::poll_fn(|context| {
         future.as_mut().poll(context)
     }))
     .catch_unwind()
     .await
-    .map_err(|_| anyhow::anyhow!("callback future panicked"));
+    .map_err(|_| -> PluginError { "callback future panicked".into() });
     let drop_result = std::panic::catch_unwind(AssertUnwindSafe(|| drop(future)));
     if drop_result.is_err() {
-        anyhow::bail!("callback future panicked while being dropped");
+        return Err("callback future panicked while being dropped".into());
     }
     result?
 }
 
 async fn plugin_install<'a, T>(
-    make_future: impl FnOnce() -> BoxFuture<'a, anyhow::Result<T>>,
-) -> anyhow::Result<T> {
+    make_future: impl FnOnce() -> BoxFuture<'a, Result<T, PluginError>>,
+) -> Result<T, PluginError> {
     let mut future = std::panic::catch_unwind(AssertUnwindSafe(make_future))
-        .map_err(|_| anyhow::anyhow!("install panicked before returning a future"))?;
+        .map_err(|_| -> PluginError { "install panicked before returning a future".into() })?;
     let result = AssertUnwindSafe(std::future::poll_fn(|context| {
         future.as_mut().poll(context)
     }))
     .catch_unwind()
     .await
-    .map_err(|_| anyhow::anyhow!("install future panicked"));
+    .map_err(|_| -> PluginError { "install future panicked".into() });
     let drop_result = std::panic::catch_unwind(AssertUnwindSafe(|| drop(future)));
     if drop_result.is_err() {
-        anyhow::bail!("install future panicked while being dropped");
+        return Err("install future panicked while being dropped".into());
     }
     result?
 }
@@ -2747,31 +3262,33 @@ async fn plugin_install<'a, T>(
 async fn bounded_plugin_install<'a, T>(
     runtime: &dyn Runtime,
     timeout: Duration,
-    make_future: impl FnOnce() -> BoxFuture<'a, anyhow::Result<T>>,
-) -> anyhow::Result<T> {
+    make_future: impl FnOnce() -> BoxFuture<'a, Result<T, PluginError>>,
+) -> Result<T, PluginError> {
     let install = Box::pin(plugin_install(make_future));
     match futures::future::select(install, runtime.sleep(timeout)).await {
         futures::future::Either::Left((result, _)) => result,
         futures::future::Either::Right(((), install)) => {
             if std::panic::catch_unwind(AssertUnwindSafe(|| drop(install))).is_err() {
-                anyhow::bail!(
+                return Err(format!(
                     "install timed out after {:.3} seconds and panicked while being cancelled",
                     timeout.as_secs_f64()
-                );
+                )
+                .into());
             }
-            anyhow::bail!(
+            Err(format!(
                 "install timed out after {:.3} seconds",
                 timeout.as_secs_f64()
             )
+            .into())
         }
     }
 }
 
-fn finish_callbacks(stage: &str, failures: Vec<String>) -> anyhow::Result<()> {
+fn finish_callbacks(stage: &str, failures: Vec<String>) -> Result<(), LifecycleError> {
     if failures.is_empty() {
         Ok(())
     } else {
-        anyhow::bail!("plugin {stage} callbacks failed: {}", failures.join("; "))
+        Err(format!("plugin {stage} callbacks failed: {}", failures.join("; ")).into())
     }
 }
 
@@ -2846,6 +3363,86 @@ mod tests {
             .with_http_client(MockHttpClient)
     }
 
+    struct ClientInfoPlugin(bool);
+
+    impl ClientPlugin for ClientInfoPlugin {
+        type Api = Option<PluginClientInfo>;
+
+        fn manifest(&self) -> PluginManifest {
+            let manifest = PluginManifest::new("test.client-info", "0.1.0");
+            if self.0 {
+                manifest.with_capability(PluginCapability::ClientInfo)
+            } else {
+                manifest
+            }
+        }
+
+        fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
+            Box::pin(async move { Ok(Arc::new(context.client_info().cloned())) })
+        }
+    }
+
+    #[tokio::test]
+    async fn client_info_is_opt_in_coherent_and_does_not_own_the_client() {
+        let without = complete_builder()
+            .await
+            .with_plugin(ClientInfoPlugin(false))
+            .build()
+            .await
+            .unwrap()
+            .into_client();
+        assert!(without.plugin::<ClientInfoPlugin>().unwrap().is_none());
+        let (client, sync_tasks) = complete_builder()
+            .await
+            .with_plugin(ClientInfoPlugin(true))
+            .build()
+            .await
+            .unwrap()
+            .into_parts();
+        drop(sync_tasks);
+        let api = client.plugin::<ClientInfoPlugin>().unwrap();
+        let info = api.as_ref().as_ref().unwrap();
+        client
+            .set_client_profile(wacore::client_profile::ClientProfile::android("13"))
+            .await;
+        client
+            .persistence_manager
+            .process_command(wacore::store::commands::DeviceCommand::SetAppVersion((
+                2, 3000, 123,
+            )))
+            .await;
+        let (profile, version) = info.identity().unwrap();
+        let payload = client
+            .persistence_manager
+            .get_device_snapshot()
+            .get_client_payload();
+        assert_eq!(Some(profile.os_version), payload.user_agent.os_version);
+        assert_eq!(
+            version,
+            (
+                payload.user_agent.app_version.primary.unwrap(),
+                payload.user_agent.app_version.secondary.unwrap(),
+                payload.user_agent.app_version.tertiary.unwrap()
+            )
+        );
+        let _ = client.shutdown().await;
+        assert_eq!(info.identity().unwrap().1, version);
+        drop(client);
+        // Background services release their transient client references on cancellation.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while info.client.strong_count() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("client-info handle retained the client");
+        assert!(matches!(
+            info.identity(),
+            Err(PluginResourceError::ClientUnavailable)
+        ));
+        let _ = without.shutdown().await;
+    }
+
     #[test]
     fn capability_bits_are_distinct_and_composable() {
         let capabilities = [
@@ -2854,6 +3451,9 @@ mod tests {
             PluginCapability::Messaging,
             PluginCapability::Iq,
             PluginCapability::PluginEvents,
+            PluginCapability::StanzaInterception,
+            PluginCapability::ClientInfo,
+            PluginCapability::IqReply,
         ];
         let combined = capabilities
             .into_iter()
@@ -2921,7 +3521,7 @@ mod tests {
             }
         }
 
-        fn install(&self, _context: PluginContext) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn install(&self, _context: PluginContext) -> BoxFuture<'_, PluginResult<()>> {
             let id = self.id;
             let log = Arc::clone(&self.log);
             Box::pin(async move {
@@ -2930,7 +3530,7 @@ mod tests {
             })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, PluginResult<()>> {
             let id = self.id;
             let log = Arc::clone(&self.log);
             Box::pin(async move {
@@ -2986,7 +3586,7 @@ mod tests {
     }
 
     impl ClientLifecycle for CaptureInstallClient {
-        fn install(&self, client: Weak<Client>) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn install(&self, client: Weak<Client>) -> BoxFuture<'_, Result<(), LifecycleError>> {
             let sender = self.client.clone();
             Box::pin(async move {
                 sender.send(client).await?;
@@ -3005,10 +3605,7 @@ mod tests {
                 .with_capability(PluginCapability::PluginEvents)
         }
 
-        fn install(
-            &self,
-            _context: PluginContext,
-        ) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, _context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             Box::pin(async { Ok(Arc::new("published-api".to_string())) })
         }
     }
@@ -3027,21 +3624,21 @@ mod tests {
                 .with_capability(PluginCapability::Tasks)
         }
 
-        fn install(&self, context: PluginContext) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             let started = self.started.clone();
             let install_dropped = self.install_dropped.clone();
             Box::pin(async move {
                 let _drop = DropFlag(install_dropped);
                 let shutdown = context
                     .tasks()
-                    .ok_or_else(|| anyhow::anyhow!("tasks capability missing"))?
+                    .ok_or("tasks capability missing")?
                     .shutdown_signal();
                 started.send(shutdown).await?;
                 futures::future::pending().await
             })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, PluginResult<()>> {
             let shutdown_called = self.shutdown_called.clone();
             Box::pin(async move {
                 shutdown_called.store(true, Ordering::Release);
@@ -3051,11 +3648,11 @@ mod tests {
     }
 
     impl ClientLifecycle for ShutdownDuringPluginInstall {
-        fn install(&self, client: Weak<Client>) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn install(&self, client: Weak<Client>) -> BoxFuture<'_, Result<(), LifecycleError>> {
             Box::pin(async move {
                 client
                     .upgrade()
-                    .ok_or_else(|| anyhow::anyhow!("client unavailable during install"))?
+                    .ok_or("client unavailable during install")?
                     .signal_shutdown_sync();
                 Ok(())
             })
@@ -3063,15 +3660,15 @@ mod tests {
     }
 
     impl ClientLifecycle for FailingInstallLifecycle {
-        fn install(&self, _client: Weak<Client>) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn install(&self, _client: Weak<Client>) -> BoxFuture<'_, Result<(), LifecycleError>> {
             let log = Arc::clone(&self.log);
             Box::pin(async move {
                 record(&log, "install:failing-upstream");
-                anyhow::bail!("injected upstream install failure")
+                Err("injected upstream install failure".into())
             })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), LifecycleError>> {
             let log = Arc::clone(&self.log);
             Box::pin(async move {
                 record(&log, "shutdown:failing-upstream");
@@ -3087,10 +3684,7 @@ mod tests {
             PluginManifest::new("foundation", "0.1.0")
         }
 
-        fn install(
-            &self,
-            _context: PluginContext,
-        ) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, _context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             let log = self.log.clone();
             Box::pin(async move {
                 record(&log, "install:foundation");
@@ -3098,7 +3692,7 @@ mod tests {
             })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, PluginResult<()>> {
             let log = self.log.clone();
             Box::pin(async move {
                 record(&log, "shutdown:foundation");
@@ -3141,7 +3735,7 @@ mod tests {
             vec!["install:runtime-foundation", "install:runtime-dependent"]
         );
 
-        client.disconnect().await;
+        let _ = client.shutdown().await;
         assert_eq!(
             *log.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
             vec![
@@ -3237,7 +3831,7 @@ mod tests {
         assert_eq!(client.plugin_manifests().len(), 1);
         assert!(client.plugin_stats().is_some());
         assert!(client.plugin_event_router().is_some());
-        client.disconnect().await;
+        let _ = client.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3354,19 +3948,21 @@ mod tests {
             PluginManifest::new("dependent", "0.1.0").with_dependency("foundation")
         }
 
-        fn install(&self, context: PluginContext) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             let log = self.log.clone();
             Box::pin(async move {
                 let foundation = context
                     .plugin::<FoundationPlugin>()
-                    .ok_or_else(|| anyhow::anyhow!("foundation API is unavailable"))?;
-                anyhow::ensure!(&*foundation == "foundation-api");
+                    .ok_or("foundation API is unavailable")?;
+                if &*foundation != "foundation-api" {
+                    return Err("foundation mismatch".into());
+                }
                 record(&log, "install:dependent");
                 Ok(Arc::new("dependent-api".to_string()))
             })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, PluginResult<()>> {
             let log = self.log.clone();
             Box::pin(async move {
                 record(&log, "shutdown:dependent");
@@ -3414,7 +4010,7 @@ mod tests {
             vec!["install:foundation", "install:dependent"]
         );
 
-        client.disconnect().await;
+        let _ = client.shutdown().await;
         assert_eq!(
             *log.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
             vec![
@@ -3440,9 +4036,11 @@ mod tests {
             PluginManifest::new("transitive-probe", "0.1.0").with_dependency("dependent")
         }
 
-        fn install(&self, context: PluginContext) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             Box::pin(async move {
-                anyhow::ensure!(context.plugin::<DependentPlugin>().is_some());
+                if context.plugin::<DependentPlugin>().is_none() {
+                    return Err("missing dependent plugin".into());
+                }
                 Ok(Arc::new(context.plugin::<FoundationPlugin>().is_none()))
             })
         }
@@ -3461,7 +4059,7 @@ mod tests {
             .expect("declared dependency plan");
         let client = build.into_client();
         assert_eq!(client.plugin::<TransitiveProbe>().as_deref(), Some(&true));
-        client.disconnect().await;
+        let _ = client.shutdown().await;
     }
 
     impl<const MARKER: u8> ClientPlugin for DeclarativePlugin<MARKER> {
@@ -3475,10 +4073,7 @@ mod tests {
             }
         }
 
-        fn install(
-            &self,
-            _context: PluginContext,
-        ) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, _context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             Box::pin(async { Ok(Arc::new(())) })
         }
     }
@@ -3538,12 +4133,39 @@ mod tests {
             self.0.clone()
         }
 
-        fn install(
-            &self,
-            _context: PluginContext,
-        ) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, _context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             Box::pin(async { Ok(Arc::new(())) })
         }
+    }
+
+    #[test]
+    fn iq_reply_requires_stanza_interception_at_plan_time() {
+        let manifest = PluginManifest::new("reply-extension", "0.1.0")
+            .with_capability(PluginCapability::IqReply);
+        let invalid = PluginPlan::prepare(vec![PluginRegistration::new(FixedManifestPlugin::<6>(
+            manifest.clone(),
+        ))]);
+        assert!(matches!(
+            invalid,
+            Err(PluginPlanError::MissingCapabilityDependency {
+                ref plugin_id,
+                capability: PluginCapability::IqReply,
+                required: PluginCapability::StanzaInterception,
+            }) if plugin_id == "reply-extension"
+        ));
+
+        let paired = PluginPlan::prepare(vec![PluginRegistration::new(FixedManifestPlugin::<6>(
+            manifest.with_capability(PluginCapability::StanzaInterception),
+        ))])
+        .expect("declared reply requirements")
+        .expect("nonempty plugin plan");
+        assert_eq!(paired.ordered.len(), 1);
+
+        let outbound_only =
+            PluginPlan::prepare(vec![PluginRegistration::new(FixedManifestPlugin::<6>(
+                PluginManifest::new("outbound-only", "0.1.0").with_capability(PluginCapability::Iq),
+            ))]);
+        assert!(matches!(outbound_only, Ok(Some(_))));
     }
 
     struct PanickingManifestPlugin;
@@ -3555,10 +4177,7 @@ mod tests {
             panic!("injected manifest panic")
         }
 
-        fn install(
-            &self,
-            _context: PluginContext,
-        ) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, _context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             Box::pin(async { Ok(Arc::new(())) })
         }
     }
@@ -3660,14 +4279,11 @@ mod tests {
             PluginManifest::new("panicking-drop", "0.1.0")
         }
 
-        fn install(
-            &self,
-            _context: PluginContext,
-        ) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, _context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             Box::pin(async { Ok(Arc::new(PanickingDropApi)) })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, PluginResult<()>> {
             let shutdown_called = self.shutdown_called.clone();
             Box::pin(async move {
                 shutdown_called.store(true, Ordering::Release);
@@ -3721,7 +4337,7 @@ mod tests {
             PluginManifest::new("context-retaining", "0.1.0")
         }
 
-        fn install(&self, context: PluginContext) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             let api_dropped = self.api_dropped.clone();
             Box::pin(async move {
                 Ok(Arc::new(ContextRetainingApi {
@@ -3751,7 +4367,7 @@ mod tests {
         let weak_api = Arc::downgrade(&api);
         drop(api);
 
-        client.disconnect().await;
+        let _ = client.shutdown().await;
         drop(client);
         wait_for_flag(&api_dropped).await;
         assert!(weak_api.upgrade().is_none());
@@ -3774,7 +4390,7 @@ mod tests {
             PluginManifest::new("rollback", "0.1.0").with_capability(PluginCapability::Tasks)
         }
 
-        fn install(&self, context: PluginContext) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             let log = self.log.clone();
             let task_dropped = self.task_dropped.clone();
             let api_dropped = self.api_dropped.clone();
@@ -3783,7 +4399,7 @@ mod tests {
                 let guard = DropFlag(task_dropped);
                 context
                     .tasks()
-                    .ok_or_else(|| anyhow::anyhow!("tasks capability missing"))?
+                    .ok_or("tasks capability missing")?
                     .spawn(async move {
                         let _guard = guard;
                         futures::future::pending::<()>().await;
@@ -3794,19 +4410,17 @@ mod tests {
             })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, PluginResult<()>> {
             let log = self.log.clone();
             let task_dropped = self.task_dropped.clone();
             let api_dropped = self.api_dropped.clone();
             Box::pin(async move {
-                anyhow::ensure!(
-                    task_dropped.load(Ordering::Acquire),
-                    "rollback task still running during shutdown"
-                );
-                anyhow::ensure!(
-                    !api_dropped.load(Ordering::Acquire),
-                    "rollback API dropped before shutdown"
-                );
+                if !task_dropped.load(Ordering::Acquire) {
+                    return Err("rollback task still running during shutdown".into());
+                }
+                if api_dropped.load(Ordering::Acquire) {
+                    return Err("rollback API dropped before shutdown".into());
+                }
                 record(&log, "shutdown:rollback");
                 Ok(())
             })
@@ -3824,18 +4438,15 @@ mod tests {
             PluginManifest::new("failing", "0.1.0").with_dependency("rollback")
         }
 
-        fn install(
-            &self,
-            _context: PluginContext,
-        ) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, _context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             let log = self.log.clone();
             Box::pin(async move {
                 record(&log, "install:failing");
-                anyhow::bail!("injected failure")
+                Err("injected failure".into())
             })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, PluginResult<()>> {
             let log = self.log.clone();
             Box::pin(async move {
                 record(&log, "shutdown:failing");
@@ -3896,18 +4507,15 @@ mod tests {
             PluginManifest::new("blocking-failure", "0.1.0").with_dependency("rollback")
         }
 
-        fn install(
-            &self,
-            _context: PluginContext,
-        ) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, _context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             let log = self.log.clone();
             Box::pin(async move {
                 record(&log, "install:blocking-failure");
-                anyhow::bail!("injected failure")
+                Err("injected failure".into())
             })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, PluginResult<()>> {
             let log = self.log.clone();
             let started = self.started.clone();
             let release = self.release.clone();
@@ -3928,7 +4536,7 @@ mod tests {
     }
 
     impl ClientLifecycle for SignalAwareUpstream {
-        fn install(&self, _client: Weak<Client>) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn install(&self, _client: Weak<Client>) -> BoxFuture<'_, Result<(), LifecycleError>> {
             let log = self.log.clone();
             Box::pin(async move {
                 record(&log, "install:upstream");
@@ -3942,7 +4550,7 @@ mod tests {
             }
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), LifecycleError>> {
             let log = self.log.clone();
             let signalled = self.signalled.clone();
             let shutdown_saw_signal = self.shutdown_saw_signal.clone();
@@ -4039,10 +4647,7 @@ mod tests {
             PluginManifest::new("blocking-install", "0.1.0").with_dependency("rollback")
         }
 
-        fn install(
-            &self,
-            _context: PluginContext,
-        ) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, _context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             let log = self.log.clone();
             let started = self.started.clone();
             let release = self.release.clone();
@@ -4054,7 +4659,7 @@ mod tests {
             })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, PluginResult<()>> {
             let log = self.log.clone();
             Box::pin(async move {
                 record(&log, "shutdown:blocking");
@@ -4129,15 +4734,12 @@ mod tests {
             PluginManifest::new("panicking", "0.1.0").with_dependency("rollback")
         }
 
-        fn install(
-            &self,
-            _context: PluginContext,
-        ) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, _context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             record(&self.log, "install:panicking");
             panic!("injected install panic")
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, PluginResult<()>> {
             let log = self.log.clone();
             Box::pin(async move {
                 record(&log, "shutdown:panicking");
@@ -4198,11 +4800,8 @@ mod tests {
                 .with_capability(PluginCapability::Tasks)
         }
 
-        fn install(&self, context: PluginContext) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
-            let tasks = context
-                .tasks()
-                .cloned()
-                .ok_or_else(|| anyhow::anyhow!("tasks capability missing"));
+        fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
+            let tasks = context.tasks().cloned().ok_or("tasks capability missing");
             let started = Arc::clone(&self.install_started);
             let finished = Arc::clone(&self.install_finished);
             Box::pin(async move {
@@ -4218,11 +4817,11 @@ mod tests {
             })
         }
 
-        fn on_ready(&self, scope: PluginConnectionScope) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn on_ready(&self, scope: PluginConnectionScope) -> BoxFuture<'_, PluginResult<()>> {
             let tasks = scope
                 .tasks()
                 .cloned()
-                .ok_or_else(|| anyhow::anyhow!("connection tasks capability missing"));
+                .ok_or("connection tasks capability missing");
             let started = Arc::clone(&self.connection_started);
             let finished = Arc::clone(&self.connection_finished);
             Box::pin(async move {
@@ -4238,7 +4837,7 @@ mod tests {
             })
         }
 
-        fn on_closed(&self, _scope: PluginConnectionScope) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn on_closed(&self, _scope: PluginConnectionScope) -> BoxFuture<'_, PluginResult<()>> {
             let finished = self.connection_finished.load(Ordering::Acquire);
             let observed = Arc::clone(&self.closed_after_task);
             Box::pin(async move {
@@ -4247,7 +4846,7 @@ mod tests {
             })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, PluginResult<()>> {
             let finished = self.install_finished.load(Ordering::Acquire);
             let observed = Arc::clone(&self.shutdown_after_task);
             Box::pin(async move {
@@ -4271,11 +4870,8 @@ mod tests {
             PluginManifest::new("timed-drain", "0.1.0").with_capability(PluginCapability::Tasks)
         }
 
-        fn install(&self, context: PluginContext) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
-            let tasks = context
-                .tasks()
-                .cloned()
-                .ok_or_else(|| anyhow::anyhow!("tasks capability missing"));
+        fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
+            let tasks = context.tasks().cloned().ok_or("tasks capability missing");
             let started = Arc::clone(&self.started);
             let finished = Arc::clone(&self.finished);
             let release = self.release_rx.clone();
@@ -4289,7 +4885,7 @@ mod tests {
             })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, PluginResult<()>> {
             let release = self.release_tx.clone();
             Box::pin(async move {
                 let _ = release.try_send(());
@@ -4305,32 +4901,34 @@ mod tests {
             PluginManifest::new("scoped-tasks", "0.1.0").with_capability(PluginCapability::Tasks)
         }
 
-        fn install(&self, context: PluginContext) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             let started = self.install_started.clone();
             let observed = self.install_started.clone();
             let dropped = self.install_dropped.clone();
             Box::pin(async move {
                 context
                     .tasks()
-                    .ok_or_else(|| anyhow::anyhow!("tasks capability missing"))?
+                    .ok_or("tasks capability missing")?
                     .spawn(async move {
                         started.store(true, Ordering::Release);
                         let _guard = DropFlag(dropped);
                         futures::future::pending::<()>().await;
                     })?;
                 tokio::task::yield_now().await;
-                anyhow::ensure!(!observed.load(Ordering::Acquire));
+                if observed.load(Ordering::Acquire) {
+                    return Err("observed unexpected".into());
+                }
                 Ok(Arc::new(()))
             })
         }
 
-        fn on_ready(&self, scope: PluginConnectionScope) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn on_ready(&self, scope: PluginConnectionScope) -> BoxFuture<'_, PluginResult<()>> {
             let started = self.connection_started.clone();
             let dropped = self.connection_dropped.clone();
             Box::pin(async move {
                 scope
                     .tasks()
-                    .ok_or_else(|| anyhow::anyhow!("connection tasks capability missing"))?
+                    .ok_or("connection tasks capability missing")?
                     .spawn(async move {
                         started.store(true, Ordering::Release);
                         let _guard = DropFlag(dropped);
@@ -4340,7 +4938,7 @@ mod tests {
             })
         }
 
-        fn on_closed(&self, _scope: PluginConnectionScope) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn on_closed(&self, _scope: PluginConnectionScope) -> BoxFuture<'_, PluginResult<()>> {
             let task_dropped = self.connection_dropped.load(Ordering::Acquire);
             let closed_after_task = self.closed_after_task.clone();
             Box::pin(async move {
@@ -4349,7 +4947,7 @@ mod tests {
             })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, PluginResult<()>> {
             let task_dropped = self.install_dropped.load(Ordering::Acquire);
             let shutdown_after_task = self.shutdown_after_task.clone();
             Box::pin(async move {
@@ -4438,7 +5036,7 @@ mod tests {
         assert_eq!(stats.plugins[0].connection_generations, 0);
         assert_eq!(stats.plugins[0].callbacks_completed, 2);
 
-        client.disconnect().await;
+        let _ = client.shutdown().await;
         assert!(install_dropped.load(Ordering::Acquire));
         assert!(shutdown_after_task.load(Ordering::Acquire));
         let stats = client.plugin_stats().expect("stopped plugin stats");
@@ -4489,7 +5087,7 @@ mod tests {
         assert!(connection_finished.load(Ordering::Acquire));
         assert!(closed_after_task.load(Ordering::Acquire));
 
-        client.disconnect().await;
+        let _ = client.shutdown().await;
         assert!(install_finished.load(Ordering::Acquire));
         assert!(shutdown_after_task.load(Ordering::Acquire));
         let stats = client.plugin_stats().expect("cooperative plugin stats");
@@ -4521,12 +5119,180 @@ mod tests {
             .into_client();
         wait_for_flag(&started).await;
 
-        client.disconnect().await;
+        let _ = client.shutdown().await;
         wait_for_flag(&finished).await;
         let stats = client.plugin_stats().expect("timed drain stats");
         assert_eq!(stats.plugins[0].task_drain_timeouts, 1);
         assert_eq!(stats.plugins[0].health, PluginHealth::Degraded);
         assert_eq!(stats.plugins[0].state, PluginState::Stopped);
+    }
+
+    #[tokio::test]
+    async fn tracker_tracks_leases_and_signals_when_the_last_one_drains() {
+        let tracker = TaskTracker::new();
+        let signal = tracker.completion_signal();
+        let leases: Vec<_> = (0..3)
+            .map(|_| tracker.register().expect("open tracker must register"))
+            .collect();
+        assert_eq!(tracker.active(), 3);
+
+        tracker.close();
+        assert!(matches!(
+            tracker.register(),
+            Err(PluginResourceError::ShuttingDown)
+        ));
+        assert!(!signal.is_fired(), "leases are still outstanding");
+
+        drop(leases);
+        assert_eq!(tracker.active(), 0);
+        tokio::time::timeout(Duration::from_secs(1), wait_for_shutdown(&signal))
+            .await
+            .expect("draining the last lease must signal completion");
+    }
+
+    /// The guarantee that decides the packed layout: once `close()` has
+    /// returned, no further lease is handed out. Raced, because the failure
+    /// mode is a check-then-increment window a serial test cannot open.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn tracker_close_wins_against_concurrent_register() {
+        for _ in 0..64 {
+            let tracker = TaskTracker::new();
+            let start = Arc::new(Barrier::new(5));
+            // Published by the closer the instant `close()` returns. Read
+            // BEFORE each attempt: seeing it set means close already returned,
+            // so a registration that then succeeds is a violation on its own,
+            // with no shared count to launder it.
+            let closed = Arc::new(AtomicBool::new(false));
+
+            let registrars: Vec<_> = (0..4)
+                .map(|_| {
+                    let tracker = Arc::clone(&tracker);
+                    let start = Arc::clone(&start);
+                    let closed = Arc::clone(&closed);
+                    std::thread::spawn(move || {
+                        start.wait();
+                        let mut late = 0usize;
+                        // The leases are handed back rather than dropped here,
+                        // so the count the closer sampled stays comparable.
+                        let leases: Vec<_> = std::iter::from_fn(|| {
+                            let seen_closed = closed.load(Ordering::SeqCst);
+                            let lease = tracker.register().ok()?;
+                            if seen_closed {
+                                late += 1;
+                            }
+                            Some(lease)
+                        })
+                        .take(256)
+                        .collect();
+                        (leases, late)
+                    })
+                })
+                .collect();
+
+            start.wait();
+            tracker.close();
+            // Sampled before the flag is published, so the two nets abut: a
+            // grant later than this sample is caught by the count, an earlier
+            // one by a racer that already saw the flag. Only a grant between
+            // close() returning and this single load escapes both.
+            let after_close = tracker.active();
+            closed.store(true, Ordering::SeqCst);
+
+            let results: Vec<_> = registrars
+                .into_iter()
+                .map(|t| t.join().expect("registrar thread"))
+                .collect();
+            let granted: usize = results.iter().map(|(leases, _)| leases.len()).sum();
+            let late: usize = results.iter().map(|(_, late)| late).sum();
+            assert_eq!(late, 0, "register granted a lease after close() returned");
+            assert_eq!(
+                granted, after_close,
+                "register granted a lease after close() returned"
+            );
+        }
+    }
+
+    /// Dropping the lock lets `close` and the last `TaskLease::drop` both reach
+    /// the idle edge, so the notification can fire twice. What matters is that
+    /// it is a double notification and not a double observation: every
+    /// subscriber, early or late, still sees one sticky completion.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn tracker_idle_notification_survives_a_close_drop_race() {
+        for _ in 0..64 {
+            let tracker = TaskTracker::new();
+            let lease = tracker.register().expect("open tracker must register");
+            let early = tracker.completion_signal();
+            let start = Arc::new(Barrier::new(2));
+
+            let closer = {
+                let tracker = Arc::clone(&tracker);
+                let start = Arc::clone(&start);
+                std::thread::spawn(move || {
+                    start.wait();
+                    tracker.close();
+                })
+            };
+            let dropper = {
+                let start = Arc::clone(&start);
+                std::thread::spawn(move || {
+                    start.wait();
+                    drop(lease);
+                })
+            };
+            closer.join().expect("closer thread");
+            dropper.join().expect("dropper thread");
+
+            assert_eq!(tracker.active(), 0);
+            let late = tracker.completion_signal();
+            for signal in [early, late] {
+                tokio::time::timeout(Duration::from_secs(1), wait_for_shutdown(&signal))
+                    .await
+                    .expect("idle must be signalled whichever side got there first");
+            }
+        }
+    }
+
+    /// The idempotence the racing notification rests on, asserted directly:
+    /// a repeated notify is invisible to subscribers taken before or after it.
+    #[tokio::test]
+    async fn tracker_idle_notification_is_idempotent() {
+        let tracker = TaskTracker::new();
+        let early = tracker.completion_signal();
+        tracker.idle.notify();
+        tracker.idle.notify();
+        let late = tracker.completion_signal();
+
+        for signal in [early, late] {
+            assert!(signal.is_fired());
+            tokio::time::timeout(Duration::from_secs(1), wait_for_shutdown(&signal))
+                .await
+                .expect("a repeated notify must not strand a subscriber");
+        }
+    }
+
+    #[tokio::test]
+    async fn tracker_reports_capacity_exceeded_at_saturation() {
+        let tracker = TaskTracker::new();
+        tracker
+            .state
+            .store(usize::MAX & !TRACKER_CLOSED, Ordering::Relaxed);
+        assert!(matches!(
+            tracker.register(),
+            Err(PluginResourceError::TaskCapacityExceeded)
+        ));
+        assert_eq!(
+            tracker.state.load(Ordering::Relaxed) & TRACKER_CLOSED,
+            0,
+            "a refused registration must not corrupt the closed flag"
+        );
+
+        // Closed still outranks saturation, as it did when both lived under
+        // the lock.
+        tracker.state.store(usize::MAX, Ordering::Relaxed);
+        assert!(matches!(
+            tracker.register(),
+            Err(PluginResourceError::ShuttingDown)
+        ));
     }
 
     #[tokio::test]
@@ -4687,7 +5453,7 @@ mod tests {
     }
 
     impl ClientLifecycle for UpstreamLifecycle {
-        fn install(&self, _client: Weak<Client>) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn install(&self, _client: Weak<Client>) -> BoxFuture<'_, Result<(), LifecycleError>> {
             let log = self.log.clone();
             Box::pin(async move {
                 record(&log, "install:upstream");
@@ -4695,7 +5461,7 @@ mod tests {
             })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), LifecycleError>> {
             let log = self.log.clone();
             Box::pin(async move {
                 record(&log, "shutdown:upstream");
@@ -4707,8 +5473,8 @@ mod tests {
     struct FailingReadyLifecycle;
 
     impl ClientLifecycle for FailingReadyLifecycle {
-        fn on_ready(&self, _scope: ConnectionScope) -> BoxFuture<'_, anyhow::Result<()>> {
-            Box::pin(async { anyhow::bail!("injected upstream ready failure") })
+        fn on_ready(&self, _scope: ConnectionScope) -> BoxFuture<'_, Result<(), LifecycleError>> {
+            Box::pin(async { Err("injected upstream ready failure".into()) })
         }
     }
 
@@ -4730,14 +5496,11 @@ mod tests {
             }
         }
 
-        fn install(
-            &self,
-            _context: PluginContext,
-        ) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, _context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             Box::pin(async { Ok(Arc::new(())) })
         }
 
-        fn on_ready(&self, _scope: PluginConnectionScope) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn on_ready(&self, _scope: PluginConnectionScope) -> BoxFuture<'_, PluginResult<()>> {
             let id = self.id;
             let log = self.log.clone();
             let stalls = self.stalls;
@@ -4758,7 +5521,7 @@ mod tests {
     struct DropPanickingPendingFuture;
 
     impl Future for DropPanickingPendingFuture {
-        type Output = anyhow::Result<()>;
+        type Output = PluginResult<()>;
 
         fn poll(
             self: Pin<&mut Self>,
@@ -4781,14 +5544,11 @@ mod tests {
             PluginManifest::new("drop-panicking-ready", "0.1.0")
         }
 
-        fn install(
-            &self,
-            _context: PluginContext,
-        ) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, _context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             Box::pin(async { Ok(Arc::new(())) })
         }
 
-        fn on_ready(&self, _scope: PluginConnectionScope) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn on_ready(&self, _scope: PluginConnectionScope) -> BoxFuture<'_, PluginResult<()>> {
             record(&self.log, "ready:drop-panicking-ready");
             Box::pin(DropPanickingPendingFuture)
         }
@@ -4827,7 +5587,7 @@ mod tests {
         assert_eq!(stats.upstream_callback_failures, 1);
         assert_eq!(stats.upstream_callback_timeouts, 0);
         assert_eq!(stats.plugins[0].health, PluginHealth::Healthy);
-        client.disconnect().await;
+        let _ = client.shutdown().await;
     }
 
     #[tokio::test]
@@ -4881,7 +5641,7 @@ mod tests {
             .expect("following plugin stats");
         assert_eq!(following.health, PluginHealth::Healthy);
         assert_eq!(following.callbacks_completed, 1);
-        client.disconnect().await;
+        let _ = client.shutdown().await;
     }
 
     #[tokio::test]
@@ -4929,7 +5689,7 @@ mod tests {
             .expect("following plugin stats");
         assert_eq!(following.health, PluginHealth::Healthy);
         assert_eq!(following.callbacks_completed, 1);
-        client.disconnect().await;
+        let _ = client.shutdown().await;
     }
 
     #[tokio::test]
@@ -4948,7 +5708,7 @@ mod tests {
             vec!["install:upstream", "install:foundation"]
         );
 
-        client.disconnect().await;
+        let _ = client.shutdown().await;
         assert_eq!(
             *log.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
             vec![
@@ -4998,11 +5758,11 @@ mod tests {
                 .with_capability(PluginCapability::CoreEvents)
         }
 
-        fn install(&self, context: PluginContext) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             Box::pin(async move {
                 let subscription = context
                     .core_events()
-                    .ok_or_else(|| anyhow::anyhow!("core events capability missing"))?
+                    .ok_or("core events capability missing")?
                     .subscribe(
                         EventInterest::of(&[EventKind::Connected]),
                         Arc::new(PanickingCoreEventHandler),
@@ -5022,11 +5782,11 @@ mod tests {
                 .with_capability(PluginCapability::CoreEvents)
         }
 
-        fn install(&self, context: PluginContext) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             Box::pin(async move {
                 let subscription = context
                     .core_events()
-                    .ok_or_else(|| anyhow::anyhow!("core events capability missing"))?
+                    .ok_or("core events capability missing")?
                     .subscribe(
                         EventInterest::of(&[EventKind::Connected]),
                         Arc::new(PanickingDropEventHandler),
@@ -5045,13 +5805,13 @@ mod tests {
             PluginManifest::new("shutdown-signal", "0.1.0").with_capability(PluginCapability::Tasks)
         }
 
-        fn install(&self, context: PluginContext) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             Box::pin(async move {
                 context
                     .tasks()
                     .map(PluginTasks::shutdown_signal)
                     .map(Arc::new)
-                    .ok_or_else(|| anyhow::anyhow!("tasks capability missing"))
+                    .ok_or_else(|| -> PluginError { "tasks capability missing".into() })
             })
         }
     }
@@ -5072,11 +5832,11 @@ mod tests {
                 .with_capability(PluginCapability::CoreEvents)
         }
 
-        fn install(&self, context: PluginContext) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             Box::pin(async move {
                 let subscription = context
                     .core_events()
-                    .ok_or_else(|| anyhow::anyhow!("core events capability missing"))?
+                    .ok_or("core events capability missing")?
                     .subscribe(
                         EventInterest::of(&[EventKind::Connected, EventKind::RawNode]),
                         Arc::new(NoopEventHandler),
@@ -5118,12 +5878,12 @@ mod tests {
                 .with_capability(PluginCapability::CoreEvents)
         }
 
-        fn install(&self, context: PluginContext) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             Box::pin(async move {
                 let events = context
                     .core_events()
                     .cloned()
-                    .ok_or_else(|| anyhow::anyhow!("core events capability missing"))?;
+                    .ok_or("core events capability missing")?;
                 let subscription = events.subscribe(
                     EventInterest::of(&[EventKind::Connected]),
                     Arc::new(ReentrantSubscriptionHandler {
@@ -5150,9 +5910,427 @@ mod tests {
         assert!(client.core.event_bus.has_handler_for(EventKind::Connected));
         assert!(client.raw_node_forwarding_enabled());
 
-        client.disconnect().await;
+        let _ = client.shutdown().await;
         assert!(!client.core.event_bus.has_handler_for(EventKind::Connected));
         assert!(!client.raw_node_forwarding_enabled());
+    }
+
+    // --- stanza interception ---------------------------------------------
+
+    /// Claims `<vendor:thing>` and records what it was offered.
+    struct RecordingInterceptor {
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl StanzaInterceptor for RecordingInterceptor {
+        fn intercept(&self, node: &OwnedNodeRef) -> Interception {
+            self.seen
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(node.tag().to_string());
+            if node.tag() == "vendor:thing" || node.tag() == "receipt" {
+                Interception::Handled
+            } else {
+                Interception::Pass
+            }
+        }
+    }
+
+    struct InterceptingPlugin;
+
+    struct InterceptingApi {
+        seen: Arc<Mutex<Vec<String>>>,
+        registration: PluginInterceptorRegistration,
+        /// A cloned capability handle, which plugin APIs are meant to keep.
+        interception: PluginStanzaInterception,
+    }
+
+    impl ClientPlugin for InterceptingPlugin {
+        type Api = InterceptingApi;
+
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest::new("intercepting", "0.1.0")
+                .with_capability(PluginCapability::StanzaInterception)
+        }
+
+        fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
+            Box::pin(async move {
+                let seen = Arc::new(Mutex::new(Vec::new()));
+                let interception = context
+                    .stanza_interception()
+                    .ok_or("interception capability missing")?
+                    .clone();
+                let registration = interception.register(Arc::new(RecordingInterceptor {
+                    seen: Arc::clone(&seen),
+                }))?;
+                Ok(Arc::new(InterceptingApi {
+                    seen,
+                    registration,
+                    interception,
+                }))
+            })
+        }
+    }
+
+    struct PanickingInterceptor;
+
+    impl StanzaInterceptor for PanickingInterceptor {
+        fn intercept(&self, _node: &OwnedNodeRef) -> Interception {
+            panic!("injected stanza interceptor panic");
+        }
+    }
+
+    struct PanickingInterceptorPlugin;
+
+    impl ClientPlugin for PanickingInterceptorPlugin {
+        type Api = PluginInterceptorRegistration;
+
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest::new("panicking-interceptor", "0.1.0")
+                .with_capability(PluginCapability::StanzaInterception)
+        }
+
+        fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
+            Box::pin(async move {
+                let registration = context
+                    .stanza_interception()
+                    .ok_or("interception capability missing")?
+                    .register(Arc::new(PanickingInterceptor))?;
+                Ok(Arc::new(registration))
+            })
+        }
+    }
+
+    fn stanza(tag: &'static str) -> Arc<OwnedNodeRef> {
+        crate::test_utils::node_to_owned_ref(&wacore_binary::builder::NodeBuilder::new(tag).build())
+    }
+
+    #[tokio::test]
+    async fn a_plugin_without_the_capability_gets_no_handle() {
+        let client = complete_builder()
+            .await
+            .with_plugin(EventSubscriptionPlugin)
+            .build()
+            .await
+            .expect("event subscription plugin")
+            .into_client();
+        assert!(
+            !client.has_stanza_interceptors(),
+            "a plugin that did not ask cannot intercept"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_plugin_interceptor_claims_the_stanzas_it_recognizes() {
+        let client = complete_builder()
+            .await
+            .with_plugin(InterceptingPlugin)
+            .build()
+            .await
+            .expect("intercepting plugin")
+            .into_client();
+        let api = client
+            .plugin::<InterceptingPlugin>()
+            .expect("interception API");
+        assert!(client.has_stanza_interceptors());
+        assert!(api.registration.is_active());
+
+        for tag in ["ib", "vendor:thing"] {
+            client.process_node(stanza(tag)).await;
+        }
+        assert_eq!(
+            *api.seen.lock().expect("recorder lock"),
+            ["ib", "vendor:thing"],
+            "offered both; only the second was claimed"
+        );
+
+        let stats = client.plugin_stats().expect("plugin stats");
+        let plugin = stats.plugins.first().expect("plugin stats entry");
+        assert_eq!(plugin.stanza_interceptors, 1);
+        assert_eq!(plugin.stanza_interception_panics, 0);
+        assert_eq!(plugin.health, PluginHealth::Healthy);
+        assert_eq!(
+            client.memory_report().await.plugin_stanza_interceptors,
+            1,
+            "a retained registration is attributable, like every other one"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_plugin_claim_actually_suppresses_the_built_in_handler() {
+        // The claim has to reach the client, not just be recorded. A <receipt>
+        // is modelled by the built-in pipeline and dispatches an event, so the
+        // absence of that event is what proves the decision was honoured.
+        use wacore::types::events::ChannelEventHandler;
+        let client = complete_builder()
+            .await
+            .with_plugin(InterceptingPlugin)
+            .build()
+            .await
+            .expect("intercepting plugin")
+            .into_client();
+        let api = client
+            .plugin::<InterceptingPlugin>()
+            .expect("interception API");
+        let (handler, events) = ChannelEventHandler::new();
+        client.subscribe_handler(handler).detach();
+
+        client
+            .process_node(crate::test_utils::node_to_owned_ref(
+                &wacore_binary::builder::NodeBuilder::new("receipt")
+                    .attr("from", "5511999998888@s.whatsapp.net")
+                    .attr("id", "RCPT-PLUGIN")
+                    .build(),
+            ))
+            .await;
+
+        assert_eq!(api.seen.lock().expect("recorder lock").len(), 1, "it ran");
+        assert!(
+            events.try_recv().is_err(),
+            "the built-in receipt handler must not have dispatched"
+        );
+
+        // Unclaimed, the same stanza still reaches the built-in handler, so the
+        // assertion above is about the claim and not about the harness.
+        api.registration.unregister();
+        client
+            .process_node(crate::test_utils::node_to_owned_ref(
+                &wacore_binary::builder::NodeBuilder::new("receipt")
+                    .attr("from", "5511999998888@s.whatsapp.net")
+                    .attr("id", "RCPT-PLUGIN-2")
+                    .build(),
+            ))
+            .await;
+        assert!(events.try_recv().is_ok(), "dispatched without the claim");
+    }
+
+    #[tokio::test]
+    async fn a_panicking_plugin_interceptor_passes_instead_of_unwinding() {
+        // The read loop calls this directly, so an unwind would take the
+        // connection with it. Passing leaves the stanza with the client, which
+        // is what would have happened without the plugin at all.
+        let client = complete_builder()
+            .await
+            .with_plugin(PanickingInterceptorPlugin)
+            .build()
+            .await
+            .expect("panicking interceptor plugin")
+            .into_client();
+
+        client.process_node(stanza("receipt")).await;
+
+        let stats = client.plugin_stats().expect("plugin stats");
+        let plugin = stats.plugins.first().expect("plugin stats entry");
+        assert_eq!(plugin.stanza_interception_panics, 1);
+        assert_eq!(
+            plugin.health,
+            PluginHealth::Degraded,
+            "a panicking interceptor is not a healthy plugin"
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_the_registration_unregisters_the_interceptor() {
+        let client = complete_builder()
+            .await
+            .with_plugin(InterceptingPlugin)
+            .build()
+            .await
+            .expect("intercepting plugin")
+            .into_client();
+        let api = client
+            .plugin::<InterceptingPlugin>()
+            .expect("interception API");
+
+        assert!(api.registration.unregister());
+        assert!(!api.registration.is_active());
+        assert!(!api.registration.unregister(), "idempotent");
+        assert!(!client.has_stanza_interceptors());
+
+        client.process_node(stanza("vendor:thing")).await;
+        assert!(
+            api.seen.lock().expect("recorder lock").is_empty(),
+            "an unregistered interceptor is offered nothing"
+        );
+        assert_eq!(
+            client
+                .plugin_stats()
+                .expect("plugin stats")
+                .plugins
+                .first()
+                .expect("plugin stats entry")
+                .stanza_interceptors,
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_a_second_registration_removes_only_that_one() {
+        // `unregister()` is the explicit path; `Drop` is the one a plugin gets
+        // by forgetting the token, and it is the one that has to work.
+        let client = complete_builder()
+            .await
+            .with_plugin(InterceptingPlugin)
+            .build()
+            .await
+            .expect("intercepting plugin")
+            .into_client();
+        let api = client
+            .plugin::<InterceptingPlugin>()
+            .expect("interception API");
+
+        let extra = api
+            .interception
+            .register(Arc::new(RecordingInterceptor {
+                seen: Arc::new(Mutex::new(Vec::new())),
+            }))
+            .expect("a second interceptor");
+        assert_eq!(active_interceptors(&client), 2);
+
+        drop(extra);
+        assert_eq!(
+            active_interceptors(&client),
+            1,
+            "dropping the token removed its own registration and no other"
+        );
+        assert!(api.registration.is_active());
+        assert!(client.has_stanza_interceptors());
+    }
+
+    fn active_interceptors(client: &Arc<Client>) -> u64 {
+        client
+            .plugin_stats()
+            .expect("plugin stats")
+            .plugins
+            .first()
+            .expect("plugin stats entry")
+            .stanza_interceptors
+    }
+
+    #[tokio::test]
+    async fn shutdown_invalidates_a_retained_registration() {
+        // The plugin API holds the token, so nothing else would drop it. A
+        // client that is shutting down must not still be asking a plugin what
+        // to do with its stanzas.
+        let client = complete_builder()
+            .await
+            .with_plugin(InterceptingPlugin)
+            .build()
+            .await
+            .expect("intercepting plugin")
+            .into_client();
+        let api = client
+            .plugin::<InterceptingPlugin>()
+            .expect("interception API");
+
+        let _ = client.shutdown().await;
+        assert!(!api.registration.is_active());
+        assert!(!client.has_stanza_interceptors());
+    }
+
+    #[tokio::test]
+    async fn registering_after_shutdown_is_refused() {
+        let client = complete_builder()
+            .await
+            .with_plugin(InterceptingPlugin)
+            .build()
+            .await
+            .expect("intercepting plugin")
+            .into_client();
+        let api = client
+            .plugin::<InterceptingPlugin>()
+            .expect("interception API");
+
+        let _ = client.shutdown().await;
+        assert!(matches!(
+            api.interception.register(Arc::new(PanickingInterceptor)),
+            Err(PluginResourceError::ShuttingDown)
+        ));
+        assert!(!client.has_stanza_interceptors());
+    }
+
+    #[tokio::test]
+    async fn each_gated_kind_holds_its_own_lease() {
+        // Subscribing to a gated kind is not enough on its own: the client only
+        // produces those events while a lease is held, so a subscription that
+        // acquired the wrong one would deliver nothing and look correct.
+        let client = complete_builder()
+            .await
+            .with_plugin(EventSubscriptionPlugin)
+            .build()
+            .await
+            .expect("event subscription plugin")
+            .into_client();
+        let subscription = client
+            .plugin::<EventSubscriptionPlugin>()
+            .expect("subscription API");
+
+        assert!(
+            subscription
+                .update_interest(EventInterest::of(&[EventKind::DecryptedPayload]))
+                .expect("interest update")
+        );
+        assert!(client.decrypted_payload_forwarding_enabled());
+        assert!(
+            !client.raw_node_forwarding_enabled(),
+            "the kind that is no longer wanted releases its own lease"
+        );
+        assert!(
+            !client.enc_decrypt_failed_forwarding_enabled(),
+            "the success half of a decrypt must not turn on the failure half"
+        );
+
+        // All at once, then each removed on its own.
+        assert!(
+            subscription
+                .update_interest(EventInterest::of(&[
+                    EventKind::RawNode,
+                    EventKind::DecryptedPayload,
+                    EventKind::SentFrame,
+                    EventKind::EncDecryptFailed,
+                ]))
+                .expect("interest update")
+        );
+        assert!(client.raw_node_forwarding_enabled());
+        assert!(client.decrypted_payload_forwarding_enabled());
+        assert!(client.sent_frame_forwarding_enabled());
+        assert!(client.enc_decrypt_failed_forwarding_enabled());
+
+        assert!(
+            subscription
+                .update_interest(EventInterest::of(&[EventKind::RawNode]))
+                .expect("interest update")
+        );
+        assert!(client.raw_node_forwarding_enabled(), "kept");
+        assert!(!client.decrypted_payload_forwarding_enabled(), "released");
+        assert!(!client.sent_frame_forwarding_enabled(), "released");
+        assert!(!client.enc_decrypt_failed_forwarding_enabled(), "released");
+
+        assert!(
+            subscription
+                .update_interest(EventInterest::of(&[EventKind::SentFrame]))
+                .expect("interest update")
+        );
+        assert!(client.sent_frame_forwarding_enabled());
+        assert!(!client.raw_node_forwarding_enabled(), "released");
+
+        assert!(
+            subscription
+                .update_interest(EventInterest::of(&[EventKind::EncDecryptFailed]))
+                .expect("interest update")
+        );
+        assert!(client.enc_decrypt_failed_forwarding_enabled());
+        assert!(!client.sent_frame_forwarding_enabled(), "released");
+        assert!(
+            !client.decrypted_payload_forwarding_enabled(),
+            "and the failure half must not drag the success half back in"
+        );
+
+        assert!(subscription.unsubscribe());
+        assert!(!client.raw_node_forwarding_enabled());
+        assert!(!client.decrypted_payload_forwarding_enabled());
+        assert!(!client.sent_frame_forwarding_enabled());
+        assert!(!client.enc_decrypt_failed_forwarding_enabled());
     }
 
     #[tokio::test]
@@ -5202,7 +6380,7 @@ mod tests {
                 .core_event_subscriptions,
             0
         );
-        client.disconnect().await;
+        let _ = client.shutdown().await;
     }
 
     #[tokio::test]
@@ -5262,7 +6440,7 @@ mod tests {
                 .all(|registration| registration.upgrade().is_none())
         );
         assert_eq!(resources.stats().core_event_subscriptions, 0);
-        client.disconnect().await;
+        let _ = client.shutdown().await;
     }
 
     #[tokio::test]
@@ -5302,7 +6480,7 @@ mod tests {
             .find(|plugin| plugin.plugin_id == "shutdown-signal")
             .expect("unaffected plugin stats");
         assert_eq!(unaffected.health, PluginHealth::Healthy);
-        client.disconnect().await;
+        let _ = client.shutdown().await;
     }
 
     #[test]
@@ -5354,7 +6532,7 @@ mod tests {
             .expect("panicking plugin stats");
         assert_eq!(panicking.health, PluginHealth::Degraded);
         assert_eq!(panicking.resource_teardown_panics, 1);
-        client.disconnect().await;
+        let _ = client.shutdown().await;
     }
 
     #[tokio::test]
@@ -5377,7 +6555,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("reentrant handler teardown must not deadlock");
         shutdown.join().expect("shutdown thread");
-        client.disconnect().await;
+        let _ = client.shutdown().await;
     }
 
     #[tokio::test]
@@ -5411,7 +6589,7 @@ mod tests {
             .expect("rejected reentrant subscription must not deadlock");
         assert!(matches!(result, Err(PluginResourceError::ShuttingDown)));
         subscribe.join().expect("subscription thread");
-        client.disconnect().await;
+        let _ = client.shutdown().await;
     }
 
     #[tokio::test]
@@ -5441,7 +6619,7 @@ mod tests {
                 .event_bus
                 .has_handler_for(EventKind::Connected)
         );
-        retained_client.disconnect().await;
+        let _ = retained_client.shutdown().await;
     }
 
     struct CapabilityProbe;
@@ -5454,7 +6632,7 @@ mod tests {
                 .with_capability(PluginCapability::Messaging)
         }
 
-        fn install(&self, context: PluginContext) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             Box::pin(async move {
                 Ok(Arc::new([
                     context.core_events().is_some(),
@@ -5481,7 +6659,7 @@ mod tests {
             Some(&[false, false, true, false, false])
         );
         assert!(client.plugin_event_router().is_none());
-        client.disconnect().await;
+        let _ = client.shutdown().await;
     }
 
     struct PluginEventPublisher;
@@ -5494,13 +6672,13 @@ mod tests {
                 .with_capability(PluginCapability::PluginEvents)
         }
 
-        fn install(&self, context: PluginContext) -> BoxFuture<'_, anyhow::Result<Arc<Self::Api>>> {
+        fn install(&self, context: PluginContext) -> BoxFuture<'_, PluginResult<Arc<Self::Api>>> {
             Box::pin(async move {
                 context
                     .plugin_events()
                     .cloned()
                     .map(Arc::new)
-                    .ok_or_else(|| anyhow::anyhow!("plugin events capability missing"))
+                    .ok_or_else(|| -> PluginError { "plugin events capability missing".into() })
             })
         }
     }
@@ -5584,7 +6762,7 @@ mod tests {
         assert_eq!(event.connection_generation, generation);
         assert_eq!(event.sequence, 1);
 
-        let next_generation = client.connection_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let next_generation = client.advance_generation_for_test(1, Ordering::SeqCst) + 1;
         publisher
             .publish(&tick, 2, PluginEventPayloadEncoding::Json, Bytes::new())
             .expect("publish after generation change");
@@ -5592,7 +6770,7 @@ mod tests {
         assert_eq!(event.connection_generation, next_generation);
         assert_eq!(event.sequence, 2);
 
-        client.disconnect().await;
+        let _ = client.shutdown().await;
         assert!(matches!(
             publisher.publish(&tick, 2, PluginEventPayloadEncoding::Json, Bytes::new(),),
             Err(PluginEventPublishError::Resource(

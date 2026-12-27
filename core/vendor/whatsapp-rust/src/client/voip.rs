@@ -1,390 +1,53 @@
 //! Call-control accessor. Reject/terminate are always available since their stanza builders live in
 //! core; the high-level call/accept flows, including their signaling, need the `voip` feature.
 
-#[cfg(feature = "voip-runtime")]
-use std::mem::size_of;
-#[cfg(feature = "voip-runtime")]
+#[cfg(feature = "voip-control")]
 use std::sync::Arc;
-#[cfg(feature = "voip-runtime")]
+#[cfg(feature = "voip-control")]
 use std::time::Duration;
 
-#[cfg(feature = "voip-runtime")]
-use log::warn;
-use wacore::stanza::call::{TerminateParams, build_reject, build_terminate};
-#[cfg(feature = "voip-runtime")]
-use wacore::stanza::group_call::{
-    build_active_group_accept, build_active_group_preaccept, build_call_link_create,
-    build_call_link_join_with_capability, build_call_link_query, build_raise_hand,
-    build_screen_share, build_waiting_room_admit, build_waiting_room_deny,
-    build_waiting_room_heartbeat, build_waiting_room_toggle, parse_call_link_create_ack,
-    parse_call_link_join_ack, parse_call_link_join_call_id, parse_call_link_query_ack,
-    parse_waiting_room_admit_ack, parse_waiting_room_deny_ack, parse_waiting_room_toggle_ack,
-};
+#[cfg(not(feature = "voip-control"))]
+use wacore::stanza::call::build_reject;
+#[cfg(not(feature = "voip-control"))]
+use wacore::stanza::call::{TerminateParams, build_terminate};
 use wacore::types::call::IncomingCall;
-#[cfg(feature = "voip-runtime")]
-use wacore::types::call::{CallAction, VideoState};
-#[cfg(feature = "voip-runtime")]
+#[cfg(feature = "voip-control")]
 use wacore::types::group_call::{
-    CallLink, CallLinkJoin, CallLinkMedia, CallLinkPreview, GroupCallUpdate, ScreenShare,
-    ScreenShareState, WaitingRoom,
+    CallLink, CallLinkJoin, CallLinkMedia, CallLinkPreview, ScreenShareState,
 };
-#[cfg(feature = "voip-runtime")]
-use wacore::voip::{AudioFormat, CallEvent, CallPhase, CallSession, VideoControl};
+#[cfg(feature = "voip-control")]
+use wacore::voip_control::MediaAudioFormat as AudioFormat;
 use wacore_binary::Jid;
-#[cfg(feature = "voip-runtime")]
-use wacore_binary::Node;
-#[cfg(feature = "voip-runtime")]
-use wacore_binary::Server;
-#[cfg(feature = "voip-runtime")]
-use zeroize::Zeroizing;
 
-#[cfg(feature = "voip-runtime")]
-use super::ResponseWaiter;
 use super::{Client, ClientError};
 
-#[cfg(feature = "voip-runtime")]
-const CALL_SERVICE_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-#[cfg(feature = "voip-runtime")]
-const WAITING_ROOM_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
-#[cfg(feature = "voip-runtime")]
-const WAITING_ROOM_HEARTBEAT_MAX_CONSECUTIVE_FAILURES: u8 = 3;
-#[cfg(feature = "voip-runtime")]
-const MAX_PENDING_CALL_LINK_TRANSITIONS: usize = 32;
-#[cfg(feature = "voip-runtime")]
-const MAX_PENDING_CALL_LINK_TRANSITION_BYTES: usize = 1024 * 1024;
-#[cfg(feature = "voip-runtime")]
-const MAX_PENDING_CALL_LINK_SATURATION_FINGERPRINTS: usize = 32;
+/// How long an installed [`RelayTransportProvider`](wacore::voip_control::transport::RelayTransportProvider) has to
+/// hand back a factory before the call gives up on it.
+///
+/// Generous, because building one may involve a real device or a permission prompt, and short
+/// enough that a provider which never answers fails the call instead of parking its setup task
+/// forever.
+///
+/// Engine-side: only the resident backend dials through this, so it exists exactly when the
+/// engine does.
+#[cfg(feature = "voip-engine-wacore")]
+const RELAY_PROVIDER_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(all(test, feature = "voip-control"))]
+use crate::voip::call_link_pending::PendingCallLinkBuffer;
+#[cfg(all(test, feature = "voip-control"))]
+use crate::voip::call_link_pending::{
+    MAX_PENDING_CALL_LINK_SATURATION_FINGERPRINTS, MAX_PENDING_CALL_LINK_TRANSITION_BYTES,
+    MAX_PENDING_CALL_LINK_TRANSITIONS,
+};
+#[cfg(feature = "voip-control")]
+use crate::voip::group_control::GroupControl;
+#[cfg(all(test, feature = "voip-control"))]
+use wacore::types::group_call::{GroupCallUpdate, WaitingRoom};
 
 /// Opaque call-control handle obtained via [`Client::voip`]. Borrows the client;
 /// kept as a newtype so the surface can grow without breaking callers.
 pub struct Voip<'a> {
     client: &'a Client,
-}
-
-#[cfg(feature = "voip-runtime")]
-struct CallLinkRegistrationGuard {
-    client: std::sync::Weak<Client>,
-    registry: Arc<wacore::voip::CallRegistry>,
-    call_id: String,
-    call_creator: Jid,
-    generation: u64,
-    armed: bool,
-}
-
-#[cfg(feature = "voip-runtime")]
-pub(crate) struct CallLinkJoinRegistration {
-    pub(crate) join: CallLinkJoin,
-    pub(crate) generation: u64,
-}
-
-#[cfg(feature = "voip-runtime")]
-#[derive(Clone, Copy)]
-enum WaitingRoomUserAction {
-    Admit,
-    Deny,
-}
-
-#[cfg(feature = "voip-runtime")]
-enum PendingCallLinkTransition {
-    Group(Box<GroupCallUpdate>),
-    WaitingRoom(WaitingRoom),
-    RawEpoch {
-        call_creator: Jid,
-        sender: Jid,
-        transaction_id: u32,
-        raw_epoch: Zeroizing<Vec<u8>>,
-    },
-    Terminated {
-        call_creator: Jid,
-        sender: Jid,
-    },
-    Saturated,
-}
-
-#[cfg(feature = "voip-runtime")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PendingCallLinkBuffer {
-    NotPending,
-    Buffered,
-    Saturated,
-}
-
-#[cfg(feature = "voip-runtime")]
-impl PendingCallLinkBuffer {
-    pub(crate) fn suppresses_dispatch(self) -> bool {
-        self != Self::NotPending
-    }
-}
-
-#[cfg(feature = "voip-runtime")]
-impl PendingCallLinkTransition {
-    fn group_heap_bytes(update: &GroupCallUpdate) -> usize {
-        use wacore::stats::HeapSize;
-
-        size_of::<GroupCallUpdate>() + update.heap_bytes()
-    }
-
-    fn waiting_room_heap_bytes(room: &WaitingRoom) -> usize {
-        use wacore::stats::HeapSize;
-
-        room.heap_bytes()
-    }
-
-    fn heap_bytes(&self) -> usize {
-        use wacore::stats::HeapSize;
-
-        match self {
-            Self::Group(update) => Self::group_heap_bytes(update),
-            Self::WaitingRoom(room) => Self::waiting_room_heap_bytes(room),
-            Self::RawEpoch {
-                call_creator,
-                sender,
-                raw_epoch,
-                ..
-            } => call_creator
-                .heap_bytes()
-                .saturating_add(sender.heap_bytes())
-                .saturating_add(raw_epoch.capacity()),
-            Self::Terminated {
-                call_creator,
-                sender,
-            } => call_creator
-                .heap_bytes()
-                .saturating_add(sender.heap_bytes()),
-            Self::Saturated => 0,
-        }
-    }
-}
-
-#[cfg(feature = "voip-runtime")]
-#[derive(Default)]
-pub(super) struct PendingCallLinkJoins {
-    active: usize,
-    bound_call_id: Option<String>,
-    transitions: std::collections::HashMap<String, Vec<PendingCallLinkTransition>>,
-    saturation_fingerprints: Vec<u64>,
-    saturation_hash_builder: std::collections::hash_map::RandomState,
-    untracked_saturation: bool,
-}
-
-#[cfg(feature = "voip-runtime")]
-impl PendingCallLinkJoins {
-    fn accepts(&self, call_id: &str) -> bool {
-        self.bound_call_id
-            .as_deref()
-            .is_none_or(|bound| bound == call_id)
-    }
-
-    fn can_buffer_transition(&self, call_id: &str, payload_bytes: usize) -> bool {
-        use wacore::stats::HeapSize;
-
-        let entries = self.transitions.values().map(Vec::len).sum::<usize>();
-        if entries >= MAX_PENDING_CALL_LINK_TRANSITIONS {
-            return false;
-        }
-        let new_key_bytes = if self.transitions.contains_key(call_id) {
-            0
-        } else {
-            size_of::<String>() + call_id.heap_bytes()
-        };
-        let structural_reserve = MAX_PENDING_CALL_LINK_TRANSITIONS
-            .saturating_mul(size_of::<PendingCallLinkTransition>());
-        self.memory_stats()
-            .bytes
-            .saturating_add(payload_bytes.try_into().unwrap_or(u64::MAX))
-            .saturating_add(new_key_bytes.try_into().unwrap_or(u64::MAX))
-            .saturating_add(structural_reserve.try_into().unwrap_or(u64::MAX))
-            <= MAX_PENDING_CALL_LINK_TRANSITION_BYTES as u64
-    }
-
-    fn bind_call_id(&mut self, call_id: &str) {
-        let fingerprint = self.call_id_fingerprint(call_id);
-        self.bound_call_id = Some(call_id.to_string());
-        self.transitions.retain(|retained, _| retained == call_id);
-        self.saturation_fingerprints
-            .retain(|retained| *retained == fingerprint);
-    }
-
-    fn prepare_bound_retry(&mut self, call_id: &str) -> bool {
-        if !self.untracked_saturation || self.bound_call_id.as_deref() != Some(call_id) {
-            return false;
-        }
-        // The first ACK gives the provisional buffer an exact identity. When unrelated traffic
-        // exhausted even the overflow fingerprints, retry the join from that bound state instead
-        // of either failing the valid call or silently ignoring a possibly dropped transition.
-        // The refreshed ACK is the new authoritative floor; controls racing the retry are retained
-        // only for this call id and replayed after it.
-        self.transitions.clear();
-        self.saturation_fingerprints.clear();
-        self.untracked_saturation = false;
-        true
-    }
-
-    fn is_saturated(&self, call_id: &str) -> bool {
-        self.untracked_saturation
-            || self
-                .saturation_fingerprints
-                .contains(&self.call_id_fingerprint(call_id))
-            || self.transitions.get(call_id).is_some_and(|transitions| {
-                transitions
-                    .iter()
-                    .any(|transition| matches!(transition, PendingCallLinkTransition::Saturated))
-            })
-    }
-
-    fn call_id_fingerprint(&self, call_id: &str) -> u64 {
-        use std::hash::BuildHasher;
-
-        self.saturation_hash_builder.hash_one(call_id)
-    }
-
-    fn mark_saturated(&mut self, call_id: &str) {
-        // Saturation belongs to the call whose transition could not be retained. An unrelated
-        // creator-authenticated control must not poison the one unknown call-link join that owns
-        // this bounded buffer.
-        self.transitions.remove(call_id);
-        if self.can_buffer_transition(call_id, 0) {
-            self.transitions.insert(
-                call_id.to_string(),
-                vec![PendingCallLinkTransition::Saturated],
-            );
-            return;
-        }
-        let fingerprint = self.call_id_fingerprint(call_id);
-        if self.saturation_fingerprints.contains(&fingerprint) {
-            return;
-        }
-        if self.saturation_fingerprints.len() < MAX_PENDING_CALL_LINK_SATURATION_FINGERPRINTS {
-            // Keep the failure identity in fixed-size metadata even when unrelated payloads have
-            // consumed every transition slot. Binding the ACK can then fail exactly the join whose
-            // admission state was dropped without letting unrelated saturation poison it.
-            self.saturation_fingerprints.push(fingerprint);
-        } else {
-            // If even the bounded fingerprint reserve is exhausted, remember that exact
-            // membership is ambiguous. Once the ACK binds a call id, the join path refreshes its
-            // authoritative state before registration instead of guessing or failing another id.
-            self.untracked_saturation = true;
-        }
-    }
-
-    pub(super) fn memory_stats(&self) -> wacore::stats::CollectionStats {
-        use wacore::stats::HeapSize;
-
-        let transition_bytes = self
-            .transitions
-            .iter()
-            .map(|(call_id, transitions)| {
-                size_of::<String>()
-                    + call_id.heap_bytes()
-                    + transitions.capacity() * size_of::<PendingCallLinkTransition>()
-                    + transitions
-                        .iter()
-                        .map(PendingCallLinkTransition::heap_bytes)
-                        .sum::<usize>()
-            })
-            .sum::<usize>();
-        let bytes = transition_bytes
-            .saturating_add(self.saturation_fingerprints.capacity() * size_of::<u64>());
-        wacore::stats::CollectionStats::new(
-            self.transitions
-                .values()
-                .map(Vec::len)
-                .sum::<usize>()
-                .saturating_add(self.saturation_fingerprints.len())
-                .saturating_add(usize::from(self.untracked_saturation))
-                .try_into()
-                .unwrap_or(u64::MAX),
-            bytes.try_into().unwrap_or(u64::MAX),
-        )
-    }
-}
-
-#[cfg(feature = "voip-runtime")]
-struct PendingCallLinkJoinGuard {
-    state: Arc<std::sync::Mutex<PendingCallLinkJoins>>,
-}
-
-#[cfg(feature = "voip-runtime")]
-impl Drop for PendingCallLinkJoinGuard {
-    fn drop(&mut self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.active = state.active.saturating_sub(1);
-        if state.active == 0 {
-            state.bound_call_id = None;
-            state.transitions.clear();
-            state.saturation_fingerprints.clear();
-            state.untracked_saturation = false;
-        }
-    }
-}
-
-#[cfg(feature = "voip-runtime")]
-impl CallLinkRegistrationGuard {
-    fn new(
-        client: &Client,
-        registry: Arc<wacore::voip::CallRegistry>,
-        call_id: &str,
-        call_creator: Jid,
-        generation: u64,
-    ) -> Self {
-        Self {
-            client: client.self_weak.get().cloned().unwrap_or_default(),
-            registry,
-            call_id: call_id.to_string(),
-            call_creator,
-            generation,
-            armed: true,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-#[cfg(feature = "voip-runtime")]
-impl Drop for CallLinkRegistrationGuard {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        let Some(client) = self.client.upgrade() else {
-            self.registry
-                .remove_if_current(&self.call_id, self.generation);
-            return;
-        };
-        let registry = self.registry.clone();
-        let call_id = self.call_id.clone();
-        let call_creator = self.call_creator.clone();
-        let generation = self.generation;
-        let runtime = client.runtime.clone();
-        runtime
-            .spawn(Box::pin(async move {
-                // A cancelled admitted join is still live on the call service. Claim this exact
-                // generation under the replacement lane before deciding whether a wire terminate
-                // is required; waiting-room cancellation remains local-only.
-                let _transition = client.lock_answer_transition(&call_id).await;
-                let Some(phase) = registry.remove_if_current_with_phase(&call_id, generation)
-                else {
-                    return;
-                };
-                if phase == CallPhase::WaitingRoom {
-                    return;
-                }
-                let target = Jid::new(&call_id, Server::Call);
-                crate::voip::facade::send_answer_terminate(
-                    &client,
-                    &call_id,
-                    &target,
-                    &call_creator,
-                )
-                .await;
-            }))
-            .detach();
-    }
 }
 
 impl Client {
@@ -396,132 +59,161 @@ impl Client {
 
     /// The per-call media registry the `voip` facade registers active calls in. `pub(crate)` so the
     /// facade and the connection-cleanup teardown share one instance.
-    #[cfg(feature = "voip-runtime")]
-    pub(crate) fn call_registry(&self) -> Arc<wacore::voip::CallRegistry> {
-        self.call_registry.clone()
+    #[cfg(feature = "voip-control")]
+    pub(crate) fn call_registry(&self) -> Arc<wacore::voip_control::registry::CallRegistry> {
+        self.voip_state().call_registry.clone()
     }
 
-    #[cfg(feature = "voip-runtime")]
-    fn begin_call_link_join(&self) -> PendingCallLinkJoinGuard {
-        let mut state = self
-            .pending_call_link_joins
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.active == 0 {
-            state.bound_call_id = None;
-            state.transitions.clear();
-            state.saturation_fingerprints.clear();
-            state.untracked_saturation = false;
-        }
-        state.active = state.active.saturating_add(1);
-        drop(state);
-        PendingCallLinkJoinGuard {
-            state: self.pending_call_link_joins.clone(),
-        }
-    }
-
-    #[cfg(feature = "voip-runtime")]
-    pub(crate) fn pending_call_link_control_candidate(
+    /// Install the platform's way onto the media wire.
+    ///
+    /// A relay endpoint is a `SocketAddr` the server names per call, and what dials it is the
+    /// platform's business: on a `voip-relay-native` build the default is this crate's own
+    /// UDP/DTLS/SCTP/DataChannel dialer, and nothing else needs to say so. Everywhere else -- a
+    /// browser above all, where there is no UDP socket to open and an `RTCPeerConnection` reaches
+    /// the same relay over the same pre-negotiated DataChannel -- this is how the transport gets
+    /// in.
+    ///
+    /// Call it before placing or answering a call; a call already running keeps the transport it
+    /// dialled with. Installing one on a native build replaces the default rather than racing it,
+    /// which is also how a packet tap or an in-memory transport gets used against a real client.
+    #[cfg(feature = "voip-control")]
+    pub fn set_relay_transport_provider(
         &self,
-        call_id: &str,
-        call_creator: &Jid,
-        sender: &Jid,
-    ) -> bool {
-        let state = self
-            .pending_call_link_joins
+        provider: Arc<dyn wacore::voip_control::transport::RelayTransportProvider>,
+    ) {
+        *self
+            .voip_state()
+            .relay_transport_provider
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.active != 0
-            && !call_id.is_empty()
-            && state.accepts(call_id)
-            && crate::wafluent_hooks::call_sender_ok(sender, call_creator, call_id)
-            && self.call_registry.generation_of(call_id).is_none()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(provider);
     }
 
-    /// Bind the one serialized pending link join to the ACK's exact call id before the read loop
-    /// wakes the request task. Controls for unrelated unknown calls can no longer consume its
-    /// retained-entry or byte budget during the ACK/registration race.
-    #[cfg(feature = "voip-runtime")]
-    pub(crate) fn bind_pending_call_link_join_ack(&self, response: &wacore_binary::NodeRef<'_>) {
-        let Ok(call_id) = parse_call_link_join_call_id(response) else {
-            return;
-        };
-        let mut state = self
-            .pending_call_link_joins
+    /// Route the native relay transport's UDP through `dialer`, e.g. a proxy the chat socket
+    /// already uses, instead of a direct socket that would reveal this host's address to the relay.
+    ///
+    /// Every candidate port and every reconnect of a call dials through it, and a dialer error
+    /// fails that dial rather than falling back to a direct socket. An installed
+    /// [`set_relay_transport_provider`](Self::set_relay_transport_provider) still takes precedence,
+    /// since it replaces the native transport altogether. Like that setter, it applies to calls
+    /// set up after it is installed.
+    #[cfg(feature = "voip-relay-native")]
+    pub fn set_relay_datagram_dialer(
+        &self,
+        dialer: Arc<dyn crate::voip::transport::DatagramDialer>,
+    ) {
+        *self
+            .voip_state()
+            .relay_datagram_dialer
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.active != 0 {
-            state.bind_call_id(&call_id);
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(dialer);
+    }
+
+    /// The factory that dials `relay`, from the installed provider or this build's default.
+    ///
+    /// The error is `CallError::Setup` rather than a panic or a `compile_error!`, because "this
+    /// build has no way onto the media wire" is a fact about a deployment: a page that has not
+    /// installed a provider yet is in exactly the state a page with no `RTCPeerConnection` is in
+    /// permanently, and both deserve a sentence rather than a crash.
+    ///
+    /// Engine-side: the sole caller is the resident backend, so this exists exactly when the
+    /// engine does. A foreign backend dials its own transport.
+    #[cfg(feature = "voip-engine-wacore")]
+    pub(crate) async fn relay_transport_factory(
+        &self,
+        relay: &wacore::voip_control::transport::RelayEndpointParams,
+    ) -> Result<Arc<dyn wacore::voip_control::transport::RelayTransportFactory>, CallError> {
+        let addr = relay.addr;
+        let installed = self
+            .voip_state()
+            .relay_transport_provider
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(provider) = installed {
+            // Bounded, because this await is new and a stalled one is worse than it looks. The
+            // native dialer this replaced was a synchronous constructor, so nothing on the call
+            // setup path could park here; an installed provider is somebody else's code doing
+            // somebody else's I/O -- a browser building an `RTCPeerConnection` is a call into JS --
+            // and one that never resolves leaves the outgoing relay waiter holding a pending call
+            // it has already removed from the map, where a hangup can no longer find it to end it.
+            //
+            // A timeout rather than a race against the call's own `ended`: this is the one place
+            // every path goes through, so bounding it here covers the answer, the group join and
+            // the call-link join as well as the outgoing waiter that made it visible. It also
+            // mirrors what the native factory already does one layer down with
+            // `RELAY_CONNECT_TIMEOUT`, rather than inventing a second shape for the same problem.
+            return match wacore::runtime::timeout(
+                &*self.runtime,
+                RELAY_PROVIDER_TIMEOUT,
+                provider.factory(relay),
+            )
+            .await
+            {
+                Ok(built) => {
+                    built.map_err(|e| CallError::Setup(format!("relay transport for {addr}: {e}")))
+                }
+                Err(_) => Err(CallError::Setup(format!(
+                    "the installed relay transport provider did not answer for {addr} within \
+                     {RELAY_PROVIDER_TIMEOUT:?}"
+                ))),
+            };
+        }
+        #[cfg(feature = "voip-relay-native")]
+        {
+            let factory =
+                crate::voip::transport::RelayMediaChannelFactory::new(addr, self.runtime.clone());
+            let dialer = self
+                .voip_state()
+                .relay_datagram_dialer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            Ok(Arc::new(match dialer {
+                Some(dialer) => factory.with_dialer(dialer),
+                None => factory,
+            }))
+        }
+        #[cfg(not(feature = "voip-relay-native"))]
+        {
+            Err(CallError::Setup(format!(
+                "no relay media transport for {addr}: this build has no native relay dialler \
+                 (`voip-relay-native`), so it needs one installed with \
+                 `Client::set_relay_transport_provider`"
+            )))
         }
     }
 
-    #[cfg(feature = "voip-runtime")]
-    fn prepare_pending_call_link_join_retry(&self, call_id: &str) -> bool {
-        let mut state = self
-            .pending_call_link_joins
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.prepare_bound_retry(call_id)
+    #[cfg(all(test, feature = "voip-control"))]
+    fn begin_call_link_join(&self) -> crate::voip::call_link_pending::PendingCallLinkJoinGuard {
+        self.voip_state().direct.begin_call_link_join()
     }
 
-    /// Buffer a creator-authenticated admission snapshot while its link-join ACK is being
-    /// registered. The pending-state lock is shared with registration, closing both orderings of
-    /// the ACK/update race without accepting arbitrary unknown calls.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
+    pub(crate) fn bind_pending_call_link_join_ack(&self, response: &wacore_binary::NodeRef<'_>) {
+        self.voip_state()
+            .direct
+            .bind_pending_call_link_join_ack(response);
+    }
+
+    #[cfg(all(test, feature = "voip-control"))]
+    fn prepare_pending_call_link_join_retry(&self, call_id: &str) -> bool {
+        self.voip_state()
+            .direct
+            .prepare_pending_call_link_join_retry(call_id)
+    }
+
+    #[cfg(all(test, feature = "voip-control"))]
     pub(crate) fn buffer_pending_call_link_update(
         &self,
         update: &GroupCallUpdate,
         sender: &Jid,
     ) -> PendingCallLinkBuffer {
-        let mut state = self
-            .pending_call_link_joins
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.active == 0
-            || update.call_id.is_empty()
-            || !state.accepts(&update.call_id)
-            || !crate::wafluent_hooks::call_sender_ok(sender, &update.call_creator, &update.call_id)
-            || self.call_registry.generation_of(&update.call_id).is_some()
-        {
-            return PendingCallLinkBuffer::NotPending;
-        }
-        if state.is_saturated(&update.call_id) {
-            return PendingCallLinkBuffer::Saturated;
-        }
-        if state
-            .transitions
-            .get(&update.call_id)
-            .into_iter()
-            .flatten()
-            .rev()
-            .find_map(|transition| match transition {
-                PendingCallLinkTransition::Group(update) => Some(update.transaction_id),
-                PendingCallLinkTransition::WaitingRoom(_)
-                | PendingCallLinkTransition::RawEpoch { .. }
-                | PendingCallLinkTransition::Terminated { .. }
-                | PendingCallLinkTransition::Saturated => None,
-            })
-            .is_some_and(|transaction_id| transaction_id >= update.transaction_id)
-        {
-            return PendingCallLinkBuffer::Buffered;
-        }
-        if !state.can_buffer_transition(
-            &update.call_id,
-            PendingCallLinkTransition::group_heap_bytes(update),
-        ) {
-            state.mark_saturated(&update.call_id);
-            return PendingCallLinkBuffer::Saturated;
-        }
-        state
-            .transitions
-            .entry(update.call_id.clone())
-            .or_default()
-            .push(PendingCallLinkTransition::Group(Box::new(update.clone())));
-        PendingCallLinkBuffer::Buffered
+        self.voip_state()
+            .direct
+            .buffer_pending_call_link_update(update, sender)
     }
 
-    /// Retain a creator-authenticated epoch that overtook publication of the call-link generation.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(all(test, feature = "voip-control"))]
     pub(crate) fn buffer_pending_call_link_epoch(
         &self,
         call_id: &str,
@@ -530,364 +222,90 @@ impl Client {
         transaction_id: u32,
         raw_epoch: &[u8],
     ) -> PendingCallLinkBuffer {
-        let mut state = self
-            .pending_call_link_joins
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.active == 0
-            || call_id.is_empty()
-            || !state.accepts(call_id)
-            || !crate::wafluent_hooks::call_sender_ok(sender, call_creator, call_id)
-            || self.call_registry.generation_of(call_id).is_some()
-        {
-            return PendingCallLinkBuffer::NotPending;
-        }
-        if state.is_saturated(call_id) {
-            return PendingCallLinkBuffer::Saturated;
-        }
-        if state
-            .transitions
-            .get(call_id)
-            .into_iter()
-            .flatten()
-            .rev()
-            .find_map(|transition| match transition {
-                PendingCallLinkTransition::RawEpoch {
-                    call_creator: retained_creator,
-                    sender: retained_sender,
-                    transaction_id,
-                    ..
-                } if retained_creator == call_creator && retained_sender == sender => {
-                    Some(*transaction_id)
-                }
-                _ => None,
-            })
-            .is_some_and(|retained| retained >= transaction_id)
-        {
-            return PendingCallLinkBuffer::Buffered;
-        }
-        if !state.can_buffer_transition(call_id, raw_epoch.len()) {
-            state.mark_saturated(call_id);
-            return PendingCallLinkBuffer::Saturated;
-        }
-        state
-            .transitions
-            .entry(call_id.to_string())
-            .or_default()
-            .push(PendingCallLinkTransition::RawEpoch {
-                call_creator: call_creator.clone(),
-                sender: sender.clone(),
-                transaction_id,
-                raw_epoch: Zeroizing::new(raw_epoch.to_vec()),
-            });
-        PendingCallLinkBuffer::Buffered
+        self.voip_state().direct.buffer_pending_call_link_epoch(
+            call_id,
+            call_creator,
+            sender,
+            transaction_id,
+            raw_epoch,
+        )
     }
 
-    /// Mark a creator-authenticated call-link generation as ended before its ACK is registered.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(all(test, feature = "voip-control"))]
     pub(crate) fn buffer_pending_call_link_terminate(
         &self,
         call_id: &str,
         call_creator: &Jid,
         sender: &Jid,
     ) -> PendingCallLinkBuffer {
-        let mut state = self
-            .pending_call_link_joins
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.active == 0
-            || call_id.is_empty()
-            || !state.accepts(call_id)
-            || !crate::wafluent_hooks::call_sender_ok(sender, call_creator, call_id)
-            || self.call_registry.generation_of(call_id).is_some()
-        {
-            return PendingCallLinkBuffer::NotPending;
-        }
-        if state.is_saturated(call_id) {
-            return PendingCallLinkBuffer::Saturated;
-        }
-        if state
-            .transitions
-            .get(call_id)
-            .into_iter()
-            .flatten()
-            .any(|transition| {
-                matches!(
-                    transition,
-                    PendingCallLinkTransition::Terminated {
-                        call_creator: retained_creator,
-                        sender: retained_sender,
-                    } if retained_creator == call_creator && retained_sender == sender
-                )
-            })
-        {
-            return PendingCallLinkBuffer::Buffered;
-        }
-        if !state.can_buffer_transition(call_id, 0) {
-            state.mark_saturated(call_id);
-            return PendingCallLinkBuffer::Saturated;
-        }
-        state
-            .transitions
-            .entry(call_id.to_string())
-            .or_default()
-            .push(PendingCallLinkTransition::Terminated {
-                call_creator: call_creator.clone(),
-                sender: sender.clone(),
-            });
-        PendingCallLinkBuffer::Buffered
+        self.voip_state()
+            .direct
+            .buffer_pending_call_link_terminate(call_id, call_creator, sender)
     }
 
-    /// Serialize a terminal control with publication of the call-link generation it targets.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(all(test, feature = "voip-control"))]
     pub(crate) async fn retain_or_apply_pending_call_link_terminate(
         &self,
         call_id: &str,
         call_creator: &Jid,
         sender: &Jid,
     ) -> bool {
-        let _answer_transition = self.lock_answer_transition(call_id).await;
-        let buffered = self.buffer_pending_call_link_terminate(call_id, call_creator, sender);
-        if buffered.suppresses_dispatch() {
-            return true;
-        }
-        let Some(generation) = self.call_registry.generation_of(call_id) else {
-            return false;
-        };
-        if !crate::wafluent_hooks::group_sender_authorized(
-            &self.call_registry,
-            call_id,
-            generation,
-            call_creator,
-            sender,
-        ) {
-            return false;
-        }
-        self.call_registry.remove_if_current(call_id, generation)
+        let direct = &self.voip_state().direct;
+        direct
+            .retain_or_apply_pending_call_link_terminate(
+                call_id,
+                call_creator,
+                sender,
+                direct.epoch(),
+            )
+            .await
     }
 
-    /// Buffer a creator-authenticated waiting-room snapshot in the same ordered call-link
-    /// transition stream as admission rosters.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(all(test, feature = "voip-control"))]
     pub(crate) fn buffer_pending_call_link_waiting_room(
         &self,
         room: &WaitingRoom,
         sender: &Jid,
     ) -> PendingCallLinkBuffer {
-        let mut state = self
-            .pending_call_link_joins
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if self.call_registry.generation_of(&room.call_id).is_some()
-            || state.active == 0
-            || room.call_id.is_empty()
-            || !state.accepts(&room.call_id)
-            || room.link_token.is_empty()
-            || !crate::wafluent_hooks::call_sender_ok(sender, &room.call_creator, &room.call_id)
-        {
-            return PendingCallLinkBuffer::NotPending;
-        }
-        if state.is_saturated(&room.call_id) {
-            return PendingCallLinkBuffer::Saturated;
-        }
-        if !state.can_buffer_transition(
-            &room.call_id,
-            PendingCallLinkTransition::waiting_room_heap_bytes(room),
-        ) {
-            state.mark_saturated(&room.call_id);
-            return PendingCallLinkBuffer::Saturated;
-        }
-        state
-            .transitions
-            .entry(room.call_id.clone())
-            .or_default()
-            .push(PendingCallLinkTransition::WaitingRoom(room.clone()));
-        PendingCallLinkBuffer::Buffered
+        self.voip_state()
+            .direct
+            .buffer_pending_call_link_waiting_room(room, sender)
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(all(test, feature = "voip-control"))]
     async fn register_call_link_session(
         &self,
-        session: CallSession,
+        session: wacore::voip_control::CallSession,
         waiting_room: Option<WaitingRoom>,
         expected_media: CallLinkMedia,
         expected_token: &str,
-    ) -> Result<u64, wacore::voip::GroupStateApply> {
-        let call_id = session.call_id.clone();
-        let call_creator = session.call_creator.clone();
-        let mut rekey_pending = session
-            .group
-            .as_ref()
-            .is_some_and(|update| update.rekey_requested);
-        // Share the stable call-id lane with every competing call registration. Once this join
-        // inserts its generation, no re-offer can replace it until all staged admission state has
-        // either committed to that generation or caused registration to fail.
-        let _answer_transition = self.lock_answer_transition(&call_id).await;
-        let mut state = self
-            .pending_call_link_joins
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.bind_call_id(&call_id);
-        let saturated = state.is_saturated(&call_id);
-        let staged = state.transitions.remove(&call_id).unwrap_or_default();
-        if saturated {
-            return Err(wacore::voip::GroupStateApply::InvalidSnapshot);
-        }
-        // WAFluent patch (diagnostics): which step of a link join fails, and on what.
-        let generation = self.call_registry.insert_call_link_checked(session).inspect_err(|e| {
-            warn!("call link: the join answer's own snapshot was refused ({e:?})");
-        })?;
-        log::info!("call link: registered, {} staged change(s) to apply", staged.len());
-        if let Some(room) = waiting_room {
-            let applied = self
-                .call_registry
-                .apply_waiting_room_if_current(room, generation);
-            if applied != wacore::voip::GroupStateApply::Applied {
-                self.call_registry.remove_if_current(&call_id, generation);
-                return Err(applied);
-            }
-        }
-        for transition in staged {
-            match transition {
-                PendingCallLinkTransition::Group(update)
-                    if update.call_creator == call_creator
-                        && update.media == expected_media.as_str() =>
-                {
-                    let mut update = *update;
-                    update.rekey_requested |= rekey_pending;
-                    let staged_rekey = update.rekey_requested;
-                    let facts = format!(
-                        "transaction {}, media {}, {} people ({} connected), relay: {}, creator is the call: {}, group chat: {}",
-                        update.transaction_id,
-                        update.media,
-                        update.participants.len(),
-                        update.participants.iter().filter(|p| p.state.as_deref() == Some("connected")).count(),
-                        update.relay.is_some(),
-                        update.call_creator.server == Server::Call,
-                        update.group_jid.is_some()
-                    );
-                    let facts = format!(
-                        "{facts}; limit {}; devices: {:?}",
-                        update.connected_limit,
-                        update
-                            .participants
-                            .iter()
-                            .flat_map(|person| person.devices.iter().map(move |d| format!(
-                                "person on {:?} (number known: {}), device on {:?} #{} pid {:?}, same user: {}, same as number: {}",
-                                person.jid.server,
-                                person.pn.is_some(),
-                                d.jid.server,
-                                d.jid.device,
-                                d.pid,
-                                d.jid.to_non_ad() == person.jid.to_non_ad(),
-                                person.pn.as_ref().is_some_and(|pn| d.jid.to_non_ad() == pn.to_non_ad())
-                            )))
-                            .collect::<Vec<_>>()
-                    );
-                    match self.apply_pending_call_link_update(update, generation) {
-                        wacore::voip::GroupStateApply::Applied => {
-                            log::info!("call link: staged snapshot applied ({facts})");
-                            rekey_pending = staged_rekey;
-                        }
-                        wacore::voip::GroupStateApply::Stale => {}
-                        rejected => {
-                            warn!("call link: staged snapshot refused ({rejected:?}; {facts})");
-                            self.call_registry.remove_if_current(&call_id, generation);
-                            return Err(rejected);
-                        }
-                    }
-                }
-                PendingCallLinkTransition::WaitingRoom(room)
-                    if room.call_creator == call_creator
-                        && room.media == expected_media
-                        && room.link_token == expected_token =>
-                {
-                    let applied = self
-                        .call_registry
-                        .apply_waiting_room_if_current(room, generation);
-                    if !matches!(
-                        applied,
-                        wacore::voip::GroupStateApply::Applied
-                            | wacore::voip::GroupStateApply::Stale
-                    ) {
-                        self.call_registry.remove_if_current(&call_id, generation);
-                        return Err(applied);
-                    }
-                }
-                PendingCallLinkTransition::RawEpoch {
-                    call_creator: staged_creator,
-                    sender,
-                    transaction_id,
-                    raw_epoch,
-                } => {
-                    if !self.call_registry.group_sender_authorized_if_current(
-                        &call_id,
-                        generation,
-                        &staged_creator,
-                        &sender,
-                    ) {
-                        continue;
-                    }
-                    if !self.call_registry.send_group_epoch_if_current(
-                        &call_id,
-                        generation,
-                        transaction_id,
-                        raw_epoch.to_vec(),
-                    ) {
-                        self.call_registry.remove_if_current(&call_id, generation);
-                        return Err(wacore::voip::GroupStateApply::UnknownCall);
-                    }
-                }
-                PendingCallLinkTransition::Terminated {
-                    call_creator: staged_creator,
-                    sender,
-                } => {
-                    if !crate::wafluent_hooks::group_sender_authorized(
-            &self.call_registry,
-                        &call_id,
-                        generation,
-                        &staged_creator,
-                        &sender,
-                    ) {
-                        continue;
-                    }
-                    self.call_registry.remove_if_current(&call_id, generation);
-                    return Err(wacore::voip::GroupStateApply::InvalidSnapshot);
-                }
-                PendingCallLinkTransition::Saturated => {
-                    self.call_registry.remove_if_current(&call_id, generation);
-                    return Err(wacore::voip::GroupStateApply::InvalidSnapshot);
-                }
-                _ => {}
-            }
-        }
-        Ok(generation)
+    ) -> Result<u64, wacore::voip_control::group::GroupStateApply> {
+        self.voip_state()
+            .direct
+            .register_call_link_session(session, waiting_room, expected_media, expected_token)
+            .await
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(all(test, feature = "voip-control"))]
     fn apply_pending_call_link_update(
         &self,
         update: GroupCallUpdate,
         generation: u64,
-    ) -> wacore::voip::GroupStateApply {
-        self.call_registry
+    ) -> wacore::voip_control::group::GroupStateApply {
+        self.voip_state()
+            .call_registry
             .apply_group_update_if_current(update, generation)
     }
 
     /// Lock the striped answer-transition lane for `call_id`. Incoming answer registration and
     /// answer teardown both use this, preventing a replacement generation from being installed
     /// after the old one is claimed but before its terminal stanza reaches the wire.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     pub(crate) fn answer_transition_lock(&self, call_id: &str) -> Arc<async_lock::Mutex<()>> {
-        use std::hash::{Hash, Hasher};
-
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        call_id.hash(&mut hasher);
-        let lane = hasher.finish() as usize % self.answer_transition_locks.len();
-        self.answer_transition_locks[lane].clone()
+        self.voip_state().direct.transition(call_id)
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     pub(crate) async fn lock_answer_transition(
         &self,
         call_id: &str,
@@ -898,7 +316,7 @@ impl Client {
 
 /// Errors from call-control operations. `#[non_exhaustive]` so new variants stay
 /// non-breaking after 1.0.
-#[derive(Debug, thiserror::Error)]
+#[derive(thiserror::Error)]
 #[non_exhaustive]
 pub enum CallError {
     #[error("{0}")]
@@ -906,63 +324,89 @@ pub enum CallError {
     #[error("call_id cannot be empty")]
     EmptyCallId,
     /// `accept` was called with an `IncomingCall` that is not an `<offer>` (nothing to answer).
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[error("not an incoming call offer")]
     NotAnOffer,
     /// `accept().start()` was called without PCM or encoded audio endpoints.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[error("accept() requires audio(...) or encoded_audio(...) before start()")]
     MissingAudio,
     /// The selected media profile was not present in the incoming offer.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[error("incoming offer does not advertise the selected audio rate {0}")]
     AudioFormatNotOffered(u32),
+    /// The peer's `<capability>` selected the audio codec the fixed encoded endpoint is not
+    /// producing. An [`EncodedAudioSource`](crate::voip::EncodedAudioSource) emits one codec for
+    /// the life of the call, so a call that would have to send the other one is refused instead of
+    /// answered one-way.
+    #[cfg(feature = "voip-control")]
+    #[error(
+        "encoded audio is fixed at {configured:?} but the peer's capability selects {selected:?}"
+    )]
+    EncodedAudioCodecNotNegotiated {
+        configured: wacore::voip_control::MediaAudioCodec,
+        selected: wacore::voip_control::MediaAudioCodec,
+    },
     /// Video endpoints were supplied for an offer that only advertised audio.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[error("incoming offer did not advertise video; use start_video() after answering")]
     VideoNotOffered,
     /// The peer ended or superseded the call while the answer was being prepared.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[error("call ended during answer setup")]
     CallEndedDuringSetup,
     /// Decrypting the offer's encrypted callKey failed.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[error("callKey decrypt failed: {0}")]
     Decrypt(String),
+    /// The Signal protocol rejected a peer's message (a bad MAC, a missing session, a malformed
+    /// envelope). Unlike a store failure, a re-sent message can decrypt, so a host's
+    /// [`DirectCallHost::decrypt`](crate::voip::direct::DirectCallHost::decrypt) returns this to
+    /// have a group epoch answered with an `enc_rekey_retry` receipt.
+    #[cfg(feature = "voip-control")]
+    #[error("Signal decrypt failed: {0}")]
+    SignalProtocol(String),
     /// Assembling the call config from the offer's relay block failed.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[error("call setup failed: {0}")]
     Setup(String),
     /// Connecting the relay media transport (UDP/DTLS/SCTP) failed.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[error("relay connect failed: {0}")]
     Connect(String),
     /// The offer was missing media material (no `<enc>`/`<relay>`, no callKey, no own LID, etc.).
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[error("media offer error: {0}")]
     Media(&'static str),
     /// The peer cancelled or replaced the upgrade before its video source became ready.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[error("video upgrade request is no longer current")]
     VideoUpgradeExpired,
     /// `call(peer)` resolved zero devices for the peer (nothing to address an offer to).
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[error("peer has no resolvable devices")]
     NoDevices,
     /// An outgoing offer would emit a pkmsg `<enc>` but we hold no ADV account, so the peer could
     /// not validate the pre-key message. Refused before send to avoid advancing the sender chain
     /// (mirrors the peer-send path's `<device-identity>` requirement).
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[error("offer pkmsg requires <device-identity> (account is None)")]
     MissingDeviceIdentity,
     /// A call-service response was malformed or rejected.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[error("call service response failed: {0}")]
     Response(String),
     /// The call service did not answer within its bounded request window.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[error("call service request timed out")]
     ResponseTimeout,
+}
+
+impl std::fmt::Debug for CallError {
+    #[inline(never)]
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
 }
 
 impl Voip<'_> {
@@ -973,6 +417,7 @@ impl Voip<'_> {
             &incoming.from,
             incoming.action.call_creator(),
             incoming.ringing_generation(),
+            incoming.group.is_none(),
         )
         .await
     }
@@ -988,7 +433,7 @@ impl Voip<'_> {
         peer: &Jid,
         call_creator: &Jid,
     ) -> Result<(), CallError> {
-        self.reject_call_inner(call_id, peer, call_creator, None)
+        self.reject_call_inner(call_id, peer, call_creator, None, false)
             .await
     }
 
@@ -998,32 +443,31 @@ impl Voip<'_> {
         peer: &Jid,
         call_creator: &Jid,
         _ringing_generation: Option<u64>,
+        _direct_offer: bool,
     ) -> Result<(), CallError> {
-        if call_id.is_empty() {
-            return Err(CallError::EmptyCallId);
-        }
-        let id = self.client.generate_request_id();
-        let stanza = build_reject(call_id, peer, call_creator, &id);
-        // Consume the ringing flag BEFORE the async send: a caller <terminate> processed while we await
-        // the send would otherwise hit take_ringing first and surface a phantom missed call for a call
-        // we already declined (WA Web deletes it from _ringingCalls on reject). No-op if never ringing.
-        #[cfg(feature = "voip-runtime")]
+        #[cfg(feature = "voip-control")]
         {
-            let registry = self.client.call_registry();
-            if let Some(generation) = _ringing_generation {
-                if !registry.reject_ringing_if_current(call_id, generation) {
-                    return Err(CallError::CallEndedDuringSetup);
-                }
-            } else {
-                let generation = registry.ringing_group_generation(call_id, call_creator);
-                registry.take_ringing(call_id);
-                if let Some(generation) = generation {
-                    registry.remove_if_current(call_id, generation);
-                }
-            }
+            crate::voip::direct_control::reject(
+                self.client,
+                call_id,
+                peer,
+                call_creator,
+                _ringing_generation,
+                _direct_offer,
+            )
+            .await
         }
-        self.client.send_node(stanza).await?;
-        Ok(())
+        #[cfg(not(feature = "voip-control"))]
+        {
+            if call_id.is_empty() {
+                return Err(CallError::EmptyCallId);
+            }
+            let id = self.client.generate_request_id();
+            self.client
+                .send_node(build_reject(call_id, peer, call_creator, &id))
+                .await?;
+            Ok(())
+        }
     }
 
     /// Begin answering an incoming call: returns a builder; call `.audio(source, sink)` then
@@ -1031,7 +475,7 @@ impl Voip<'_> {
     /// and drive the call, yielding a [`CallHandle`](crate::voip::CallHandle). Requires
     /// `voip-runtime` or a profile that enables it: `voip`, `voip-encoded`, `voip-mlow`, or
     /// `voip-libopus`.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     pub fn accept<'b>(&'b self, incoming: &'b IncomingCall) -> crate::voip::AcceptCall<'b> {
         crate::voip::facade::AcceptCall::new(self.client, incoming)
     }
@@ -1042,26 +486,28 @@ impl Voip<'_> {
     /// only attaches once the server hands back the relay for our call-id (live), so the returned
     /// handle is dormant until then. Requires `voip-runtime` or a profile that enables it: `voip`,
     /// `voip-encoded`, `voip-mlow`, or `voip-libopus`.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     pub fn call<'b>(&'b self, peer: &'b Jid) -> crate::voip::OutgoingCall<'b> {
         crate::voip::facade::OutgoingCall::new(self.client, peer)
     }
 
-    /// Begin a native group call to two or more selected users.
-    #[cfg(feature = "voip-runtime")]
+    /// Begin a native group call to two or more selected users, or to one when the call is bound
+    /// to a group with [`group`](crate::voip::OutgoingGroupCall::group).
+    #[cfg(feature = "voip-control")]
     pub fn group_call<'b>(&'b self, targets: &'b [Jid]) -> crate::voip::OutgoingGroupCall<'b> {
         crate::voip::facade::OutgoingGroupCall::new(self.client, targets)
     }
 
     /// Begin a native call bound to an existing group. The current roster is resolved at
     /// [`start`](crate::voip::GroupBoundCall::start), with this account excluded automatically.
-    #[cfg(feature = "voip-runtime")]
+    /// A two-person group rings its one other member, as WhatsApp's own clients call it.
+    #[cfg(feature = "voip-control")]
     pub fn group_call_by_id<'b>(&'b self, group_jid: &'b Jid) -> crate::voip::GroupBoundCall<'b> {
         crate::voip::facade::GroupBoundCall::new(self.client, group_jid)
     }
 
     /// Join a reusable call link and attach group media after admission.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     pub fn call_link<'b>(
         &'b self,
         token_or_url: &'b str,
@@ -1071,136 +517,39 @@ impl Voip<'_> {
     }
 
     /// Send the eager preparation response for an active group-call invitation.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     pub async fn preaccept_group_invite(&self, incoming: &IncomingCall) -> Result<(), CallError> {
-        let CallAction::Offer {
-            call_id,
-            call_creator,
-            is_video,
-            ..
-        } = &incoming.action
-        else {
-            return Err(CallError::NotAnOffer);
-        };
-        if incoming.group.is_none() {
-            return Err(CallError::Media("offer is not an active group invitation"));
-        }
-        let registry = self.client.call_registry();
-        let Some(retained_generation) = incoming.ringing_generation() else {
-            return Err(CallError::CallEndedDuringSetup);
-        };
-        let generation = registry
-            .ringing_group_generation(call_id, call_creator)
-            .ok_or(CallError::CallEndedDuringSetup)?;
-        if generation != retained_generation {
-            return Err(CallError::CallEndedDuringSetup);
-        }
-        let node = build_active_group_preaccept(
-            call_id,
-            call_creator,
-            &self.client.generate_request_id(),
-            *is_video,
-        )
-        .map_err(|error| CallError::Response(error.to_string()))?;
-        self.client.send_node(node).await?;
-        if registry.ringing_group_generation(call_id, call_creator) != Some(generation) {
-            return Err(CallError::CallEndedDuringSetup);
-        }
-        Ok(())
+        crate::voip::direct_control::answer_group_invite(self.client, incoming, false).await
     }
 
     /// Send an early call-scoped accept for an active group invitation.
     ///
     /// The retained offer remains ringing so [`accept`](Self::accept) can subsequently attach the
     /// application's media endpoints to the exact same generation.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     pub async fn accept_group_invite(&self, incoming: &IncomingCall) -> Result<(), CallError> {
-        let CallAction::Offer {
-            call_id,
-            call_creator,
-            is_video,
-            ..
-        } = &incoming.action
-        else {
-            return Err(CallError::NotAnOffer);
-        };
-        if incoming.group.is_none() {
-            return Err(CallError::Media("offer is not an active group invitation"));
-        }
-        let registry = self.client.call_registry();
-        let Some(retained_generation) = incoming.ringing_generation() else {
-            return Err(CallError::CallEndedDuringSetup);
-        };
-        let generation = registry
-            .ringing_group_generation(call_id, call_creator)
-            .ok_or(CallError::CallEndedDuringSetup)?;
-        if generation != retained_generation {
-            return Err(CallError::CallEndedDuringSetup);
-        }
-        let node = build_active_group_accept(
-            call_id,
-            call_creator,
-            &self.client.generate_request_id(),
-            *is_video,
-        )
-        .map_err(|error| CallError::Response(error.to_string()))?;
-        self.client.send_node(node).await?;
-        if registry.ringing_group_generation(call_id, call_creator) != Some(generation) {
-            return Err(CallError::CallEndedDuringSetup);
-        }
-        Ok(())
+        crate::voip::direct_control::answer_group_invite(self.client, incoming, true).await
     }
 
     /// Create a reusable audio or video call link.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     pub async fn create_call_link(&self, media: CallLinkMedia) -> Result<CallLink, CallError> {
-        let request_id = self.client.generate_request_id();
-        let request = build_call_link_create(media, &request_id)
-            .map_err(|error| CallError::Response(error.to_string()))?;
-        let link = execute_call_service_request(
-            self.client,
-            &request_id,
-            request,
-            parse_call_link_create_ack,
-        )
-        .await?;
-        if link.media != media {
-            return Err(CallError::Response(
-                "call-link creation changed the requested media mode".to_string(),
-            ));
-        }
-        Ok(link)
+        crate::voip::call_link::create(self.client, media).await
     }
 
     /// Inspect a call link without joining it.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     pub async fn preview_call_link(
         &self,
         token_or_url: &str,
         media: CallLinkMedia,
     ) -> Result<CallLinkPreview, CallError> {
-        let token = normalize_call_link_token(token_or_url, media)?;
-        let request_id = self.client.generate_request_id();
-        let request = build_call_link_query(&token, media, &request_id)
-            .map_err(|error| CallError::Response(error.to_string()))?;
-        let preview = execute_call_service_request(
-            self.client,
-            &request_id,
-            request,
-            parse_call_link_query_ack,
-        )
-        .await?;
-        if preview.token != token || preview.media != media {
-            return Err(CallError::Response(
-                "call-link preview changed the requested link identity".to_string(),
-            ));
-        }
-        Ok(preview)
+        crate::voip::call_link::preview(self.client, token_or_url, media).await
     }
 
     /// Join a call link. The result explicitly reports whether this endpoint was admitted or placed
     /// in the waiting room; media starts only after an admitted authoritative group snapshot.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     pub async fn join_call_link(
         &self,
         token_or_url: &str,
@@ -1210,211 +559,41 @@ impl Voip<'_> {
             .await
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(all(test, feature = "voip-control"))]
+    async fn join_call_link_registration_with_audio(
+        &self,
+        token_or_url: &str,
+        media: CallLinkMedia,
+        audio_format: AudioFormat,
+    ) -> Result<crate::voip::call_link::CallLinkJoinRegistration, CallError> {
+        crate::voip::call_link::join_registration(
+            &self.client.direct_host()?,
+            token_or_url,
+            media,
+            audio_format,
+        )
+        .await
+    }
+
+    #[cfg(feature = "voip-control")]
     pub(crate) async fn join_call_link_with_audio(
         &self,
         token_or_url: &str,
         media: CallLinkMedia,
         audio_format: AudioFormat,
     ) -> Result<CallLinkJoin, CallError> {
-        Ok(self
-            .join_call_link_registration_with_audio(token_or_url, media, audio_format)
-            .await?
-            .join)
-    }
-
-    #[cfg(feature = "voip-runtime")]
-    pub(crate) async fn join_call_link_registration_with_audio(
-        &self,
-        token_or_url: &str,
-        media: CallLinkMedia,
-        audio_format: AudioFormat,
-    ) -> Result<CallLinkJoinRegistration, CallError> {
-        // Before the ACK arrives, creator-authenticated admission traffic has no trusted call id
-        // to associate with this request. Keep one such request active at a time so bounded-buffer
-        // saturation can fail only its owning join; other joins wait here and start with clean
-        // staging state.
-        let pending_join_lane = self.client.pending_call_link_join_lane.lock().await;
-        let own_lid = self.client.lid().ok_or(CallError::Media("no own LID"))?;
-        let token = normalize_call_link_token(token_or_url, media)?;
-        let capability =
-            crate::voip::facade::offer_capability(media == CallLinkMedia::Video, audio_format);
-        let pending_join = self.client.begin_call_link_join();
-        let mut join =
-            execute_call_link_join_request(self.client, &token, media, capability).await?;
-        // WAFluent patch: participant id 0 is "none yet" (wafluent_hooks::settle_pids).
-        if let Some(group) = join.group.as_mut() {
-            crate::wafluent_hooks::settle_pids(group);
-        }
-        if join.media != media {
-            return Err(CallError::Response(
-                "call-link response changed the requested media mode".to_string(),
-            ));
-        }
-        if join.call_id.is_empty() {
-            return Err(CallError::EmptyCallId);
-        }
-        if self
-            .client
-            .prepare_pending_call_link_join_retry(&join.call_id)
-        {
-            let first_call_id = join.call_id.clone();
-            let first_call_creator = join.call_creator.clone();
-            let refreshed =
-                execute_call_link_join_request(self.client, &token, media, capability).await?;
-            if refreshed.media != media
-                || refreshed.call_id != first_call_id
-                || refreshed.call_creator != first_call_creator
-            {
-                return Err(CallError::Response(
-                    "call-link identity changed while refreshing admission state".to_string(),
-                ));
-            }
-            join = refreshed;
-            if let Some(group) = join.group.as_mut() {
-                crate::wafluent_hooks::settle_pids(group);
-            }
-        }
-
-        let mut session = CallSession::new_outgoing(
-            &join.call_id,
-            Jid::new(&join.call_id, Server::Call),
-            join.call_creator.clone(),
-        );
-        session.audio_format = Some(audio_format);
-        session.is_video = media == CallLinkMedia::Video;
-        session.group = join.group.clone();
-        let _ = session.transition_to(CallPhase::Calling);
-        let _ = session.transition_to(if join.in_waiting_room {
-            CallPhase::WaitingRoom
-        } else {
-            CallPhase::Connecting
-        });
-        let registry = self.client.call_registry();
-        let generation = self
-            .client
-            .register_call_link_session(session, join.waiting_room.clone(), media, &token)
-            .await
-            .map_err(|_| {
-                CallError::Response("call-link admission snapshot was rejected".to_string())
-            })?;
-        // Publication transfers admission controls to the generation-scoped registry. Clear the
-        // provisional binding before another serialized unknown-id join starts with a clean buffer.
-        drop(pending_join);
-        drop(pending_join_lane);
-        let mut registration = CallLinkRegistrationGuard::new(
-            self.client,
-            registry.clone(),
-            &join.call_id,
-            join.call_creator.clone(),
-            generation,
-        );
-
-        if join.in_waiting_room && join.waiting_room.is_none() {
-            return Err(CallError::Response(
-                "call-link join omitted its waiting-room state".to_string(),
-            ));
-        }
-
-        registry.set_group_invite_self_device(
-            &join.call_id,
-            generation,
-            wacore::types::group_call::GroupCallDevice::new(own_lid).with_capability(1, capability),
-        );
-        let rekey_required = join
-            .group
-            .as_ref()
-            .is_some_and(|update| update.rekey_requested);
-        let mut still_waiting = self
-            .synchronize_call_link_admission(&mut join, generation, rekey_required)
-            .await?;
-        if still_waiting {
-            let heartbeat = self
-                .waiting_room_heartbeat(&join.call_id, &join.call_creator)
-                .await;
-            // The heartbeat crosses an unbounded transport await. Admission may have committed
-            // while it was in flight, so re-read the generation before publishing the result or
-            // starting a task that now belongs to an admitted call.
-            still_waiting = self
-                .synchronize_call_link_admission(&mut join, generation, rekey_required)
-                .await?;
-            if still_waiting {
-                heartbeat?;
-            }
-        }
-        if still_waiting {
-            self.start_waiting_room_heartbeat(
-                join.call_id.clone(),
-                join.call_creator.clone(),
-                generation,
-            );
-        }
-
-        registration.disarm();
-        Ok(CallLinkJoinRegistration { join, generation })
-    }
-
-    #[cfg(feature = "voip-runtime")]
-    async fn synchronize_call_link_admission(
-        &self,
-        join: &mut CallLinkJoin,
-        generation: u64,
-        rekey_required: bool,
-    ) -> Result<bool, CallError> {
-        let registry = self.client.call_registry();
-        let transition_lock = registry
-            .group_transition_lock(&join.call_id, generation)
-            .ok_or(CallError::CallEndedDuringSetup)?;
-        let _transition_guard = transition_lock.lock().await;
-        let state = registry
-            .group_state_if_current(&join.call_id, generation)
-            .ok_or(CallError::CallEndedDuringSetup)?;
-        if let Some(room) = state.waiting_room().cloned() {
-            join.waiting_room_enabled = room.enabled;
-            join.is_admin = room.is_admin;
-            join.waiting_room = Some(room);
-        }
-        let phase = registry
-            .phase_if_current(&join.call_id, generation)
-            .ok_or(CallError::CallEndedDuringSetup)?;
-        if phase == CallPhase::WaitingRoom {
-            join.in_waiting_room = true;
-            return Ok(true);
-        }
-
-        let update = state.snapshot().cloned().ok_or(CallError::Media(
-            "admitted call link has no authoritative group snapshot",
-        ))?;
-        join.in_waiting_room = false;
-        join.group = Some(update.clone());
-        let retained_epoch =
-            registry.pending_group_epoch_transaction_if_current(&join.call_id, generation);
-        if (rekey_required || update.rekey_requested)
-            && retained_epoch.is_none_or(|transaction| transaction < update.transaction_id)
-        {
-            // The shared transition lane keeps roster selection, fan-out, and publication on the
-            // same transaction even if a post-registration update tries to overtake the ACK.
-            crate::voip::facade::fanout_group_epoch(self.client, &update)
-                .await?
-                .commit(|epoch| {
-                    registry
-                        .send_group_epoch_if_current(
-                            &join.call_id,
-                            generation,
-                            update.transaction_id,
-                            epoch.to_vec(),
-                        )
-                        .then_some(())
-                        .ok_or(CallError::Media(
-                            "call-link group epoch could not be retained",
-                        ))
-                })?;
-        }
-        Ok(false)
+        Ok(crate::voip::call_link::join_registration(
+            &self.client.direct_host()?,
+            token_or_url,
+            media,
+            audio_format,
+        )
+        .await?
+        .join)
     }
 
     /// Enable or disable approval for a live call-link waiting room.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     pub async fn set_approval_required(
         &self,
         call_id: &str,
@@ -1426,59 +605,25 @@ impl Voip<'_> {
             .call_registry()
             .generation_of(call_id)
             .ok_or(CallError::Media("call is no longer active"))?;
-        self.set_approval_required_for_generation(call_id, call_creator, generation, enabled)
+        GroupControl::new(&self.client.direct_host()?)
+            .set_approval_required_for_generation(call_id, call_creator, generation, enabled)
             .await
     }
 
-    #[cfg(feature = "voip-runtime")]
-    pub(crate) async fn set_approval_required_for_generation(
-        &self,
-        call_id: &str,
-        call_creator: &Jid,
-        generation: u64,
-        enabled: bool,
-    ) -> Result<(), CallError> {
-        let registry = self.client.call_registry();
-        let transition_lock = registry
-            .group_transition_lock(call_id, generation)
-            .ok_or(CallError::Media("call is no longer active"))?;
-        let _transition_guard = transition_lock.lock().await;
-        self.ensure_waiting_room_admin_if_current(call_id, generation)?;
-        let request_id = self.client.generate_request_id();
-        execute_call_service_request(
-            self.client,
-            &request_id,
-            build_waiting_room_toggle(call_id, call_creator, enabled, &request_id)
-                .map_err(|error| CallError::Response(error.to_string()))?,
-            parse_waiting_room_toggle_ack,
-        )
-        .await?;
-        if registry.set_waiting_room_enabled_if_current(call_id, generation, enabled) {
-            Ok(())
-        } else {
-            Err(CallError::Media(
-                "call was replaced while applying group control",
-            ))
-        }
-    }
-
     /// Keep a pending call-link admission alive.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     pub async fn waiting_room_heartbeat(
         &self,
         call_id: &str,
         call_creator: &Jid,
     ) -> Result<(), CallError> {
-        self.send_group_control(
-            call_id,
-            build_waiting_room_heartbeat(call_id, call_creator, &self.client.generate_request_id())
-                .map_err(|error| CallError::Response(error.to_string()))?,
-        )
-        .await
+        GroupControl::new(&self.client.direct_host()?)
+            .waiting_room_heartbeat(call_id, call_creator)
+            .await
     }
 
     /// Admit one user from a call-link waiting room.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     pub async fn admit_waiting_user(
         &self,
         call_id: &str,
@@ -1490,30 +635,13 @@ impl Voip<'_> {
             .call_registry()
             .generation_of(call_id)
             .ok_or(CallError::Media("call is no longer active"))?;
-        self.admit_waiting_user_for_generation(call_id, call_creator, generation, user)
+        GroupControl::new(&self.client.direct_host()?)
+            .admit_waiting_user_for_generation(call_id, call_creator, generation, user)
             .await
     }
 
-    #[cfg(feature = "voip-runtime")]
-    pub(crate) async fn admit_waiting_user_for_generation(
-        &self,
-        call_id: &str,
-        call_creator: &Jid,
-        generation: u64,
-        user: &Jid,
-    ) -> Result<(), CallError> {
-        self.waiting_room_user_action_for_generation(
-            call_id,
-            call_creator,
-            generation,
-            user,
-            WaitingRoomUserAction::Admit,
-        )
-        .await
-    }
-
     /// Deny one user from a call-link waiting room.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     pub async fn deny_waiting_user(
         &self,
         call_id: &str,
@@ -1525,69 +653,61 @@ impl Voip<'_> {
             .call_registry()
             .generation_of(call_id)
             .ok_or(CallError::Media("call is no longer active"))?;
-        self.deny_waiting_user_for_generation(call_id, call_creator, generation, user)
+        GroupControl::new(&self.client.direct_host()?)
+            .deny_waiting_user_for_generation(call_id, call_creator, generation, user)
             .await
     }
 
-    #[cfg(feature = "voip-runtime")]
-    pub(crate) async fn deny_waiting_user_for_generation(
+    /// Announce this side's microphone state, as `<mute_v2 mute-state>`.
+    ///
+    /// `peer` is where the state is published: the call scope for a group or call-link call, whose
+    /// roster shows who is muted, and the peer device for a direct call, the same address the rest of
+    /// its signaling uses. From a `CallHandle` prefer its own `set_muted()`, which applies the local
+    /// mute and resolves `peer` for both shapes.
+    #[cfg(feature = "voip-control")]
+    pub async fn announce_muted(
         &self,
         call_id: &str,
+        peer: &Jid,
+        call_creator: &Jid,
+        muted: bool,
+    ) -> Result<(), CallError> {
+        let generation = self
+            .client
+            .call_registry()
+            .generation_of(call_id)
+            .ok_or(CallError::Media("call is no longer active"))?;
+        // The answer-transition lane is the lock a replacement generation is installed under; a
+        // per-entry lock belongs to the entry being replaced and so cannot close that window.
+        let _transition = self.client.lock_answer_transition(call_id).await;
+        self.announce_muted_locked(call_id, peer, call_creator, generation, muted)
+            .await
+    }
+
+    /// [`announce_muted`](Self::announce_muted) for a caller that already holds the call's
+    /// answer-transition lane and its own generation.
+    #[cfg(feature = "voip-control")]
+    pub(crate) async fn announce_muted_locked(
+        &self,
+        call_id: &str,
+        peer: &Jid,
         call_creator: &Jid,
         generation: u64,
-        user: &Jid,
+        muted: bool,
     ) -> Result<(), CallError> {
-        self.waiting_room_user_action_for_generation(
+        crate::voip::direct::announce_muted_locked(
+            self.client,
             call_id,
+            peer,
             call_creator,
             generation,
-            user,
-            WaitingRoomUserAction::Deny,
+            muted,
         )
         .await
     }
 
-    #[cfg(feature = "voip-runtime")]
-    async fn waiting_room_user_action_for_generation(
-        &self,
-        call_id: &str,
-        call_creator: &Jid,
-        generation: u64,
-        user: &Jid,
-        action: WaitingRoomUserAction,
-    ) -> Result<(), CallError> {
-        self.ensure_waiting_room_admin_if_current(call_id, generation)?;
-        let request_id = self.client.generate_request_id();
-        let (request, parse) = match action {
-            WaitingRoomUserAction::Admit => (
-                build_waiting_room_admit(call_id, call_creator, user, &request_id),
-                parse_waiting_room_admit_ack
-                    as fn(&wacore_binary::NodeRef<'_>) -> anyhow::Result<()>,
-            ),
-            WaitingRoomUserAction::Deny => (
-                build_waiting_room_deny(call_id, call_creator, user, &request_id),
-                parse_waiting_room_deny_ack
-                    as fn(&wacore_binary::NodeRef<'_>) -> anyhow::Result<()>,
-            ),
-        };
-        execute_call_service_request(
-            self.client,
-            &request_id,
-            request.map_err(|error| CallError::Response(error.to_string()))?,
-            parse,
-        )
-        .await?;
-        if self.client.call_registry().is_current(call_id, generation) {
-            Ok(())
-        } else {
-            Err(CallError::Media(
-                "call was replaced while applying group control",
-            ))
-        }
-    }
-
     /// Publish the local persistent raise/lower-hand state.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     pub async fn set_hand_raised(
         &self,
         call_id: &str,
@@ -1599,65 +719,13 @@ impl Voip<'_> {
             .call_registry()
             .generation_of(call_id)
             .ok_or(CallError::Media("call is no longer active"))?;
-        self.set_hand_raised_for_generation(call_id, call_creator, generation, raised)
+        GroupControl::new(&self.client.direct_host()?)
+            .set_hand_raised_for_generation(call_id, call_creator, generation, raised)
             .await
     }
 
-    #[cfg(feature = "voip-runtime")]
-    pub(crate) async fn set_hand_raised_for_generation(
-        &self,
-        call_id: &str,
-        call_creator: &Jid,
-        generation: u64,
-        raised: bool,
-    ) -> Result<(), CallError> {
-        let registry = self.client.call_registry();
-        let transition_lock = registry
-            .group_transition_lock(call_id, generation)
-            .ok_or(CallError::Media("call is no longer active"))?;
-        let _transition_guard = transition_lock.lock().await;
-        if !registry.group_creator_matches_if_current(call_id, generation, call_creator) {
-            return Err(CallError::Media(
-                "call creator does not match the active group call",
-            ));
-        }
-        let participant = self
-            .client
-            .lid()
-            .ok_or(CallError::Media("no own LID"))?
-            .to_non_ad();
-        let target = Jid::new(call_id, Server::Call);
-        self.send_group_control(
-            call_id,
-            build_raise_hand(
-                call_id,
-                &target,
-                call_creator,
-                &self.client.generate_request_id(),
-                raised,
-            )
-            .map_err(|error| CallError::Response(error.to_string()))?,
-        )
-        .await?;
-        if registry.set_raised_hand_if_current(call_id, generation, &participant, raised) {
-            registry.send_call_event_if_current(
-                call_id,
-                generation,
-                CallEvent::HandRaised {
-                    participant,
-                    raised,
-                },
-            );
-            Ok(())
-        } else {
-            Err(CallError::Media(
-                "call was replaced while applying group control",
-            ))
-        }
-    }
-
     /// Publish a screen-share start/stop transition.
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     pub async fn set_screen_share(
         &self,
         call_id: &str,
@@ -1670,18 +738,71 @@ impl Voip<'_> {
             .call_registry()
             .generation_of(call_id)
             .ok_or(CallError::Media("call is no longer active"))?;
-        self.set_screen_share_for_generation(
-            call_id,
-            call_creator,
-            generation,
-            state,
-            screen_share_id,
-        )
-        .await
+        GroupControl::new(&self.client.direct_host()?)
+            .set_screen_share_for_generation(
+                call_id,
+                call_creator,
+                generation,
+                state,
+                screen_share_id,
+            )
+            .await
     }
 
-    #[cfg(feature = "voip-runtime")]
-    pub(crate) async fn set_screen_share_for_generation(
+    #[cfg(all(test, feature = "voip-control"))]
+    async fn set_approval_required_for_generation(
+        &self,
+        call_id: &str,
+        call_creator: &Jid,
+        generation: u64,
+        enabled: bool,
+    ) -> Result<(), CallError> {
+        GroupControl::new(&self.client.direct_host()?)
+            .set_approval_required_for_generation(call_id, call_creator, generation, enabled)
+            .await
+    }
+
+    #[cfg(all(test, feature = "voip-control"))]
+    async fn admit_waiting_user_for_generation(
+        &self,
+        call_id: &str,
+        call_creator: &Jid,
+        generation: u64,
+        user: &Jid,
+    ) -> Result<(), CallError> {
+        GroupControl::new(&self.client.direct_host()?)
+            .admit_waiting_user_for_generation(call_id, call_creator, generation, user)
+            .await
+    }
+
+    #[cfg(all(test, feature = "voip-control"))]
+    async fn deny_waiting_user_for_generation(
+        &self,
+        call_id: &str,
+        call_creator: &Jid,
+        generation: u64,
+        user: &Jid,
+    ) -> Result<(), CallError> {
+        GroupControl::new(&self.client.direct_host()?)
+            .deny_waiting_user_for_generation(call_id, call_creator, generation, user)
+            .await
+    }
+
+    #[cfg(all(test, feature = "voip-control"))]
+    async fn set_hand_raised_for_generation(
+        &self,
+        call_id: &str,
+        call_creator: &Jid,
+        generation: u64,
+        raised: bool,
+    ) -> Result<(), CallError> {
+        GroupControl::new(&self.client.direct_host()?)
+            .set_hand_raised_for_generation(call_id, call_creator, generation, raised)
+            .await
+    }
+
+    #[cfg(all(test, feature = "voip-control"))]
+    async fn set_screen_share_for_generation(
         &self,
         call_id: &str,
         call_creator: &Jid,
@@ -1689,323 +810,180 @@ impl Voip<'_> {
         state: ScreenShareState,
         screen_share_id: Option<u32>,
     ) -> Result<(), CallError> {
-        let registry = self.client.call_registry();
-        let transition_lock = registry
-            .group_transition_lock(call_id, generation)
-            .ok_or(CallError::Media("call is no longer active"))?;
-        let _transition_guard = transition_lock.lock().await;
-        if !registry.group_creator_matches_if_current(call_id, generation, call_creator) {
-            return Err(CallError::Media(
-                "call creator does not match the active group call",
-            ));
-        }
-        let group = registry
-            .group_state_if_current(call_id, generation)
-            .ok_or(CallError::Media("call is not an active group call"))?;
-        if state == ScreenShareState::Started
-            && (group
-                .snapshot()
-                .is_none_or(|snapshot| snapshot.media != "video")
-                || !matches!(
-                    registry.video_states(call_id, generation),
-                    Some((VideoState::Enabled, _))
-                ))
-        {
-            return Err(CallError::Media(
-                "screen sharing requires an active local video plane",
-            ));
-        }
-        let participant = self
-            .client
-            .lid()
-            .ok_or(CallError::Media("no own LID"))?
-            .to_non_ad();
-        let target = Jid::new(call_id, Server::Call);
-        self.send_group_control(
-            call_id,
-            build_screen_share(
+        GroupControl::new(&self.client.direct_host()?)
+            .set_screen_share_for_generation(
                 call_id,
-                &target,
                 call_creator,
-                &self.client.generate_request_id(),
+                generation,
                 state,
                 screen_share_id,
             )
-            .map_err(|error| CallError::Response(error.to_string()))?,
-        )
-        .await?;
-        let screen_share = ScreenShare::new(state, screen_share_id);
-        if registry.set_screen_share_if_current(
-            call_id,
-            generation,
-            &participant,
-            screen_share.clone(),
-        ) {
-            registry.send_call_event_if_current(
-                call_id,
-                generation,
-                CallEvent::ScreenShareChanged {
-                    participant,
-                    screen_share,
-                },
-            );
-        } else {
-            return Err(CallError::Media(
-                "call was replaced while applying group control",
-            ));
-        }
-        // Both directions swap the encoder source, so the peer needs an IDR before either stream
-        // can safely resume.
-        registry.send_video_ctl(call_id, generation, VideoControl::RequireKeyframe);
-        Ok(())
+            .await
     }
 
-    #[cfg(feature = "voip-runtime")]
-    async fn send_group_control(&self, call_id: &str, node: Node) -> Result<(), CallError> {
-        if call_id.is_empty() {
-            return Err(CallError::EmptyCallId);
-        }
-        self.client.send_node(node).await?;
-        Ok(())
-    }
-
-    #[cfg(feature = "voip-runtime")]
-    fn ensure_waiting_room_admin_if_current(
-        &self,
-        call_id: &str,
-        generation: u64,
-    ) -> Result<(), CallError> {
-        let room = self
-            .client
-            .call_registry()
-            .group_state_if_current(call_id, generation)
-            .and_then(|state| state.waiting_room().cloned())
-            .ok_or(CallError::Media("call has no waiting-room state"))?;
-        if !room.is_admin {
-            return Err(CallError::Media(
-                "waiting-room control requires an administrator",
-            ));
-        }
-        Ok(())
-    }
-
-    #[cfg(feature = "voip-runtime")]
-    fn start_waiting_room_heartbeat(&self, call_id: String, call_creator: Jid, generation: u64) {
-        let weak_client = self.client.self_weak.get().cloned().unwrap_or_default();
-        let runtime = self.client.runtime.clone();
-        let sleeper = runtime.clone();
-        let heartbeat_call_id = call_id.clone();
-        let task = runtime.spawn(Box::pin(async move {
-            let mut consecutive_failures = 0;
-            loop {
-                sleeper.sleep(WAITING_ROOM_HEARTBEAT_INTERVAL).await;
-                let Some(client) = weak_client.upgrade() else {
-                    break;
-                };
-                if client
-                    .call_registry()
-                    .phase_if_current(&heartbeat_call_id, generation)
-                    != Some(CallPhase::WaitingRoom)
-                {
-                    break;
-                }
-                let request_id = client.generate_request_id();
-                let heartbeat = match build_waiting_room_heartbeat(
-                    &heartbeat_call_id,
-                    &call_creator,
-                    &request_id,
-                ) {
-                    Ok(heartbeat) => heartbeat,
-                    Err(error) => {
-                        warn!(
-                            "voip: invalid waiting-room heartbeat for call {}: {error}",
-                            heartbeat_call_id
-                        );
-                        break;
-                    }
-                };
-                if let Err(error) = client
-                    .send_node(heartbeat)
-                    .await
-                {
-                    consecutive_failures += 1;
-                    warn!(
-                        "voip: waiting-room heartbeat failed for call {} ({consecutive_failures}/{WAITING_ROOM_HEARTBEAT_MAX_CONSECUTIVE_FAILURES}): {error}",
-                        heartbeat_call_id,
-                    );
-                    if consecutive_failures >= WAITING_ROOM_HEARTBEAT_MAX_CONSECUTIVE_FAILURES {
-                        client.call_registry().send_call_event_if_current(
-                            &heartbeat_call_id,
-                            generation,
-                            CallEvent::WaitingRoomHeartbeatFailed,
-                        );
-                        client
-                            .call_registry()
-                            .remove_if_current(&heartbeat_call_id, generation);
-                        break;
-                    }
-                    continue;
-                }
-                consecutive_failures = 0;
-            }
-        }));
-        self.client
-            .call_registry()
-            .set_waiting_room_task(&call_id, generation, task);
-    }
-
-    /// Terminate an active call.
+    /// Terminate an active call: `<terminate>` to `peer`, then the local teardown.
+    ///
+    /// Holding a `CallHandle`, prefer its own `terminate()`: it knows all three identifiers, resolves
+    /// `peer` to the device that answered, and reaches every device a still-ringing call rang.
     pub async fn terminate(
         &self,
         call_id: &str,
         peer: &Jid,
         call_creator: &Jid,
     ) -> Result<(), CallError> {
-        if call_id.is_empty() {
-            return Err(CallError::EmptyCallId);
-        }
-        let id = self.client.generate_request_id();
-        let stanza = build_terminate(&TerminateParams {
-            call_id,
-            to: peer,
-            id: Some(&id),
-            call_creator,
-            reason: None,
-        });
-        let sent = self.client.send_node(stanza).await;
-        // Tear the local call down regardless of whether the stanza reached the peer: the app asked to
-        // hang up, and a failed signaling send must not leave the media task capturing/sending (or a
-        // dormant outgoing call free to attach on a late relay ack). Reuse the same teardown the peer's
-        // `<terminate>` triggers so the public hangup actually ends our side too.
-        #[cfg(feature = "voip-runtime")]
-        crate::voip::facade::terminate_call(self.client, call_id);
-        sent?;
-        Ok(())
-    }
-}
-
-#[cfg(feature = "voip-runtime")]
-fn normalize_call_link_token(
-    token_or_url: &str,
-    expected_media: CallLinkMedia,
-) -> Result<String, CallError> {
-    let value = token_or_url.trim();
-    if value.is_empty() {
-        return Err(CallError::Response(
-            "call-link token is required".to_string(),
-        ));
-    }
-    const PREFIX: &str = "https://call.whatsapp.com/";
-    if let Some(path) = value.strip_prefix(PREFIX) {
-        let path = path.split_once(['?', '#']).map_or(path, |(path, _)| path);
-        let mut parts = path.split('/');
-        let media = parts.next();
-        let Some(token) = parts.next().filter(|token| !token.is_empty()) else {
-            return Err(CallError::Response(
-                "invalid call-link URL or media mode".to_string(),
-            ));
-        };
-        if parts.next().is_some() || media != Some(expected_media.as_str()) {
-            return Err(CallError::Response(
-                "invalid call-link URL or media mode".to_string(),
-            ));
-        }
-        return Ok(token.to_string());
-    }
-    if value.contains("://") || value.contains('/') {
-        return Err(CallError::Response("invalid call-link token".to_string()));
-    }
-    Ok(value.to_string())
-}
-
-#[cfg(feature = "voip-runtime")]
-#[inline(never)]
-async fn execute_call_link_join_request(
-    client: &Client,
-    token: &str,
-    media: CallLinkMedia,
-    capability: &[u8],
-) -> Result<CallLinkJoin, CallError> {
-    let request_id = client.generate_request_id();
-    let request = build_call_link_join_with_capability(token, media, &request_id, capability)
-        .map_err(|error| CallError::Response(error.to_string()))?;
-    execute_call_service_request(client, &request_id, request, |response| {
-        // WAFluent patch (diagnostics): the join answer's structure, names only.
-        log::info!(target: "wafluent_core", "call link: join answer {}", crate::wafluent_hooks::shape(response));
-        parse_call_link_join_ack(response, token)
-    })
-    .await
-}
-
-#[cfg(feature = "voip-runtime")]
-async fn execute_call_service_request<T>(
-    client: &Client,
-    request_id: &str,
-    request: Node,
-    parse: impl FnOnce(&wacore_binary::NodeRef<'_>) -> anyhow::Result<T>,
-) -> Result<T, CallError> {
-    let (tx, response) = futures::channel::oneshot::channel();
-    let cleanup_generation = client
-        .response_waiters_guard()
-        .try_insert_guarded(request_id.to_string(), ResponseWaiter::Iq(tx))
-        .ok_or_else(|| CallError::Response("duplicate call-service request id".to_string()))?;
-    let _waiter_guard = crate::request::ResponseWaiterGuard::new(
-        client.response_waiters.clone(),
-        request_id.to_string(),
-        cleanup_generation,
-    );
-    client.send_node(request).await?;
-    let response =
-        match wacore::runtime::timeout(&*client.runtime, CALL_SERVICE_REQUEST_TIMEOUT, response)
-            .await
+        #[cfg(feature = "voip-control")]
         {
-            Ok(Ok(response)) => response,
-            Ok(Err(_)) => return Err(CallError::Response("response channel closed".to_string())),
-            Err(_) => return Err(CallError::ResponseTimeout),
-        };
-    parse(response.get()).map_err(|error| CallError::Response(error.to_string()))
+            return crate::voip::direct_control::terminate(
+                self.client,
+                call_id,
+                peer,
+                call_creator,
+            )
+            .await;
+        }
+        // Without the control plane there is no registry to pin against: terminate blind.
+        #[cfg(not(feature = "voip-control"))]
+        self.terminate_inner(call_id, std::slice::from_ref(peer), call_creator)
+            .await
+            .1
+    }
+
+    #[cfg(not(feature = "voip-control"))]
+    async fn terminate_inner(
+        &self,
+        call_id: &str,
+        peers: &[Jid],
+        call_creator: &Jid,
+    ) -> (usize, Result<(), CallError>) {
+        if call_id.is_empty() {
+            return (0, Err(CallError::EmptyCallId));
+        }
+        let mut notified = 0usize;
+        let mut result = Ok(());
+        for peer in peers {
+            let id = self.client.generate_request_id();
+            let stanza = build_terminate(&TerminateParams {
+                call_id,
+                to: peer,
+                id: Some(&id),
+                call_creator,
+                reason: None,
+            });
+            match self.client.send_node(stanza).await {
+                Ok(()) => notified += 1,
+                Err(error) if result.is_ok() => result = Err(error.into()),
+                Err(_) => {}
+            }
+        }
+        (notified, result)
+    }
+}
+
+/// How much of a multi-target `<terminate>` fan-out was confirmed sent. A still-ringing call is told
+/// per device, so "some devices, not all" is a real outcome and not the same as telling nobody. A
+/// send that errors is unconfirmed rather than known-undelivered: the transport can fail after
+/// putting bytes on the wire.
+#[cfg(feature = "voip-control")]
+pub(crate) struct TerminateDelivery {
+    pub(crate) notified: usize,
+    pub(crate) failure: Option<CallError>,
 }
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
+    #[tokio::test]
+    async fn answer_transition_lanes_are_lazy_and_shared_on_concurrent_first_use() {
+        let client = crate::test_utils::create_test_client().await;
+        assert!(client.voip_state().answer_transition_locks.get().is_none());
+        client.cleanup_connection_state().await;
+        assert!(client.voip_state().answer_transition_locks.get().is_none());
+        let barrier = std::sync::Barrier::new(8);
+        let locks = std::thread::scope(|scope| {
+            let handles = std::array::from_fn::<_, 8, _>(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    client.answer_transition_lock("LAZY-ANSWER")
+                })
+            });
+            handles.map(|handle| handle.join().expect("lane lookup"))
+        });
+        assert!(locks.iter().all(|lock| Arc::ptr_eq(lock, &locks[0])));
+        let guard = locks[0].lock().await;
+        assert!(
+            client
+                .answer_transition_lock("LAZY-ANSWER")
+                .try_lock()
+                .is_none()
+        );
+        drop(guard);
+        assert!(
+            client
+                .answer_transition_lock("LAZY-ANSWER")
+                .try_lock()
+                .is_some()
+        );
+        client.cleanup_connection_state().await;
+        assert!(Arc::ptr_eq(
+            &client.answer_transition_lock("LAZY-ANSWER"),
+            &locks[0]
+        ));
+    }
+
+    /// The admission snapshots the report attributes to this subsystem.
+    #[cfg(feature = "voip-control")]
+    async fn pending_link_updates(client: &Client) -> wacore::stats::CollectionStats {
+        client
+            .memory_report()
+            .await
+            .subsystem(crate::voip::collections::PENDING_LINK_UPDATES)
+            .expect("the voip subsystem is attached in this build")
+    }
+
+    #[cfg(feature = "voip-control")]
     use super::PendingCallLinkBuffer;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     use std::time::Duration;
 
     use async_trait::async_trait;
     use bytes::Bytes;
     use wacore::handshake::NoiseCipher;
     use wacore::types::call::{CallAction, IncomingCall};
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     use wacore::types::group_call::{
         CallLinkMedia, GroupCallDevice, GroupCallParticipant, GroupCallRelay,
         GroupCallRelayEndpoint, GroupCallUpdate, ScreenShareState, WaitingRoom,
     };
-    #[cfg(feature = "voip-runtime")]
-    use wacore::voip::{
-        AudioFormat, CallEvent, CallPhase, CallSession, VideoControl, video_control_channel,
+    #[cfg(feature = "voip-control")]
+    use wacore::voip_control::control::VideoControl;
+    #[cfg(feature = "voip-control")]
+    use wacore::voip_control::control::video_control_channel;
+    #[cfg(feature = "voip-control")]
+    use wacore::voip_control::{
+        CallEvent, CallPhase, CallSession, MediaAudioFormat as AudioFormat,
     };
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     use wacore_binary::builder::NodeBuilder;
     use wacore_binary::{Jid, Server};
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     use super::{
         MAX_PENDING_CALL_LINK_SATURATION_FINGERPRINTS, MAX_PENDING_CALL_LINK_TRANSITION_BYTES,
-        MAX_PENDING_CALL_LINK_TRANSITIONS, WaitingRoomUserAction,
+        MAX_PENDING_CALL_LINK_TRANSITIONS,
     };
     use crate::client::Client;
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     use crate::client::{CallError, ResponseWaiter};
+    #[cfg(feature = "voip-control")]
+    use crate::voip::group_control::WaitingRoomUserAction;
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[test]
     fn call_link_urls_strip_query_and_fragment_without_relaxing_validation() {
         assert_eq!(
-            super::normalize_call_link_token(
+            crate::voip::call_link::normalize_call_link_token(
                 "https://call.whatsapp.com/video/TEST-TOKEN?utm_source=test#join",
                 CallLinkMedia::Video,
             )
@@ -2013,14 +991,66 @@ mod tests {
             "TEST-TOKEN"
         );
         assert!(
-            super::normalize_call_link_token(
+            crate::voip::call_link::normalize_call_link_token(
                 "https://call.whatsapp.com/audio/TEST-TOKEN?x=1",
                 CallLinkMedia::Video,
             )
             .is_err()
         );
+    }
+
+    #[cfg(feature = "voip-control")]
+    #[test]
+    fn audio_call_link_urls_use_the_voice_segment() {
+        // WA Web builds audio links as /voice/ (WAWebVoipCallLinkUrl) and parses
+        // voice|video on call.whatsapp.com, web.whatsapp.com/call and regional
+        // call.*.whatsapp.com hosts, case-insensitively (WAWebParseCallLinkType).
+        for url in [
+            "https://call.whatsapp.com/voice/TESTTOKEN",
+            "https://call.whatsapp.com/VOICE/TESTTOKEN?utm_source=test",
+            "https://web.whatsapp.com/call/voice/TESTTOKEN",
+            "https://call.example.whatsapp.com/voice/TESTTOKEN",
+            "https://call.whatsapp.com/audio/TESTTOKEN",
+        ] {
+            assert_eq!(
+                crate::voip::call_link::normalize_call_link_token(url, CallLinkMedia::Audio)
+                    .unwrap(),
+                "TESTTOKEN",
+                "{url}"
+            );
+        }
         assert!(
-            super::normalize_call_link_token(
+            crate::voip::call_link::normalize_call_link_token(
+                "https://call.whatsapp.com/voice/TESTTOKEN",
+                CallLinkMedia::Video,
+            )
+            .is_err()
+        );
+        assert!(
+            crate::voip::call_link::normalize_call_link_token(
+                "https://chat.whatsapp.com/voice/TESTTOKEN",
+                CallLinkMedia::Audio,
+            )
+            .is_err()
+        );
+        // A userinfo prefix makes the real host chat.whatsapp.com, not a region.
+        for url in [
+            "https://call.us@chat.whatsapp.com/voice/TESTTOKEN",
+            "https://call.us:443.whatsapp.com/voice/TESTTOKEN",
+        ] {
+            assert!(
+                crate::voip::call_link::normalize_call_link_token(url, CallLinkMedia::Audio)
+                    .is_err(),
+                "{url}"
+            );
+        }
+        let link = wacore::types::group_call::CallLink::builder()
+            .token("TESTTOKEN".to_string())
+            .media(CallLinkMedia::Audio)
+            .build();
+        assert_eq!(link.url(), "https://call.whatsapp.com/voice/TESTTOKEN");
+        assert!(
+            crate::voip::call_link::normalize_call_link_token(
                 "https://call.whatsapp.com/video/?x=1",
                 CallLinkMedia::Video,
             )
@@ -2035,7 +1065,7 @@ mod tests {
     #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
     #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
     impl crate::transport::Transport for CountingTransport {
-        async fn send(&self, _data: Bytes) -> Result<(), anyhow::Error> {
+        async fn send(&self, _data: Bytes) -> Result<(), crate::transport::TransportError> {
             self.count.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
@@ -2056,24 +1086,24 @@ mod tests {
             NoiseCipher::new(&key).expect("valid key"),
             NoiseCipher::new(&key).expect("valid key"),
         );
-        *client.noise_socket.lock().await = Some(Arc::new(noise_socket));
+        *client.noise_socket.lock().unwrap() = Some(Arc::new(noise_socket));
         (client, count)
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     struct FailingTransport;
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
     #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
     impl crate::transport::Transport for FailingTransport {
-        async fn send(&self, _data: Bytes) -> Result<(), anyhow::Error> {
-            Err(anyhow::anyhow!("transport down"))
+        async fn send(&self, _data: Bytes) -> Result<(), crate::transport::TransportError> {
+            Err("transport down".into())
         }
         async fn disconnect(&self) {}
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     async fn make_client_failing() -> Arc<Client> {
         let client = crate::test_utils::create_test_client().await;
         let socket_transport: Arc<dyn crate::transport::Transport> = Arc::new(FailingTransport);
@@ -2084,7 +1114,7 @@ mod tests {
             NoiseCipher::new(&key).expect("valid key"),
             NoiseCipher::new(&key).expect("valid key"),
         );
-        *client.noise_socket.lock().await = Some(Arc::new(noise_socket));
+        *client.noise_socket.lock().unwrap() = Some(Arc::new(noise_socket));
         client
     }
 
@@ -2126,6 +1156,53 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 
+    #[cfg(feature = "voip-control")]
+    #[tokio::test]
+    async fn direct_reject_consumes_only_the_retained_offer_token() {
+        let (client, count) = make_client_with_count().await;
+        let mut incoming = incoming_reject();
+        let call_id = incoming.action.call_id().to_owned();
+        let token = client
+            .call_registry()
+            .admit_incoming_offer(&call_id)
+            .expect("admit direct offer");
+        incoming.set_ringing_generation(token);
+        client
+            .voip()
+            .reject(&incoming)
+            .await
+            .expect("reject current direct offer");
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert!(!client.call_registry().is_ringing(&call_id));
+    }
+
+    #[cfg(feature = "voip-control")]
+    #[tokio::test]
+    async fn stale_direct_reject_never_sends_to_the_replacement_offer() {
+        let (client, count) = make_client_with_count().await;
+        let mut incoming = incoming_reject();
+        let call_id = incoming.action.call_id().to_owned();
+        let stale = client
+            .call_registry()
+            .admit_incoming_offer(&call_id)
+            .expect("first offer");
+        incoming.set_ringing_generation(stale);
+        let current = client
+            .call_registry()
+            .admit_incoming_offer(&call_id)
+            .expect("replacement offer");
+        assert!(matches!(
+            client.voip().reject(&incoming).await,
+            Err(CallError::CallEndedDuringSetup)
+        ));
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        assert!(
+            client
+                .call_registry()
+                .is_current_ringing_offer(&call_id, current)
+        );
+    }
+
     #[tokio::test]
     async fn reject_call_sends_stanza_without_event_context() {
         let (client, count) = make_client_with_count().await;
@@ -2161,7 +1238,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn rejecting_an_incoming_group_offer_removes_its_ringing_generation() {
         let (client, _count) = make_client_with_count().await;
@@ -2200,7 +1277,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn rejecting_a_stale_group_offer_event_preserves_the_replacement_generation() {
         let (client, count) = make_client_with_count().await;
@@ -2286,10 +1363,10 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn terminate_aborts_the_local_call() {
-        use wacore::voip::CallSession;
+        use wacore::voip_control::CallSession;
         let (client, _count) = make_client_with_count().await;
         let reg = client.call_registry();
         reg.insert(CallSession::new_outgoing(
@@ -2310,10 +1387,10 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn terminate_tears_down_local_even_when_send_fails() {
-        use wacore::voip::CallSession;
+        use wacore::voip_control::CallSession;
         let client = make_client_failing().await;
         let reg = client.call_registry();
         reg.insert(CallSession::new_outgoing(
@@ -2349,7 +1426,7 @@ mod tests {
         assert!(client.voip().reject(&call).await.is_err());
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn local_group_controls_commit_state_events_and_screen_keyframe_gate() {
         let (client, transport) = crate::test_utils::create_iq_test_client().await;
@@ -2485,7 +1562,7 @@ mod tests {
         audio_only.media = "audio".to_string();
         assert_eq!(
             registry.apply_group_update_if_current(audio_only, generation),
-            wacore::voip::GroupStateApply::Applied
+            wacore::voip_control::group::GroupStateApply::Applied
         );
         assert!(
             client
@@ -2542,7 +1619,7 @@ mod tests {
         registry.remove_if_current(call_id, replacement_generation);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn local_group_controls_wait_for_the_authoritative_transition_lane() {
         let (client, transport) = crate::test_utils::create_iq_test_client().await;
@@ -2632,7 +1709,7 @@ mod tests {
         registry.remove_if_current(call_id, generation);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn direct_calls_reject_group_controls_before_sending() {
         let (client, transport) = crate::test_utils::create_iq_test_client().await;
@@ -2676,7 +1753,7 @@ mod tests {
             .remove_if_current(call_id, generation);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test(start_paused = true)]
     async fn call_link_requests_round_trip_through_bounded_response_waiters() {
         async fn wait_for_frames(
@@ -2880,7 +1957,7 @@ mod tests {
             .expect("admitted group snapshot");
         assert_eq!(
             client.call_registry().apply_group_update(update),
-            wacore::voip::GroupStateApply::Applied
+            wacore::voip_control::group::GroupStateApply::Applied
         );
         assert_eq!(
             client.call_registry().phase("TEST-CALL-ID"),
@@ -2903,7 +1980,7 @@ mod tests {
             .remove_if_current("TEST-CALL-ID", generation);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn call_link_preview_rejects_a_changed_token_or_media() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -2949,7 +2026,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn call_link_creation_rejects_a_changed_media_mode() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -2989,7 +2066,7 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn approval_ack_cannot_commit_to_a_replacement_generation() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -3016,7 +2093,7 @@ mod tests {
                     .users(Vec::new())
                     .build(),
             ),
-            wacore::voip::GroupStateApply::Applied
+            wacore::voip_control::group::GroupStateApply::Applied
         );
 
         let sent = client.wait_for_sent_node(crate::client::NodeFilter::tag("call"));
@@ -3066,7 +2143,7 @@ mod tests {
         registry.remove_if_current(call_id, replacement);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn approval_toggle_serializes_with_authoritative_waiting_room_updates() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -3094,7 +2171,7 @@ mod tests {
         };
         assert_eq!(
             registry.apply_waiting_room(room(1, false)),
-            wacore::voip::GroupStateApply::Applied
+            wacore::voip_control::group::GroupStateApply::Applied
         );
         let transition_lock = registry
             .group_transition_lock(call_id, generation)
@@ -3142,7 +2219,7 @@ mod tests {
         toggle.await.expect("toggle task").expect("toggle response");
         assert_eq!(
             authoritative.await.expect("authoritative update task"),
-            wacore::voip::GroupStateApply::Applied
+            wacore::voip_control::group::GroupStateApply::Applied
         );
         assert!(
             registry
@@ -3154,7 +2231,7 @@ mod tests {
         registry.remove_if_current(call_id, generation);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn waiting_room_user_acks_are_bound_to_the_originating_generation() {
         let user = Jid::new("444444444444444", Server::Lid);
@@ -3186,7 +2263,7 @@ mod tests {
                         .users(Vec::new())
                         .build(),
                 ),
-                wacore::voip::GroupStateApply::Applied
+                wacore::voip_control::group::GroupStateApply::Applied
             );
 
             let sent = client.wait_for_sent_node(crate::client::NodeFilter::tag("call"));
@@ -3259,7 +2336,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn call_link_admission_is_buffered_until_ack_registration() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -3298,7 +2375,7 @@ mod tests {
             PendingCallLinkBuffer::NotPending,
             "an unrelated sender cannot populate the pre-registration buffer"
         );
-        let pending_memory = client.memory_report().await.pending_call_link_updates;
+        let pending_memory = pending_link_updates(&client).await;
         assert_eq!(pending_memory.entries, 1);
         assert!(pending_memory.bytes > 0);
 
@@ -3327,14 +2404,7 @@ mod tests {
                 .and_then(|state| { state.snapshot().map(|snapshot| snapshot.transaction_id) }),
             Some(8)
         );
-        assert_eq!(
-            client
-                .memory_report()
-                .await
-                .pending_call_link_updates
-                .entries,
-            0
-        );
+        assert_eq!(pending_link_updates(&client).await.entries, 0);
         let mut later = update;
         later.transaction_id = 9;
         assert_eq!(
@@ -3349,7 +2419,330 @@ mod tests {
             .remove_if_current(call_id, generation);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
+    #[tokio::test]
+    async fn other_media_waiting_rooms_do_not_spend_an_audio_join_budget() {
+        let (client, _transport) = crate::test_utils::create_iq_test_client().await;
+        let creator = Jid::new("333333333333333", Server::Lid);
+        let call_id = "OTHER-MEDIA-WAITING-ROOM";
+        let sender = creator.clone().with_device(1);
+        let pending = client
+            .voip_state()
+            .direct
+            .begin_call_link_join_for(CallLinkMedia::Audio);
+        for transaction_id in 1..=(MAX_PENDING_CALL_LINK_TRANSITIONS as u32 + 8) {
+            let room = WaitingRoom::builder()
+                .call_id(call_id.to_string())
+                .call_creator(creator.clone())
+                .link_token("TEST-CALL-LINK".to_string())
+                .media(CallLinkMedia::Video)
+                .enabled(true)
+                .is_admin(false)
+                .transaction_id(transaction_id)
+                .users(Vec::new())
+                .build();
+            assert_eq!(
+                client.buffer_pending_call_link_waiting_room(&room, &sender),
+                PendingCallLinkBuffer::Buffered
+            );
+        }
+        assert_eq!(pending_link_updates(&client).await.entries, 0);
+        drop(pending);
+    }
+
+    #[cfg(feature = "voip-control")]
+    #[tokio::test]
+    async fn an_older_roster_bringing_the_first_relay_is_staged() {
+        let (client, _transport) = crate::test_utils::create_iq_test_client().await;
+        let creator = Jid::new("333333333333333", Server::Lid);
+        let call_id = "OLDER-ROSTER-RELAY";
+        let local_device = Jid::new("111111111111111", Server::Lid).with_device(1);
+        let mut participant = GroupCallParticipant::new(
+            local_device.to_non_ad(),
+            vec![GroupCallDevice::new(local_device)],
+        );
+        participant.state = Some("connected".to_string());
+        let relay = GroupCallRelay::builder()
+            .transaction_id(1)
+            .self_pid(1)
+            .uuid("TEST-RELAY".to_string())
+            .participant_uuid("TEST-PARTICIPANT".to_string())
+            .attribute_padding(false)
+            .warp_mi_tag_len(4)
+            .key(vec![7; 32])
+            .tokens(vec![vec![9; 16]])
+            .endpoints(Vec::new())
+            .build();
+        let roster = |transaction_id: u32, relay: Option<GroupCallRelay>| {
+            let mut update = GroupCallUpdate::builder()
+                .call_id(call_id.to_string())
+                .call_creator(creator.clone())
+                .transaction_id(transaction_id)
+                .media("audio".to_string())
+                .connected_limit(32)
+                .joinable(true)
+                .av_upgradable(true)
+                .rekey_requested(false)
+                .participants(vec![participant.clone()])
+                .build();
+            update.relay = relay;
+            update
+        };
+        let creator_sender = creator.clone().with_device(1);
+        let pending = client.begin_call_link_join();
+        for update in [
+            roster(9, None),
+            roster(8, Some(relay.clone())),
+            roster(8, Some(relay)),
+            roster(9, None),
+        ] {
+            assert_eq!(
+                client.buffer_pending_call_link_update(&update, &creator_sender),
+                PendingCallLinkBuffer::Buffered
+            );
+        }
+        assert_eq!(
+            pending_link_updates(&client).await.entries,
+            2,
+            "the older roster's first relay is kept; repeats that advance nothing are not"
+        );
+        drop(pending);
+    }
+
+    #[cfg(feature = "voip-control")]
+    #[tokio::test]
+    async fn a_newer_roster_for_other_media_does_not_hide_the_admission_roster() {
+        let (client, _transport) = crate::test_utils::create_iq_test_client().await;
+        let creator = Jid::new("333333333333333", Server::Lid);
+        let call_id = "MEDIA-SPLIT-ADMISSION";
+        let local_device = Jid::new("111111111111111", Server::Lid).with_device(1);
+        let mut participant = GroupCallParticipant::new(
+            local_device.to_non_ad(),
+            vec![GroupCallDevice::new(local_device.clone())],
+        );
+        participant.state = Some("connected".to_string());
+        let roster = |transaction_id: u32, media: &str| {
+            GroupCallUpdate::builder()
+                .call_id(call_id.to_string())
+                .call_creator(creator.clone())
+                .transaction_id(transaction_id)
+                .media(media.to_string())
+                .connected_limit(32)
+                .joinable(true)
+                .av_upgradable(true)
+                .rekey_requested(false)
+                .participants(vec![participant.clone()])
+                .build()
+        };
+        let creator_sender = creator.clone().with_device(1);
+        let pending = client.begin_call_link_join();
+        // A video roster that this audio join will never accept overtakes the audio admission.
+        for update in [roster(9, "video"), roster(8, "audio")] {
+            assert_eq!(
+                client.buffer_pending_call_link_update(&update, &creator_sender),
+                PendingCallLinkBuffer::Buffered
+            );
+        }
+        let mut session =
+            CallSession::new_outgoing(call_id, Jid::new(call_id, Server::Call), creator.clone());
+        let _ = session.transition_to(CallPhase::Calling);
+        let _ = session.transition_to(CallPhase::WaitingRoom);
+        let generation = client
+            .register_call_link_session(session, None, CallLinkMedia::Audio, "TEST-CALL-LINK")
+            .await
+            .expect("valid buffered admission");
+        assert_eq!(
+            client
+                .call_registry()
+                .group_state_if_current(call_id, generation)
+                .and_then(|state| state.snapshot().map(|snapshot| snapshot.transaction_id)),
+            Some(8),
+            "the audio admission roster must survive the newer video one"
+        );
+        drop(pending);
+        client
+            .call_registry()
+            .remove_if_current(call_id, generation);
+    }
+
+    // Another stream's rosters cannot spend the join's bounded staging budget, in either arrival
+    // order: the joined stream's admission roster still registers.
+    #[cfg(feature = "voip-control")]
+    #[tokio::test]
+    async fn other_media_rosters_do_not_saturate_an_audio_join() {
+        for audio_first in [true, false] {
+            let (client, _transport) = crate::test_utils::create_iq_test_client().await;
+            let creator = Jid::new("333333333333333", Server::Lid);
+            let call_id = "MEDIA-BUDGET-ADMISSION";
+            let local_device = Jid::new("111111111111111", Server::Lid).with_device(1);
+            let mut participant = GroupCallParticipant::new(
+                local_device.to_non_ad(),
+                vec![GroupCallDevice::new(local_device.clone())],
+            );
+            participant.state = Some("connected".to_string());
+            let roster = |transaction_id: u32, media: &str| {
+                GroupCallUpdate::builder()
+                    .call_id(call_id.to_string())
+                    .call_creator(creator.clone())
+                    .transaction_id(transaction_id)
+                    .media(media.to_string())
+                    .connected_limit(32)
+                    .joinable(true)
+                    .av_upgradable(true)
+                    .rekey_requested(false)
+                    .participants(vec![participant.clone()])
+                    .build()
+            };
+            let creator_sender = creator.clone().with_device(1);
+            let pending = client
+                .voip_state()
+                .direct
+                .begin_call_link_join_for(CallLinkMedia::Audio);
+            let mut updates: Vec<_> = (1..=MAX_PENDING_CALL_LINK_TRANSITIONS as u32)
+                .map(|transaction_id| roster(transaction_id, "video"))
+                .collect();
+            if audio_first {
+                updates.insert(0, roster(100, "audio"));
+            } else {
+                updates.push(roster(100, "audio"));
+            }
+            for update in &updates {
+                assert_eq!(
+                    client.buffer_pending_call_link_update(update, &creator_sender),
+                    PendingCallLinkBuffer::Buffered
+                );
+            }
+            assert_eq!(pending_link_updates(&client).await.entries, 1);
+            let mut session = CallSession::new_outgoing(
+                call_id,
+                Jid::new(call_id, Server::Call),
+                creator.clone(),
+            );
+            let _ = session.transition_to(CallPhase::Calling);
+            let _ = session.transition_to(CallPhase::WaitingRoom);
+            let generation = client
+                .register_call_link_session(session, None, CallLinkMedia::Audio, "TEST-CALL-LINK")
+                .await
+                .expect("video rosters must not saturate the audio join");
+            assert_eq!(
+                client
+                    .call_registry()
+                    .group_state_if_current(call_id, generation)
+                    .and_then(|state| state.snapshot().map(|snapshot| snapshot.transaction_id)),
+                Some(100)
+            );
+            drop(pending);
+            client
+                .call_registry()
+                .remove_if_current(call_id, generation);
+        }
+    }
+
+    // A cancelled join's late ACK names its own call id under its own request id. It must not
+    // bind the next join's buffer (which would drop the next join's staged admission roster).
+    #[cfg(feature = "voip-control")]
+    #[tokio::test]
+    async fn only_the_pending_requests_ack_binds_a_call_link_join() {
+        let (client, _transport) = crate::test_utils::create_iq_test_client().await;
+        let creator = Jid::new("333333333333333", Server::Lid);
+        let creator_sender = creator.clone().with_device(1);
+        let ack = |id: &str, call_id: &str| {
+            NodeBuilder::new("ack")
+                .attr("class", "call")
+                .attr("type", "link_join")
+                .attr("id", id)
+                .children([NodeBuilder::new("waiting_room")
+                    .attr("call-id", call_id)
+                    .build()])
+                .build()
+        };
+        let roster = GroupCallUpdate::builder()
+            .call_id("JOIN-B-CALL".to_string())
+            .call_creator(creator.clone())
+            .transaction_id(3)
+            .media("audio".to_string())
+            .connected_limit(32)
+            .joinable(true)
+            .av_upgradable(true)
+            .rekey_requested(false)
+            .participants(vec![GroupCallParticipant::new(
+                creator.clone(),
+                vec![GroupCallDevice::new(creator_sender.clone())],
+            )])
+            .build();
+        let _pending = client.begin_call_link_join();
+        // Before the join records its request id, no ACK binds it.
+        client.bind_pending_call_link_join_ack(&ack("JOIN-A-REQUEST", "JOIN-A-CALL").as_node_ref());
+        client
+            .voip_state()
+            .direct
+            .expect_call_link_join_ack("JOIN-B-REQUEST");
+        assert_eq!(
+            client.buffer_pending_call_link_update(&roster, &creator_sender),
+            PendingCallLinkBuffer::Buffered
+        );
+        client.bind_pending_call_link_join_ack(&ack("JOIN-A-REQUEST", "JOIN-A-CALL").as_node_ref());
+        assert_eq!(
+            pending_link_updates(&client).await.entries,
+            1,
+            "another request's ACK must leave the staged roster alone"
+        );
+        client.bind_pending_call_link_join_ack(&ack("JOIN-B-REQUEST", "JOIN-B-CALL").as_node_ref());
+        assert_eq!(pending_link_updates(&client).await.entries, 1);
+        assert_eq!(
+            client.buffer_pending_call_link_terminate("JOIN-A-CALL", &creator, &creator_sender),
+            PendingCallLinkBuffer::NotPending,
+            "the join is bound to its own call id"
+        );
+    }
+
+    #[cfg(feature = "voip-control")]
+    #[tokio::test]
+    async fn repeated_waiting_room_snapshots_do_not_saturate_a_join() {
+        let (client, _transport) = crate::test_utils::create_iq_test_client().await;
+        let creator = Jid::new("333333333333333", Server::Lid);
+        let call_id = "REPEATED-WAITING-ROOM";
+        let room = WaitingRoom::builder()
+            .call_id(call_id.to_string())
+            .call_creator(creator.clone())
+            .link_token("TEST-CALL-LINK".to_string())
+            .media(CallLinkMedia::Audio)
+            .enabled(true)
+            .is_admin(false)
+            .transaction_id(1)
+            .users(Vec::new())
+            .build();
+        let sender = creator.clone().with_device(1);
+        let pending = client.begin_call_link_join();
+        for _ in 0..MAX_PENDING_CALL_LINK_TRANSITIONS + 8 {
+            assert_eq!(
+                client.buffer_pending_call_link_waiting_room(&room, &sender),
+                PendingCallLinkBuffer::Buffered
+            );
+        }
+        let mut session =
+            CallSession::new_outgoing(call_id, Jid::new(call_id, Server::Call), creator.clone());
+        let _ = session.transition_to(CallPhase::Calling);
+        let _ = session.transition_to(CallPhase::WaitingRoom);
+        let generation = client
+            .register_call_link_session(session, None, CallLinkMedia::Audio, "TEST-CALL-LINK")
+            .await
+            .expect("duplicates of one snapshot must not saturate the join");
+        assert_eq!(
+            client
+                .call_registry()
+                .group_state_if_current(call_id, generation)
+                .and_then(|state| state.waiting_room().and_then(|room| room.transaction_id)),
+            Some(1),
+            "deduplication keeps the snapshot it saw first"
+        );
+        drop(pending);
+        client
+            .call_registry()
+            .remove_if_current(call_id, generation);
+    }
+
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn call_link_termination_before_registration_rejects_the_join() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -3374,7 +2767,7 @@ mod tests {
             client
                 .register_call_link_session(session, None, CallLinkMedia::Audio, "TEST-CALL-LINK")
                 .await,
-            Err(wacore::voip::GroupStateApply::InvalidSnapshot)
+            Err(wacore::voip_control::group::GroupStateApply::InvalidSnapshot)
         );
         assert_eq!(
             client.call_registry().generation_of(call_id),
@@ -3383,7 +2776,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn call_link_termination_removes_a_generation_that_won_registration() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -3419,7 +2812,43 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
+    #[tokio::test]
+    async fn a_call_link_epoch_from_a_previous_connection_is_not_staged() {
+        let (client, _transport) = crate::test_utils::create_iq_test_client().await;
+        let creator = Jid::new("333333333333333", Server::Lid);
+        let call_id = "STALE-EPOCH-CALL-LINK";
+        let state = &client.voip_state().direct;
+        let read_on = state.epoch();
+        crate::voip::direct::disconnect(&*client.direct_host().expect("host"));
+        let _pending = client.begin_call_link_join();
+        assert_eq!(
+            state.buffer_pending_call_link_epoch_in_epoch(
+                call_id,
+                &creator,
+                &creator.clone().with_device(1),
+                7,
+                &[7; 32],
+                Some(read_on),
+            ),
+            None,
+            "a rekey read before the reconnect must not reach the new connection's join"
+        );
+        assert_eq!(pending_link_updates(&client).await.entries, 0);
+        assert_eq!(
+            state.buffer_pending_call_link_epoch_in_epoch(
+                call_id,
+                &creator,
+                &creator.clone().with_device(1),
+                7,
+                &[7; 32],
+                Some(state.epoch()),
+            ),
+            Some(PendingCallLinkBuffer::Buffered)
+        );
+    }
+
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn call_link_epoch_before_registration_is_replayed_to_the_generation() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -3457,7 +2886,7 @@ mod tests {
             .remove_if_current(call_id, generation);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn staged_call_link_epoch_and_termination_revalidate_provenance() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -3507,7 +2936,7 @@ mod tests {
             .remove_if_current(call_id, generation);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn concurrent_call_link_join_waits_for_the_unknown_call_id_lane() {
         use std::time::Duration;
@@ -3564,7 +2993,7 @@ mod tests {
         let _ = second.await;
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn registered_call_link_releases_the_unknown_id_lane_before_heartbeat() {
         use std::time::Duration;
@@ -3579,7 +3008,7 @@ mod tests {
         #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
         #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
         impl crate::transport::Transport for GatedTransport {
-            async fn send(&self, _data: Bytes) -> Result<(), anyhow::Error> {
+            async fn send(&self, _data: Bytes) -> Result<(), crate::transport::TransportError> {
                 if self.gate_next_send.swap(false, Ordering::AcqRel) {
                     self.started
                         .send(())
@@ -3635,7 +3064,7 @@ mod tests {
             NoiseCipher::new(&[0u8; 32]).expect("valid key"),
             NoiseCipher::new(&[0u8; 32]).expect("valid key"),
         );
-        *client.noise_socket.lock().await = Some(Arc::new(gated_socket));
+        *client.noise_socket.lock().unwrap() = Some(Arc::new(gated_socket));
         crate::test_utils::answer_iq(
             &client,
             &request_id,
@@ -3712,7 +3141,7 @@ mod tests {
         drop(registration);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn pending_call_link_transitions_are_bounded_by_retained_bytes() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -3742,7 +3171,7 @@ mod tests {
                     == PendingCallLinkBuffer::Buffered,
             );
         }
-        let stats = client.memory_report().await.pending_call_link_updates;
+        let stats = pending_link_updates(&client).await;
         assert!(
             accepted < 4,
             "the aggregate byte budget must reject excess staged snapshots"
@@ -3776,7 +3205,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn saturated_call_link_admission_fails_instead_of_falling_back() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -3815,13 +3244,13 @@ mod tests {
             client
                 .register_call_link_session(session, None, CallLinkMedia::Audio, "TEST-CALL-LINK",)
                 .await,
-            Err(wacore::voip::GroupStateApply::InvalidSnapshot),
+            Err(wacore::voip_control::group::GroupStateApply::InvalidSnapshot),
             "a saturated join must fail rather than wait forever for a discarded admission"
         );
         assert_eq!(client.call_registry().generation_of(call_id), None);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn saturated_admission_is_retained_when_unrelated_call_ids_fill_the_payload_budget() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -3872,13 +3301,13 @@ mod tests {
             client
                 .register_call_link_session(session, None, CallLinkMedia::Audio, "TEST-CALL-LINK",)
                 .await,
-            Err(wacore::voip::GroupStateApply::InvalidSnapshot),
+            Err(wacore::voip_control::group::GroupStateApply::InvalidSnapshot),
             "binding the ACK must retain the exact overflow identity outside the full payload map"
         );
         assert_eq!(client.call_registry().generation_of(call_id), None);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn unrelated_saturation_does_not_reject_the_valid_call_link_join() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -3927,21 +3356,22 @@ mod tests {
         let ack = NodeBuilder::new("ack")
             .attr("class", "call")
             .attr("type", "link_join")
+            .attr("id", "VALID-JOIN-REQUEST")
             .children([NodeBuilder::new("waiting_room")
                 .attr("call-id", call_id)
                 .build()])
             .build();
+        client
+            .voip_state()
+            .direct
+            .expect_call_link_join_ack("VALID-JOIN-REQUEST");
         client.bind_pending_call_link_join_ack(&ack.as_node_ref());
         assert!(
             client.prepare_pending_call_link_join_retry(call_id),
             "exhausted pre-ACK identity metadata requires one exact-call refresh"
         );
         assert_eq!(
-            client
-                .memory_report()
-                .await
-                .pending_call_link_updates
-                .entries,
+            pending_link_updates(&client).await.entries,
             0,
             "binding the ACK must discard every unrelated candidate bucket"
         );
@@ -3999,7 +3429,7 @@ mod tests {
             .remove_if_current(call_id, generation);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn ambiguous_pre_ack_saturation_retries_after_binding_the_exact_call_id() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -4135,7 +3565,7 @@ mod tests {
             .remove_if_current("RETRIED-CALL-ID", registration.generation);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn call_link_ack_paths_bind_before_waking_the_waiter() {
         for owned_fast_path in [false, true] {
@@ -4157,6 +3587,10 @@ mod tests {
             } else {
                 "SHARED-LINK-JOIN-ACK"
             };
+            client
+                .voip_state()
+                .direct
+                .expect_call_link_join_ack(request_id);
             let (sender, receiver) = futures::channel::oneshot::channel();
             client
                 .response_waiters_guard()
@@ -4179,11 +3613,7 @@ mod tests {
             };
             assert!(handled, "the ACK must resolve its registered waiter");
             assert_eq!(
-                client
-                    .memory_report()
-                    .await
-                    .pending_call_link_updates
-                    .entries,
+                pending_link_updates(&client).await.entries,
                 0,
                 "the ACK call id must be bound before the waiter can observe the response"
             );
@@ -4206,7 +3636,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn call_link_registration_replays_staged_transitions_in_order() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -4297,14 +3727,7 @@ mod tests {
             client.buffer_pending_call_link_update(&second, &sender),
             PendingCallLinkBuffer::Buffered
         );
-        assert_eq!(
-            client
-                .memory_report()
-                .await
-                .pending_call_link_updates
-                .entries,
-            3
-        );
+        assert_eq!(pending_link_updates(&client).await.entries, 3);
 
         let mut session =
             CallSession::new_outgoing(call_id, Jid::new(call_id, Server::Call), creator);
@@ -4358,14 +3781,7 @@ mod tests {
             client.call_registry().phase_if_current(call_id, generation),
             Some(CallPhase::Connecting)
         );
-        assert_eq!(
-            client
-                .memory_report()
-                .await
-                .pending_call_link_updates
-                .entries,
-            0
-        );
+        assert_eq!(pending_link_updates(&client).await.entries, 0);
 
         drop(pending);
         client
@@ -4373,7 +3789,7 @@ mod tests {
             .remove_if_current(call_id, generation);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn call_link_rekey_targets_the_latest_post_registration_roster() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -4417,7 +3833,7 @@ mod tests {
             client
                 .call_registry()
                 .apply_group_update_if_current(current, generation),
-            wacore::voip::GroupStateApply::Applied
+            wacore::voip_control::group::GroupStateApply::Applied
         );
         let mut join = wacore::types::group_call::CallLinkJoin::builder()
             .token("TEST-CALL-LINK".to_string())
@@ -4431,11 +3847,14 @@ mod tests {
             .build();
 
         assert!(
-            !client
-                .voip()
-                .synchronize_call_link_admission(&mut join, generation, true)
-                .await
-                .expect("latest admission state")
+            !crate::voip::call_link::synchronize_call_link_admission(
+                &client.direct_host().expect("host"),
+                &mut join,
+                generation,
+                true,
+            )
+            .await
+            .expect("latest admission state")
         );
         assert_eq!(
             join.group.as_ref().map(|update| update.transaction_id),
@@ -4453,7 +3872,7 @@ mod tests {
             .remove_if_current(call_id, generation);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn invalid_admitted_call_link_snapshot_is_not_registered() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -4479,12 +3898,12 @@ mod tests {
             client
                 .register_call_link_session(session, None, CallLinkMedia::Audio, "TEST-CALL-LINK",)
                 .await,
-            Err(wacore::voip::GroupStateApply::InvalidSnapshot)
+            Err(wacore::voip_control::group::GroupStateApply::InvalidSnapshot)
         );
         assert_eq!(client.call_registry().generation_of(call_id), None);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn buffered_call_link_admission_cannot_cross_generations() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -4521,7 +3940,7 @@ mod tests {
         assert_ne!(stale, replacement);
         assert_eq!(
             client.apply_pending_call_link_update(update, stale),
-            wacore::voip::GroupStateApply::UnknownCall
+            wacore::voip_control::group::GroupStateApply::UnknownCall
         );
         assert!(
             registry
@@ -4532,7 +3951,7 @@ mod tests {
         registry.remove_if_current(call_id, replacement);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn call_link_waiting_room_cannot_cross_generations() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -4562,7 +3981,7 @@ mod tests {
 
         assert_eq!(
             registry.apply_waiting_room_if_current(room, stale),
-            wacore::voip::GroupStateApply::UnknownCall
+            wacore::voip_control::group::GroupStateApply::UnknownCall
         );
         assert!(
             registry
@@ -4574,7 +3993,7 @@ mod tests {
         registry.remove_if_current(call_id, replacement);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn early_group_invite_accept_preserves_media_attachment_generation() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -4640,7 +4059,7 @@ mod tests {
             .remove_if_current(call_id, generation);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn group_invite_preaccept_and_accept_are_bound_to_the_retained_offer_generation() {
         let client = crate::test_utils::create_test_client().await;
@@ -4705,7 +4124,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn group_invite_accept_does_not_consume_a_replacement_generation() {
         struct GatedTransport {
@@ -4716,7 +4135,7 @@ mod tests {
         #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
         #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
         impl crate::transport::Transport for GatedTransport {
-            async fn send(&self, _data: Bytes) -> Result<(), anyhow::Error> {
+            async fn send(&self, _data: Bytes) -> Result<(), crate::transport::TransportError> {
                 let _ = self.started.try_send(());
                 self.release.recv().await?;
                 Ok(())
@@ -4776,7 +4195,7 @@ mod tests {
             NoiseCipher::new(&[0u8; 32]).expect("valid key"),
             NoiseCipher::new(&[0u8; 32]).expect("valid key"),
         );
-        *client.noise_socket.lock().await = Some(Arc::new(noise_socket));
+        *client.noise_socket.lock().unwrap() = Some(Arc::new(noise_socket));
 
         let accept = tokio::spawn({
             let client = client.clone();
@@ -4805,7 +4224,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn cancelling_call_link_request_removes_response_waiter() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;
@@ -4843,7 +4262,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn cancelling_registered_call_link_join_removes_its_generation() {
         use wacore::handshake::NoiseCipher;
@@ -4855,7 +4274,7 @@ mod tests {
         #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
         #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
         impl crate::transport::Transport for BlockingTransport {
-            async fn send(&self, _data: Bytes) -> Result<(), anyhow::Error> {
+            async fn send(&self, _data: Bytes) -> Result<(), crate::transport::TransportError> {
                 let _ = self.started.try_send(());
                 futures::future::pending().await
             }
@@ -4899,7 +4318,7 @@ mod tests {
             NoiseCipher::new(&[0u8; 32]).expect("valid key"),
             NoiseCipher::new(&[0u8; 32]).expect("valid key"),
         );
-        *client.noise_socket.lock().await = Some(Arc::new(blocking_socket));
+        *client.noise_socket.lock().unwrap() = Some(Arc::new(blocking_socket));
         crate::test_utils::answer_iq(
             &client,
             &request_id,
@@ -4942,7 +4361,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn cancelling_an_admitted_call_link_registration_sends_terminate() {
         let (client, sends) = make_client_with_count().await;
@@ -4954,8 +4373,9 @@ mod tests {
         let _ = session.transition_to(CallPhase::Connecting);
         let registry = client.call_registry();
         let generation = registry.insert(session);
-        let registration = super::CallLinkRegistrationGuard::new(
-            &client,
+        let host = client.direct_host().expect("host");
+        let registration = crate::voip::call_link::CallLinkRegistrationGuard::new(
+            &host,
             registry.clone(),
             call_id,
             creator,
@@ -4975,7 +4395,7 @@ mod tests {
         assert_eq!(registry.generation_of(call_id), None);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn call_link_join_reports_admission_committed_during_heartbeat() {
         use wacore::handshake::NoiseCipher;
@@ -4988,7 +4408,7 @@ mod tests {
         #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
         #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
         impl crate::transport::Transport for GatedTransport {
-            async fn send(&self, _data: Bytes) -> Result<(), anyhow::Error> {
+            async fn send(&self, _data: Bytes) -> Result<(), crate::transport::TransportError> {
                 self.started
                     .send(())
                     .await
@@ -5042,7 +4462,7 @@ mod tests {
             NoiseCipher::new(&[0u8; 32]).expect("valid key"),
             NoiseCipher::new(&[0u8; 32]).expect("valid key"),
         );
-        *client.noise_socket.lock().await = Some(Arc::new(gated_socket));
+        *client.noise_socket.lock().unwrap() = Some(Arc::new(gated_socket));
         crate::test_utils::answer_iq(
             &client,
             &request_id,
@@ -5088,7 +4508,7 @@ mod tests {
         let transition_guard = transition_lock.lock().await;
         assert_eq!(
             registry.apply_group_update_if_current(admitted, generation),
-            wacore::voip::GroupStateApply::Applied
+            wacore::voip_control::group::GroupStateApply::Applied
         );
         assert_eq!(
             registry.phase_if_current("ADMISSION-RACE-CALL", generation),
@@ -5112,7 +4532,7 @@ mod tests {
         registry.remove_if_current("ADMISSION-RACE-CALL", generation);
     }
 
-    #[cfg(feature = "voip-runtime")]
+    #[cfg(feature = "voip-control")]
     #[tokio::test]
     async fn immediately_admitted_call_link_preserves_token_and_origin_generation() {
         let (client, _transport) = crate::test_utils::create_iq_test_client().await;

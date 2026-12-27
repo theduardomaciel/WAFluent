@@ -633,7 +633,7 @@ impl PluginEventRouter {
         let endpoint_id = self
             .inner
             .next_endpoint_id
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| PluginEventSubscribeError::EndpointIdsExhausted)?;
         let (sender, receiver) = async_channel::bounded(config.capacity);
         let endpoint = Arc::new(EventEndpoint {

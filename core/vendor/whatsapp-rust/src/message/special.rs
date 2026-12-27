@@ -5,10 +5,8 @@ use super::*;
 const APP_STATE_KEY_SHARE_SEND_ATTEMPTS: u8 = 3;
 const APP_STATE_KEY_SHARE_SEND_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 
-fn app_state_key_share_requires_reconnect(error: &anyhow::Error) -> bool {
-    // Annotated because `anyhow::Error` has two `AsRef<dyn Error>` impls.
-    let cause: &(dyn std::error::Error + 'static) = error.as_ref();
-    crate::ErrorChainExt::is_transport_unavailable(cause)
+fn app_state_key_share_requires_reconnect(error: &(dyn std::error::Error + 'static)) -> bool {
+    crate::ErrorChainExt::is_transport_unavailable(error)
 }
 
 impl Client {
@@ -16,16 +14,26 @@ impl Client {
     /// Newsletters are not E2E encrypted and use the <plaintext> tag directly.
     /// They never carry a `secret_encrypted_message`, so no messageSecret is
     /// stored or retained for newsletter chats (no newsletter retention class).
+    ///
+    /// Returns whether the stanza reached a terminal outcome the caller
+    /// should transport-ack. Decoded messages ack only once dispatch reports
+    /// durable acceptance; a buffered, deferred or failed dispatch withholds
+    /// the ack so the stanza stays recoverable. Missing or undecodable
+    /// plaintext is terminal for this stanza and acks, as the enqueue ack
+    /// did before this owner moved into the lane.
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "wa.recv.newsletter", level = "debug", skip_all, fields(chat = %info.source.chat.observe(), msg_id = %info.id)))]
     pub(crate) async fn handle_newsletter_message(
         self: &Arc<Self>,
         node: &NodeRef<'_>,
         info: &Arc<MessageInfo>,
-    ) {
+    ) -> bool {
         let Some(plaintext_node) = node.get_optional_child_by_tag(&["plaintext"]) else {
-            // WAFluent patch: not a post, but it may say something about one (your reaction made on the phone).
-            crate::wafluent_hooks::channel_note(node, info.source.chat.to_string());
-            return;
+            log::warn!(
+                "[msg:{}] Received newsletter message without <plaintext> child: {}",
+                info.id,
+                node.tag
+            );
+            return true;
         };
 
         if let Some(bytes) = plaintext_node.content_bytes() {
@@ -36,13 +44,17 @@ impl Client {
                         info.id,
                         info.source.chat.observe()
                     );
-                    self.dispatch_parsed_message(msg, info, false).await;
+                    matches!(
+                        self.dispatch_parsed_message(msg, info, false).await,
+                        InboundCommitState::Durable
+                    )
                 }
                 Err(e) => {
                     log::warn!(
                         "[msg:{}] Failed to decode newsletter plaintext: {e}",
                         info.id
                     );
+                    true
                 }
             }
         } else {
@@ -51,6 +63,7 @@ impl Client {
                 info.id,
                 info.source.chat.observe()
             );
+            true
         }
     }
 
@@ -148,7 +161,7 @@ impl Client {
     pub(super) async fn build_app_state_sync_key_share(
         &self,
         request: &wa::message::AppStateSyncKeyRequest,
-    ) -> Result<wa::message::AppStateSyncKeyShare, anyhow::Error> {
+    ) -> Result<wa::message::AppStateSyncKeyShare, crate::send::SendError> {
         #[cfg(test)]
         if self
             .app_state_key_share_prepare_test_failures
@@ -157,7 +170,7 @@ impl Client {
             })
             .is_ok()
         {
-            anyhow::bail!("injected app-state key-share preparation failure");
+            return Err(crate::send::SendInternalError::AppStateKeySharePrepareFailed.into());
         }
 
         let device_snapshot = self.persistence_manager.get_device_snapshot();
@@ -171,28 +184,34 @@ impl Client {
             };
             let key_data = if let Some(stored) = key_store.get_sync_key(key_id).await? {
                 match waproto::codec::app_state_sync_key_fingerprint_decode(&stored.fingerprint) {
-                    Ok(fingerprint) => {
-                        buffa::MessageField::some(wa::message::AppStateSyncKeyData {
-                            key_data: Some(stored.key_data),
-                            fingerprint: buffa::MessageField::some(fingerprint),
-                            timestamp: Some(stored.timestamp),
-                        })
-                    }
+                    Ok(fingerprint) => waproto::protobuf::MessageField::some({
+                        let mut proto = wa::message::AppStateSyncKeyData::default();
+                        proto.key_data = Some(stored.key_data);
+                        proto.fingerprint = waproto::protobuf::MessageField::some(fingerprint);
+                        proto.timestamp = Some(stored.timestamp);
+                        proto
+                    }),
                     Err(error) => {
                         warn!(target: "Client/AppState", "Stored app-state key fingerprint is invalid; returning orphan: {error}");
-                        buffa::MessageField::default()
+                        waproto::protobuf::MessageField::default()
                     }
                 }
             } else {
-                buffa::MessageField::default()
+                waproto::protobuf::MessageField::default()
             };
-            keys.push(wa::message::AppStateSyncKey {
-                key_id: buffa::MessageField::some(requested.clone()),
-                key_data,
+            keys.push({
+                let mut proto = wa::message::AppStateSyncKey::default();
+                proto.key_id = waproto::protobuf::MessageField::some(requested.clone());
+                proto.key_data = key_data;
+                proto
             });
         }
 
-        Ok(wa::message::AppStateSyncKeyShare { keys })
+        Ok({
+            let mut proto = wa::message::AppStateSyncKeyShare::default();
+            proto.keys = keys;
+            proto
+        })
     }
 
     pub(crate) fn schedule_app_state_sync_key_share(
@@ -203,7 +222,7 @@ impl Client {
     ) {
         let weak = Arc::downgrade(self);
         let runtime = self.runtime.clone();
-        let message_id = self.generate_message_id();
+        let message_id = self.generate_message_id_at(self.runtime.wall_time_secs_u64());
         self.runtime
             .spawn(Box::pin(async move {
                 let mut attempt = 0;
@@ -213,7 +232,7 @@ impl Client {
 
                 loop {
                     let wait_deadline =
-                        wacore::time::Instant::now() + Client::DEFAULT_OFFLINE_SYNC_TIMEOUT;
+                        runtime.monotonic_time() + Client::DEFAULT_OFFLINE_SYNC_TIMEOUT;
                     loop {
                         let Some(client) = weak.upgrade() else {
                             return;
@@ -249,7 +268,7 @@ impl Client {
                             break;
                         }
                         let remaining = wait_deadline
-                            .saturating_duration_since(wacore::time::Instant::now());
+                            .saturating_duration_since(runtime.monotonic_time());
                         if remaining.is_zero()
                             || wacore::runtime::timeout(&*runtime, remaining, listener)
                                 .await
@@ -286,20 +305,13 @@ impl Client {
                         }
                         None => match client.build_app_state_sync_key_share(&request).await {
                             Ok(share) => {
-                                let prepared = wa::Message {
-                                    protocol_message: buffa::MessageField::some(
-                                        wa::message::ProtocolMessage {
-                                            r#type: Some(
+                                let prepared = { let mut proto_ = wa::Message::default(); proto_.protocol_message = waproto::protobuf::MessageField::some(
+                                        { let mut proto_ = wa::message::ProtocolMessage::default(); proto_.r#type = Some(
                                                 wa::message::protocol_message::Type::AppStateSyncKeyShare,
-                                            ),
-                                            app_state_sync_key_share: buffa::MessageField::some(
+                                            ); proto_.app_state_sync_key_share = waproto::protobuf::MessageField::some(
                                                 share,
-                                            ),
-                                            ..Default::default()
-                                        },
-                                    ),
-                                    ..Default::default()
-                                };
+                                            ); proto_ },
+                                    ); proto_ };
                                 let result = client
                                     .send_app_state_sync_key_share_once(
                                         &requester,
@@ -344,7 +356,7 @@ impl Client {
         requester: &Jid,
         message: &wa::Message,
         message_id: &str,
-    ) -> Result<(), anyhow::Error> {
+    ) -> Result<(), crate::send::SendError> {
         self.ensure_e2e_sessions(std::slice::from_ref(requester))
             .await?;
         self.send_message_impl(
@@ -356,7 +368,8 @@ impl Client {
                 ..Default::default()
             },
         )
-        .await
+        .await?;
+        Ok(())
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "wa.recv.skdm", level = "debug", skip_all, fields(group = %group_jid.observe(), sender = %sender_jid.observe())))]
@@ -364,24 +377,46 @@ impl Client {
         self: &Arc<Self>,
         group_jid: &Jid,
         sender_jid: &Jid,
+        message_id: &str,
         axolotl_bytes: &[u8],
-    ) {
+    ) -> Result<(), crate::features::SignalError> {
         if let Err(e) = self
             .signal()
             .process_sender_key_distribution_cached(group_jid, sender_jid, axolotl_bytes)
             .await
         {
-            log::error!(
-                "Failed to process SenderKeyDistributionMessage from {}: {:?}",
-                sender_jid.observe(),
-                e
-            );
+            // A malformed payload is what the sender put in the field, not a
+            // fault of ours, and WA Web logs that one at WARN too. Everything
+            // else reaching here is ours — `load_sender_key` surfaces storage
+            // failures as `Protocol(BackendError)` — and a deployment alerting
+            // on ERROR has to keep seeing those.
+            //
+            // The message id is what separates one peer resending a bad stanza
+            // from a peer whose every stanza is bad, and a burst of
+            // redeliveries is the shape this arrives in.
+            if matches!(e, crate::features::SignalError::InvalidInput(_)) {
+                log::warn!(
+                    "[msg:{}] Failed to process SenderKeyDistributionMessage from {}: {:?}",
+                    message_id,
+                    sender_jid.observe(),
+                    e
+                );
+            } else {
+                log::error!(
+                    "[msg:{}] Failed to process SenderKeyDistributionMessage from {}: {:?}",
+                    message_id,
+                    sender_jid.observe(),
+                    e
+                );
+            }
+            Err(e)
         } else {
             log::debug!(
                 "Successfully processed sender key distribution for group {} from {}",
                 group_jid.observe(),
                 sender_jid.observe()
             );
+            Ok(())
         }
     }
 }
@@ -394,21 +429,20 @@ mod tests {
     fn key_share_reconnects_for_direct_and_iq_connection_loss() {
         use wacore_binary::builder::NodeBuilder;
 
-        let direct = anyhow::Error::new(crate::client::ClientError::NotConnected);
+        let direct = crate::client::ClientError::NotConnected;
         assert!(app_state_key_share_requires_reconnect(&direct));
 
-        let iq = anyhow::Error::new(crate::request::IqError::NotConnected);
+        let iq = crate::request::IqError::NotConnected;
         assert!(app_state_key_share_requires_reconnect(&iq));
 
-        let channel_closed = anyhow::Error::new(crate::request::IqError::InternalChannelClosed);
+        let channel_closed = crate::request::IqError::InternalChannelClosed;
         assert!(app_state_key_share_requires_reconnect(&channel_closed));
 
-        let disconnected = anyhow::Error::new(crate::request::IqError::Disconnected(Box::new(
-            NodeBuilder::new("disconnect").build(),
-        )));
+        let disconnected =
+            crate::request::IqError::Disconnected(Box::new(NodeBuilder::new("disconnect").build()));
         assert!(app_state_key_share_requires_reconnect(&disconnected));
 
-        let non_transport = anyhow::anyhow!("pre-wire failure");
+        let non_transport = std::io::Error::other("pre-wire failure");
         assert!(!app_state_key_share_requires_reconnect(&non_transport));
     }
 }

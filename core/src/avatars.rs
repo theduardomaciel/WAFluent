@@ -103,15 +103,34 @@ async fn refresh(ctx: &Ctx, client: &Arc<Client>, req: &Request) -> Result<bool,
         req.chat_id.parse().map_err(|e| format!("bad jid: {e:?}"))?
     };
 
+    let target = if req.chat_id.ends_with("@g.us") {
+        whatsapp_rust::ProfilePictureTarget::Group(&jid)
+    } else {
+        whatsapp_rust::ProfilePictureTarget::Contact(&jid)
+    };
     let picture = client
-        .contacts()
-        .get_profile_picture_with_timeout(&jid, false, Some(Duration::from_secs(15)))
-        .await;
+        .pictures()
+        .lookup(
+            whatsapp_rust::ProfilePictureRequest::new(target, whatsapp_rust::ProfilePictureType::Full)
+                .timeout(Some(Duration::from_secs(15))),
+        )
+        .await
+        .map(|l| l.into_found());
 
     // Someone known here by their LID may only show their picture under their number.
     let number = if req.chat_id.ends_with("@lid") { ctx.db().phone_jid(&req.chat_id).and_then(|pn| pn.parse::<Jid>().ok()) } else { None };
     let picture = match (picture, number) {
-        (Ok(None), Some(pn)) => client.contacts().get_profile_picture_with_timeout(&pn, false, Some(Duration::from_secs(15))).await,
+        (Ok(None), Some(pn)) => client
+            .pictures()
+            .lookup(
+                whatsapp_rust::ProfilePictureRequest::new(
+                    whatsapp_rust::ProfilePictureTarget::Contact(&pn),
+                    whatsapp_rust::ProfilePictureType::Full,
+                )
+                .timeout(Some(Duration::from_secs(15))),
+            )
+            .await
+            .map(|l| l.into_found()),
         (picture, _) => picture,
     };
 

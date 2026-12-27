@@ -13,10 +13,11 @@ use std::time::Duration;
 
 use log::{info, warn};
 use tokio::sync::{Notify, mpsc};
-use whatsapp_rust::download::{DownloadParams, MediaType};
-use whatsapp_rust::http::HttpStatusError;
-use whatsapp_rust::prelude::*;
+use whatsapp_rust::ErrorChainExt;
 use whatsapp_rust::NodeFilter;
+use whatsapp_rust::download::{ClientDownloadError, DownloadCause, DownloadLimits, DownloadParams, MediaType};
+use whatsapp_rust::prelude::*;
+use whatsapp_rust::wacore::error::BoxedErrorSource;
 use whatsapp_rust::wacore::media_retry::{
     MediaRetryResult, build_media_retry_receipt, encrypt_media_retry_receipt, parse_media_retry_notification,
 };
@@ -116,8 +117,9 @@ async fn fetch(ctx: &Ctx, client: &Arc<Client>, req: &Request) -> Result<String,
         match download(client, &media).await {
             Ok(bytes) => break bytes,
             Err(e) => {
-                let expired = e.chain().find_map(|c| c.downcast_ref::<HttpStatusError>()).is_some_and(|s| matches!(s.status, 403 | 404 | 410));
-                let detail = format!("{e:#}");
+                // The CDN rejected the reference (401/403/404/410): the direct path has expired.
+                let expired = matches!(e, ClientDownloadError::ReferenceRejected(_));
+                let detail = format!("{e}");
                 if expired && !reuploaded && !crate::channels::is_channel(&req.chat_id) {
                     reuploaded = true;
                     match reupload(ctx, client, req, &media.media_key).await {
@@ -135,7 +137,9 @@ async fn fetch(ctx: &Ctx, client: &Arc<Client>, req: &Request) -> Result<String,
                         Err(Reupload::NoAnswer) => return Err("expired, and your phone didn't send it again".into()),
                     }
                 }
-                if (detail.contains("429") || detail.contains("rate-overlimit")) && rate_limited < 4 {
+                // Rate limits (429) back off and retry.
+                let throttled = e.http_status() == Some(429) || e.sources().any(|c| c.to_string().contains("rate-overlimit"));
+                if throttled && rate_limited < 4 {
                     rate_limited += 1;
                     tokio::time::sleep(Duration::from_secs(2u64.pow(rate_limited))).await; // 2, 4, 8, 16 s
                     continue;
@@ -183,7 +187,7 @@ async fn recover_favorite(ctx: &Ctx, client: &Arc<Client>, req: &Request, media:
     Some(saved)
 }
 
-async fn download(client: &Client, media: &Media) -> whatsapp_rust::anyhow::Result<Vec<u8>> {
+async fn download(client: &Client, media: &Media) -> Result<Vec<u8>, ClientDownloadError> {
     let media_type = match media.media_type {
         "image" => MediaType::Image,
         "video" => MediaType::Video,
@@ -191,27 +195,21 @@ async fn download(client: &Client, media: &Media) -> whatsapp_rust::anyhow::Resu
         "sticker" => MediaType::Sticker,
         _ => MediaType::Document,
     };
-    if media.media_key.is_empty() {
+    let params = if media.media_key.is_empty() {
         // A channel's post: the file is on the CDN as it is.
-        let params = DownloadParams {
-            direct_path: media.direct_path.clone(),
-            media_key: None,
-            file_sha256: media.file_sha256.clone(),
-            file_enc_sha256: None,
-            file_length: media.file_length,
+        DownloadParams::plaintext(&media.direct_path, &media.file_sha256, media.file_length, media_type)
+    } else {
+        DownloadParams::encrypted(
+            &media.direct_path,
+            &media.media_key,
+            &media.file_sha256,
+            &media.file_enc_sha256,
+            media.file_length,
             media_type,
-        };
-        return client.download_from_params(&params).await;
+        )
     }
-    let params = DownloadParams::encrypted(
-        media.direct_path.clone(),
-        &media.media_key,
-        &media.file_sha256,
-        &media.file_enc_sha256,
-        media.file_length,
-        media_type,
-    );
-    client.download_from_params(&params).await
+    .map_err(|e| ClientDownloadError::Preparation(BoxedErrorSource::new(DownloadCause::from(e))))?;
+    client.download(&params, DownloadLimits::default()).await
 }
 
 enum Reupload {
@@ -236,7 +234,7 @@ async fn reupload(ctx: &Ctx, client: &Client, req: &Request, media_key: &[u8]) -
     let mut refused = false;
     for jid in jids.iter().filter_map(|j| j.parse::<Jid>().ok()) {
         match ask_phone(client, &req.message_id, &jid, media_key, message.from_me, participant.as_ref()).await {
-            Ok(MediaRetryResult::Success { direct_path }) => {
+            Ok(MediaRetryResult::Success { direct_path, .. }) => {
                 info!("phone re-uploaded {}/{}", req.chat_id, req.message_id);
                 ctx.db().set_direct_path(&req.chat_id, &req.message_id, &direct_path);
                 return Ok(direct_path);

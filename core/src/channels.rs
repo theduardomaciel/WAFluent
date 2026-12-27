@@ -43,12 +43,11 @@ pub(crate) fn load(ctx: &Ctx, client: &Arc<Client>) {
     }
     let (ctx, client) = (ctx.clone(), Arc::clone(client));
     tokio::spawn(async move {
-        let request = whatsapp_rust::MexRequest::new(
-            followed::NAME,
-            followed::DOC_ID,
-            followed::Variables { fetch_status_metadata: Some(false), fetch_wamo_sub: Some(false) },
-        );
-        let mine = match client.mex().query(request).await {
+        let mut variables = followed::Variables::default();
+        variables.fetch_status_metadata = Some(false);
+        variables.fetch_wamo_sub = Some(false);
+        let request = whatsapp_rust::mex_operation!(followed).request(variables);
+        let mine = match client.mex().execute(request).await {
             Ok(answer) => answer.data.map(|d| d["xwa2_newsletter_subscribed"].as_array().cloned().unwrap_or_default()).unwrap_or_default(),
             Err(e) => {
                 warn!("channels: the followed list failed: {e:?}");
@@ -94,7 +93,7 @@ pub(crate) fn load(ctx: &Ctx, client: &Arc<Client>) {
 
         // Ones to follow, from WhatsApp's directory for your country.
         let variables = json!({ "fetch_status_metadata": false, "input": { "limit": 12, "view": "RECOMMENDED", "filters": { "country_codes": [country(&client)] } } });
-        match client.mex().query(whatsapp_rust::MexRequest::new(directory::NAME, directory::DOC_ID, variables)).await {
+        match client.mex().execute(whatsapp_rust::mex_operation!(directory).raw_request(variables)).await {
             Ok(answer) => {
                 let found = answer.data.map(|d| d["xwa2_newsletters_directory_list"]["result"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
                 let mut suggested = Vec::new();
@@ -115,7 +114,7 @@ pub(crate) fn search(ctx: &Ctx, client: &Arc<Client>, query: String) {
     tokio::spawn(async move {
         let variables = json!({ "fetch_status_metadata": false, "input": { "limit": 20, "search_text": query } });
         let mut results = Vec::new();
-        match client.mex().query(whatsapp_rust::MexRequest::new(find::NAME, find::DOC_ID, variables)).await {
+        match client.mex().execute(whatsapp_rust::mex_operation!(find).raw_request(variables)).await {
             Ok(answer) => {
                 let found = answer.data.map(|d| d["xwa2_newsletters_directory_search"]["result"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
                 let mine: Vec<String> = ctx.db().channels().into_iter().map(|c| c.id).collect();
@@ -138,7 +137,7 @@ async fn followers(client: &Client, id: &str) -> Option<u64> {
         "fetch_viewer_metadata": false, "fetch_wamo_sub": false,
         "input": { "key": id, "type": "JID", "view_role": "GUEST" },
     });
-    match client.mex().query(whatsapp_rust::MexRequest::new(one::NAME, one::DOC_ID, variables)).await {
+    match client.mex().execute(whatsapp_rust::mex_operation!(one).raw_request(variables)).await {
         Ok(answer) => {
             let count = &answer.data?["xwa2_newsletter"]["thread_metadata"]["subscribers_count"];
             count.as_u64().or_else(|| count.as_str().and_then(|s| s.parse().ok()))
@@ -203,7 +202,7 @@ fn safe(s: &str) -> String {
 }
 
 fn post_id(post: &NewsletterMessage) -> String {
-    if post.message_id.is_empty() { format!("post-{}", post.server_id) } else { post.message_id.clone() }
+    post.message_id.as_ref().map(|id| id.to_string()).filter(|id| !id.is_empty()).unwrap_or_else(|| format!("post-{}", post.server_id))
 }
 
 /// Keeps one post (or brings its text and reaction counts up to date). False: nothing to show in it.
@@ -211,8 +210,8 @@ fn keep(db: &store::Store, chat_id: &str, post: &NewsletterMessage) -> bool {
     let Some(content) = post.message.as_ref().and_then(extract::content) else { return false };
     let id = post_id(post);
     let mut extra = content.extra.clone().unwrap_or_else(|| json!({}));
-    // How often it was forwarded (the server names the node; anything with "forward" in it).
-    let forwards = post.counts.iter().find(|(tag, _)| tag.contains("forward")).map_or(0, |(_, n)| *n);
+    // How often it was forwarded (the server sends the counter as its own node).
+    let forwards = post.forwards_count.unwrap_or(0);
     extra["channel"] = json!({
         "serverId": post.server_id,
         "forwards": forwards,
@@ -267,8 +266,8 @@ pub(crate) fn posts(ctx: &Ctx, client: &Arc<Client>, chat_id: String, older: boo
                 return;
             }
         };
-        let counted: std::collections::BTreeSet<&str> = fetched.iter().flat_map(|p| p.counts.iter().map(|(tag, _)| tag.as_str())).collect();
-        info!("channels: {} posts ({}); counts on them: {counted:?}", fetched.len(), if older { "older" } else { "newest" });
+        let forwards: u64 = fetched.iter().map(|p| p.forwards_count.unwrap_or(0)).sum();
+        info!("channels: {} posts ({}); {} forwards on them", fetched.len(), if older { "older" } else { "newest" }, forwards);
         let messages = {
             let db = ctx.db();
             let ids: Vec<String> = fetched.iter().filter(|post| keep(&db, &chat_id, post)).map(post_id).collect();
@@ -292,9 +291,9 @@ pub(crate) fn posts(ctx: &Ctx, client: &Arc<Client>, chat_id: String, older: boo
 }
 
 /// A page of posts, asked the way a visitor's client does (the server is asked, naming the
-/// channel): the direct form the library has goes unanswered, for channels you follow too.
+/// channel).
 async fn fetch(client: &Client, jid: &Jid, count: u32, before: Option<u64>) -> Result<Vec<NewsletterMessage>, String> {
-    match tokio::time::timeout(std::time::Duration::from_secs(20), client.newsletter().get_messages_as_guest(jid.clone(), count, before)).await {
+    match tokio::time::timeout(std::time::Duration::from_secs(20), client.newsletter().get_messages(jid.clone(), count, before)).await {
         Ok(Ok(posts)) => Ok(posts),
         Ok(Err(e)) => Err(format!("{e:?}")),
         Err(_) => Err("no answer".into()),
@@ -343,8 +342,8 @@ pub(crate) fn react(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_id
     tokio::spawn(async move {
         let Ok(jid) = chat_id.parse::<Jid>() else { return };
         let Some(server_id) = ctx.db().post_server_id(&chat_id, &message_id) else { return };
-        match client.newsletter().send_reaction(&jid, server_id, &emoji).await {
-            Ok(()) => {
+        match client.newsletter().send_reaction_raw(&jid, server_id, &emoji).await {
+            Ok(_) => {
                 info!("channels: reaction sent");
                 let dto = {
                     let db = ctx.db();

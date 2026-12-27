@@ -107,17 +107,20 @@ pub(crate) fn set(ctx: &Ctx, client: &Arc<Client>, chats: Vec<String>) {
         };
         let before = ctx.db().favorite_chats();
         ctx.db().set_favorite_chats(&ids);
-        let value = wa::SyncActionValue {
-            favorites_action: Some(wa::sync_action_value::FavoritesAction {
-                favorites: ids
-                    .iter()
-                    .map(|id| wa::sync_action_value::favorites_action::Favorite { id: Some(id.clone()), ..Default::default() })
-                    .collect(),
-                ..Default::default()
-            })
-            .into(),
-            timestamp: Some(crate::store::unix_now() * 1000),
-            ..Default::default()
+        let value = {
+            let mut value = wa::SyncActionValue::default();
+            let mut favorites_action = wa::sync_action_value::FavoritesAction::default();
+            favorites_action.favorites = ids
+                .iter()
+                .map(|id| {
+                    let mut favorite = wa::sync_action_value::favorites_action::Favorite::default();
+                    favorite.id = Some(id.clone());
+                    favorite
+                })
+                .collect();
+            value.favorites_action = Some(favorites_action).into();
+            value.timestamp = Some(crate::store::unix_now() * 1000);
+            value
         };
         if let Err(e) = client.send_app_state_action(&whatsapp_rust::schemas::FAVORITES, &[], &value).await {
             warn!("favourites: couldn't be synced: {e}");

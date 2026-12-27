@@ -54,7 +54,7 @@ pub(crate) fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
         ctx.statuses_dirty.notify_one();
         return;
     }
-    let ts = info.timestamp.timestamp();
+    let ts = info.timestamp.as_secs();
     if ts + i64::from(LIFE) <= store::unix_now() {
         return;
     }
@@ -79,7 +79,7 @@ pub(crate) fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
         id: info.id.to_string(),
         from_me: source.is_from_me,
         sender,
-        push_name: info.push_name.clone(),
+        push_name: info.push_name.to_string(),
         ts,
         kind: content.kind.to_string(),
         text: content.text,
@@ -186,7 +186,7 @@ pub(crate) async fn reply(ctx: &Ctx, client: &Arc<Client>, id: String, text: Str
     let (dto, chat) = {
         let db = ctx.db();
         let stored = StoredMessage {
-            id: sent.message_id,
+            id: sent.message_id.to_string(),
             from_me: true,
             sender: String::new(),
             push_name: String::new(),

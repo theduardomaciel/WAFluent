@@ -379,7 +379,11 @@ pub fn with_expiration(mut m: wa::Message, seconds: u32) -> wa::Message {
         return m;
     }
     if let Some(text) = m.conversation.take() {
-        m.extended_text_message = MessageField::some(wa::message::ExtendedTextMessage { text: Some(text), ..Default::default() });
+        m.extended_text_message = MessageField::some({
+            let mut message = wa::message::ExtendedTextMessage::default();
+            message.text = Some(text);
+            message
+        });
     }
     macro_rules! stamp {
         ($($field:ident),*) => {$(
@@ -515,7 +519,12 @@ fn context_info(message: &wa::Message) -> Option<&wa::ContextInfo> {
 /// or plain (your own message forwarded, a sticker or GIF picked from the panel).
 pub fn forwarded(kind: &str, text: &str, file_name: &str, media: Option<&Media>, score: u32, animated: bool) -> Option<wa::Message> {
     let context = if score > 0 {
-        MessageField::some(wa::ContextInfo { is_forwarded: Some(true), forwarding_score: Some(score), ..Default::default() })
+        MessageField::some({
+            let mut info = wa::ContextInfo::default();
+            info.is_forwarded = Some(true);
+            info.forwarding_score = Some(score);
+            info
+        })
     } else {
         MessageField::none()
     };
@@ -524,94 +533,101 @@ pub fn forwarded(kind: &str, text: &str, file_name: &str, media: Option<&Media>,
     let some = |b: &Vec<u8>| (!b.is_empty()).then(|| b.clone());
     match (kind, media) {
         ("text", _) => {
-            m.extended_text_message = MessageField::some(wa::message::ExtendedTextMessage {
-                text: Some(text.to_string()),
-                context_info: context,
-                ..Default::default()
+            m.extended_text_message = MessageField::some({
+                let mut message = wa::message::ExtendedTextMessage::default();
+                message.text = Some(text.to_string());
+                message.context_info = context;
+                message
             })
         }
         ("image", Some(x)) => {
-            m.image_message = MessageField::some(wa::message::ImageMessage {
-                direct_path: Some(x.direct_path.clone()),
-                media_key: some(&x.media_key),
-                file_sha256: some(&x.file_sha256),
-                file_enc_sha256: some(&x.file_enc_sha256),
-                file_length: Some(x.file_length),
-                mimetype: Some(x.mimetype.clone()),
-                width: Some(x.width),
-                height: Some(x.height),
-                caption,
-                context_info: context,
-                ..Default::default()
+            m.image_message = MessageField::some({
+                let mut message = wa::message::ImageMessage::default();
+                message.direct_path = Some(x.direct_path.clone());
+                message.media_key = some(&x.media_key);
+                message.file_sha256 = some(&x.file_sha256);
+                message.file_enc_sha256 = some(&x.file_enc_sha256);
+                message.file_length = Some(x.file_length);
+                message.mimetype = Some(x.mimetype.clone());
+                message.width = Some(x.width);
+                message.height = Some(x.height);
+                message.caption = caption;
+                message.context_info = context;
+                message
             })
         }
         ("video" | "gif", Some(x)) => {
-            m.video_message = MessageField::some(wa::message::VideoMessage {
-                direct_path: Some(x.direct_path.clone()),
-                media_key: some(&x.media_key),
-                file_sha256: some(&x.file_sha256),
-                file_enc_sha256: some(&x.file_enc_sha256),
-                file_length: Some(x.file_length),
-                mimetype: Some(x.mimetype.clone()),
-                width: Some(x.width),
-                height: Some(x.height),
-                seconds: Some(x.seconds),
-                gif_playback: Some(kind == "gif"),
-                caption,
-                context_info: context,
-                ..Default::default()
+            m.video_message = MessageField::some({
+                let mut message = wa::message::VideoMessage::default();
+                message.direct_path = Some(x.direct_path.clone());
+                message.media_key = some(&x.media_key);
+                message.file_sha256 = some(&x.file_sha256);
+                message.file_enc_sha256 = some(&x.file_enc_sha256);
+                message.file_length = Some(x.file_length);
+                message.mimetype = Some(x.mimetype.clone());
+                message.width = Some(x.width);
+                message.height = Some(x.height);
+                message.seconds = Some(x.seconds);
+                message.gif_playback = Some(kind == "gif");
+                message.caption = caption;
+                message.context_info = context;
+                message
             })
         }
         ("voice" | "audio", Some(x)) => {
-            m.audio_message = MessageField::some(wa::message::AudioMessage {
-                direct_path: Some(x.direct_path.clone()),
-                media_key: some(&x.media_key),
-                file_sha256: some(&x.file_sha256),
-                file_enc_sha256: some(&x.file_enc_sha256),
-                file_length: Some(x.file_length),
-                mimetype: Some(x.mimetype.clone()),
-                seconds: Some(x.seconds),
-                ptt: Some(kind == "voice"),
-                waveform: some(&x.waveform),
-                context_info: context,
-                ..Default::default()
+            m.audio_message = MessageField::some({
+                let mut message = wa::message::AudioMessage::default();
+                message.direct_path = Some(x.direct_path.clone());
+                message.media_key = some(&x.media_key);
+                message.file_sha256 = some(&x.file_sha256);
+                message.file_enc_sha256 = some(&x.file_enc_sha256);
+                message.file_length = Some(x.file_length);
+                message.mimetype = Some(x.mimetype.clone());
+                message.seconds = Some(x.seconds);
+                message.ptt = Some(kind == "voice");
+                message.waveform = some(&x.waveform);
+                message.context_info = context;
+                message
             })
         }
         ("document", Some(x)) => {
-            m.document_message = MessageField::some(wa::message::DocumentMessage {
-                direct_path: Some(x.direct_path.clone()),
-                media_key: some(&x.media_key),
-                file_sha256: some(&x.file_sha256),
-                file_enc_sha256: some(&x.file_enc_sha256),
-                file_length: Some(x.file_length),
-                mimetype: Some(x.mimetype.clone()),
-                file_name: (!file_name.is_empty()).then(|| file_name.to_string()),
-                caption,
-                context_info: context,
-                ..Default::default()
+            m.document_message = MessageField::some({
+                let mut message = wa::message::DocumentMessage::default();
+                message.direct_path = Some(x.direct_path.clone());
+                message.media_key = some(&x.media_key);
+                message.file_sha256 = some(&x.file_sha256);
+                message.file_enc_sha256 = some(&x.file_enc_sha256);
+                message.file_length = Some(x.file_length);
+                message.mimetype = Some(x.mimetype.clone());
+                message.file_name = (!file_name.is_empty()).then(|| file_name.to_string());
+                message.caption = caption;
+                message.context_info = context;
+                message
             })
         }
         ("sticker", Some(x)) => {
-            m.sticker_message = MessageField::some(wa::message::StickerMessage {
+            m.sticker_message = MessageField::some({
+                let mut message = wa::message::StickerMessage::default();
                 // Without this WhatsApp takes an animated sticker for a still one.
-                is_animated: animated.then_some(true),
-                direct_path: Some(x.direct_path.clone()),
-                media_key: some(&x.media_key),
-                file_sha256: some(&x.file_sha256),
-                file_enc_sha256: some(&x.file_enc_sha256),
-                file_length: Some(x.file_length),
-                mimetype: Some(x.mimetype.clone()),
-                width: Some(x.width),
-                height: Some(x.height),
-                context_info: context,
-                ..Default::default()
+                message.is_animated = animated.then_some(true);
+                message.direct_path = Some(x.direct_path.clone());
+                message.media_key = some(&x.media_key);
+                message.file_sha256 = some(&x.file_sha256);
+                message.file_enc_sha256 = some(&x.file_enc_sha256);
+                message.file_length = Some(x.file_length);
+                message.mimetype = Some(x.mimetype.clone());
+                message.width = Some(x.width);
+                message.height = Some(x.height);
+                message.context_info = context;
+                message
             })
         }
         _ if !text.is_empty() => {
-            m.extended_text_message = MessageField::some(wa::message::ExtendedTextMessage {
-                text: Some(text.to_string()),
-                context_info: context,
-                ..Default::default()
+            m.extended_text_message = MessageField::some({
+                let mut message = wa::message::ExtendedTextMessage::default();
+                message.text = Some(text.to_string());
+                message.context_info = context;
+                message
             })
         }
         _ => return None,
@@ -627,36 +643,56 @@ pub fn quoted_message(kind: &str, text: &str, file_name: &str, mime: &str, secon
     let mut m = wa::Message::default();
     match kind {
         "image" => {
-            m.image_message = MessageField::some(wa::message::ImageMessage { caption: text_opt, mimetype: mime_opt, ..Default::default() })
+            m.image_message = MessageField::some({
+                let mut message = wa::message::ImageMessage::default();
+                message.caption = text_opt;
+                message.mimetype = mime_opt;
+                message
+            })
         }
         "video" | "gif" => {
-            m.video_message = MessageField::some(wa::message::VideoMessage {
-                caption: text_opt,
-                mimetype: mime_opt,
-                seconds: Some(seconds),
-                gif_playback: Some(kind == "gif"),
-                ..Default::default()
+            m.video_message = MessageField::some({
+                let mut message = wa::message::VideoMessage::default();
+                message.caption = text_opt;
+                message.mimetype = mime_opt;
+                message.seconds = Some(seconds);
+                message.gif_playback = Some(kind == "gif");
+                message
             })
         }
         "voice" | "audio" => {
-            m.audio_message = MessageField::some(wa::message::AudioMessage {
-                mimetype: mime_opt,
-                seconds: Some(seconds),
-                ptt: Some(kind == "voice"),
-                ..Default::default()
+            m.audio_message = MessageField::some({
+                let mut message = wa::message::AudioMessage::default();
+                message.mimetype = mime_opt;
+                message.seconds = Some(seconds);
+                message.ptt = Some(kind == "voice");
+                message
             })
         }
         "document" => {
-            m.document_message = MessageField::some(wa::message::DocumentMessage {
-                file_name: (!file_name.is_empty()).then(|| file_name.to_string()),
-                caption: text_opt,
-                mimetype: mime_opt,
-                ..Default::default()
+            m.document_message = MessageField::some({
+                let mut message = wa::message::DocumentMessage::default();
+                message.file_name = (!file_name.is_empty()).then(|| file_name.to_string());
+                message.caption = text_opt;
+                message.mimetype = mime_opt;
+                message
             })
         }
-        "sticker" => m.sticker_message = MessageField::some(wa::message::StickerMessage { mimetype: mime_opt, ..Default::default() }),
-        "location" => m.location_message = MessageField::some(wa::message::LocationMessage { name: text_opt, ..Default::default() }),
-        "contact" => m.contact_message = MessageField::some(wa::message::ContactMessage { display_name: text_opt, ..Default::default() }),
+        "sticker" => m.sticker_message = MessageField::some({
+            let mut message = wa::message::StickerMessage::default();
+            message.mimetype = mime_opt;
+            message
+        }),
+        "location" => m.location_message = MessageField::some({
+            let mut message = wa::message::LocationMessage::default();
+            message.name = text_opt;
+            message
+        }),
+        "contact" => m.contact_message = MessageField::some({
+            let mut message = wa::message::ContactMessage::default();
+            message.display_name = text_opt;
+            message
+        }),
         _ => m.conversation = Some(text.to_string()),
     }
     m

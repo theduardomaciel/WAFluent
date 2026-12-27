@@ -137,16 +137,24 @@ impl fmt::Debug for ConnectionScope {
 /// `install` receives a weak client reference so retaining it cannot create a cycle.
 /// `signal_shutdown` is the non-blocking boundary for resources that must stop
 /// even when an FFI host cannot await `shutdown`.
+pub type LifecycleError = Box<dyn std::error::Error + Send + Sync>;
+
 pub trait ClientLifecycle: wacore::sync_marker::MaybeSendSync {
-    fn install<'a>(&'a self, _client: Weak<Client>) -> BoxFuture<'a, anyhow::Result<()>> {
+    fn install<'a>(&'a self, _client: Weak<Client>) -> BoxFuture<'a, Result<(), LifecycleError>> {
         Box::pin(async { Ok(()) })
     }
 
-    fn on_ready<'a>(&'a self, _scope: ConnectionScope) -> BoxFuture<'a, anyhow::Result<()>> {
+    fn on_ready<'a>(
+        &'a self,
+        _scope: ConnectionScope,
+    ) -> BoxFuture<'a, Result<(), LifecycleError>> {
         Box::pin(async { Ok(()) })
     }
 
-    fn on_closed<'a>(&'a self, _scope: ConnectionScope) -> BoxFuture<'a, anyhow::Result<()>> {
+    fn on_closed<'a>(
+        &'a self,
+        _scope: ConnectionScope,
+    ) -> BoxFuture<'a, Result<(), LifecycleError>> {
         Box::pin(async { Ok(()) })
     }
 
@@ -154,7 +162,7 @@ pub trait ClientLifecycle: wacore::sync_marker::MaybeSendSync {
     /// Implementations must return promptly and make repeated calls harmless.
     fn signal_shutdown(&self) {}
 
-    fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+    fn shutdown(&self) -> BoxFuture<'_, Result<(), LifecycleError>> {
         Box::pin(async { Ok(()) })
     }
 }
@@ -189,61 +197,69 @@ enum LifecycleCallback {
     Shutdown,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum QueueShutdown {
+    #[default]
+    Open,
+    Requested,
+    Compacted,
+    Enqueued,
+}
+
 #[derive(Default)]
 struct CallbackQueue {
     pending: VecDeque<LifecycleCallback>,
-    shutdown_requested: bool,
-    shutdown_enqueued: bool,
+    shutdown: QueueShutdown,
     drain_scheduled: bool,
     overflowed: bool,
 }
 
 impl CallbackQueue {
     fn push_with_pressure_policy(&mut self, callback: LifecycleCallback) -> Vec<LifecycleCallback> {
-        if self.pending.len() < CALLBACK_QUEUE_TARGET_CAPACITY && !self.overflowed {
-            self.pending.push_back(callback);
-            return Vec::new();
-        }
-
         self.overflowed |= self.pending.len() >= CALLBACK_QUEUE_TARGET_CAPACITY;
-        match callback {
-            callback @ LifecycleCallback::Ready { .. } => {
-                let mut dropped = Vec::new();
-                let mut retained = VecDeque::with_capacity(self.pending.len());
-                for pending in self.pending.drain(..) {
-                    if matches!(pending, LifecycleCallback::Ready { .. }) {
-                        dropped.push(pending);
-                    } else {
-                        retained.push_back(pending);
-                    }
-                }
-                self.pending = retained;
-                self.pending.push_back(callback);
-                dropped
-            }
-            callback => {
-                // Closures are lossless, so the target remains soft under backlog.
-                self.pending.push_back(callback);
-                Vec::new()
-            }
-        }
+        let dropped = if self.overflowed && matches!(callback, LifecycleCallback::Ready { .. }) {
+            self.take_ready()
+        } else {
+            Vec::new()
+        };
+        self.pending.push_back(callback);
+        dropped
     }
 
-    fn compact_for_shutdown(&mut self) -> Vec<LifecycleCallback> {
-        if !self.overflowed {
-            return Vec::new();
-        }
-
+    // Keep every closure in order. Drop the removed callbacks outside the lock.
+    fn take_ready(&mut self) -> Vec<LifecycleCallback> {
         let mut retained = VecDeque::with_capacity(self.pending.len());
         let mut dropped = Vec::new();
         for callback in self.pending.drain(..) {
             match callback {
-                callback @ LifecycleCallback::Closed(_) => retained.push_back(callback),
-                callback => dropped.push(callback),
+                ready @ LifecycleCallback::Ready { .. } => dropped.push(ready),
+                other => retained.push_back(other),
             }
         }
         self.pending = retained;
         dropped
+    }
+
+    fn finish_transition(&mut self, no_open_scopes: bool) -> (bool, Vec<LifecycleCallback>) {
+        let dropped = if self.shutdown == QueueShutdown::Requested && self.overflowed {
+            // Only Closed callbacks can arrive after a shutdown request.
+            self.shutdown = QueueShutdown::Compacted;
+            self.take_ready()
+        } else {
+            Vec::new()
+        };
+        if no_open_scopes
+            && matches!(
+                self.shutdown,
+                QueueShutdown::Requested | QueueShutdown::Compacted
+            )
+        {
+            self.shutdown = QueueShutdown::Enqueued;
+            self.pending.push_back(LifecycleCallback::Shutdown);
+        }
+        let should_spawn = !self.pending.is_empty() && !self.drain_scheduled;
+        self.drain_scheduled |= should_spawn;
+        (should_spawn, dropped)
     }
 }
 
@@ -315,17 +331,17 @@ impl LifecycleRegistration {
         }
     }
 
-    pub(super) async fn install(&self, client: Weak<Client>) -> anyhow::Result<()> {
+    pub(super) async fn install(&self, client: Weak<Client>) -> Result<(), LifecycleError> {
         let rejected = self.construction_notifier.subscribe();
         if self.construction_state.load(Ordering::Acquire) == CONSTRUCTION_REJECTED {
-            return Err(anyhow::anyhow!(
-                "client shutdown began during lifecycle installation"
-            ));
+            return Err("client shutdown began during lifecycle installation".into());
         }
         let mut install = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.handler.install(client)
         }))
-        .map_err(|_| anyhow::anyhow!("lifecycle install panicked before returning a future"))?;
+        .map_err(|_| -> LifecycleError {
+            "lifecycle install panicked before returning a future".into()
+        })?;
         let cancelled = Box::pin(wait_for_shutdown(&rejected));
         let result = {
             let install_poll = std::future::poll_fn(|context| install.as_mut().poll(context));
@@ -341,22 +357,17 @@ impl LifecycleRegistration {
         let drop_panicked =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(install))).is_err();
         if drop_panicked {
-            return Err(anyhow::anyhow!(
-                "lifecycle install future panicked while being dropped"
-            ));
+            return Err("lifecycle install future panicked while being dropped".into());
         }
         let Some(result) = result else {
-            return Err(anyhow::anyhow!(
-                "client shutdown began during lifecycle installation"
-            ));
+            return Err("client shutdown began during lifecycle installation".into());
         };
-        let result = result.map_err(|_| anyhow::anyhow!("lifecycle install future panicked"))?;
+        let result =
+            result.map_err(|_| -> LifecycleError { "lifecycle install future panicked".into() })?;
         if result.is_ok()
             && self.construction_state.load(Ordering::Acquire) == CONSTRUCTION_REJECTED
         {
-            return Err(anyhow::anyhow!(
-                "client shutdown began during lifecycle installation"
-            ));
+            return Err("client shutdown began during lifecycle installation".into());
         }
         result
     }
@@ -532,20 +543,8 @@ impl LifecycleRegistration {
             // shutdown cannot overtake the final on_closed callback.
             let no_open_scopes = scopes.active.is_none() && scopes.retired.is_empty();
             let mut queue = self.callback_queue();
-            let mut dropped = Vec::new();
-            if queue.shutdown_requested {
-                dropped.extend(queue.push_with_pressure_policy(LifecycleCallback::Closed(scope)));
-                dropped.extend(queue.compact_for_shutdown());
-                if no_open_scopes && !queue.shutdown_enqueued {
-                    queue.shutdown_enqueued = true;
-                    queue.pending.push_back(LifecycleCallback::Shutdown);
-                }
-            } else {
-                dropped.extend(queue.push_with_pressure_policy(LifecycleCallback::Closed(scope)));
-            }
-            let should_spawn = !queue.pending.is_empty() && !queue.drain_scheduled;
-            queue.drain_scheduled |= should_spawn;
-            (should_spawn, dropped)
+            queue.push_with_pressure_policy(LifecycleCallback::Closed(scope));
+            queue.finish_transition(no_open_scopes)
         };
 
         warn_dropped_callbacks(dropped);
@@ -568,11 +567,17 @@ impl LifecycleRegistration {
 
     pub(super) fn request_shutdown(self: &Arc<Self>) {
         self.signal_shutdown_sync();
-        {
+        let (should_spawn, dropped) = {
+            let scopes = self.scopes();
+            let no_open_scopes = scopes.active.is_none() && scopes.retired.is_empty();
             let mut queue = self.callback_queue();
-            queue.shutdown_requested = true;
-        }
-        self.enqueue_shutdown_if_ready();
+            if queue.shutdown == QueueShutdown::Open {
+                queue.shutdown = QueueShutdown::Requested;
+            }
+            queue.finish_transition(no_open_scopes)
+        };
+        warn_dropped_callbacks(dropped);
+        self.spawn_callback_driver(should_spawn);
     }
 
     pub(super) fn signal_shutdown_sync(&self) {
@@ -603,7 +608,7 @@ impl LifecycleRegistration {
     fn enqueue_callback(self: &Arc<Self>, callback: LifecycleCallback) {
         let (should_spawn, dropped) = {
             let mut queue = self.callback_queue();
-            if queue.shutdown_requested || self.terminal.load(Ordering::Acquire) {
+            if queue.shutdown != QueueShutdown::Open || self.terminal.load(Ordering::Acquire) {
                 (false, vec![callback])
             } else {
                 let dropped = queue.push_with_pressure_policy(callback);
@@ -611,29 +616,6 @@ impl LifecycleRegistration {
                 queue.drain_scheduled = true;
                 (should_spawn, dropped)
             }
-        };
-        warn_dropped_callbacks(dropped);
-        self.spawn_callback_driver(should_spawn);
-    }
-
-    fn enqueue_shutdown_if_ready(self: &Arc<Self>) {
-        let no_open_scopes = {
-            let scopes = self.scopes();
-            scopes.active.is_none() && scopes.retired.is_empty()
-        };
-        let (should_spawn, dropped) = {
-            let mut queue = self.callback_queue();
-            if !queue.shutdown_requested || queue.shutdown_enqueued {
-                return;
-            }
-            let dropped = queue.compact_for_shutdown();
-            if no_open_scopes {
-                queue.shutdown_enqueued = true;
-                queue.pending.push_back(LifecycleCallback::Shutdown);
-            }
-            let should_spawn = !queue.pending.is_empty() && !queue.drain_scheduled;
-            queue.drain_scheduled |= should_spawn;
-            (should_spawn, dropped)
         };
         warn_dropped_callbacks(dropped);
         self.spawn_callback_driver(should_spawn);
@@ -689,7 +671,7 @@ impl LifecycleRegistration {
     async fn run_callback<'a>(
         &'a self,
         name: &'static str,
-        create: impl FnOnce(&'a dyn ClientLifecycle) -> BoxFuture<'a, anyhow::Result<()>>,
+        create: impl FnOnce(&'a dyn ClientLifecycle) -> BoxFuture<'a, Result<(), LifecycleError>>,
     ) {
         let callback = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _callback_context = CallbackContextGuard::enter(self);
@@ -727,7 +709,12 @@ impl LifecycleRegistration {
         }
         match result {
             Some(Ok(Ok(()))) => {}
-            Some(Ok(Err(error))) => log::warn!("Client lifecycle {name} failed: {error:#}"),
+            Some(Ok(Err(error))) => {
+                log::warn!(
+                    "Client lifecycle {name} failed: {}",
+                    wacore::diagnostics::ErrorSummary(error.as_ref())
+                );
+            }
             Some(Err(_)) => log::warn!("Client lifecycle {name} panicked"),
             None => log::warn!("Client lifecycle {name} timed out"),
         }
@@ -843,7 +830,10 @@ mod tests {
     }
 
     impl ClientLifecycle for RecordingLifecycle {
-        fn install<'a>(&'a self, client: Weak<Client>) -> BoxFuture<'a, anyhow::Result<()>> {
+        fn install<'a>(
+            &'a self,
+            client: Weak<Client>,
+        ) -> BoxFuture<'a, Result<(), LifecycleError>> {
             Box::pin(async move {
                 assert!(client.upgrade().is_some());
                 self.events
@@ -854,7 +844,10 @@ mod tests {
             })
         }
 
-        fn on_ready<'a>(&'a self, scope: ConnectionScope) -> BoxFuture<'a, anyhow::Result<()>> {
+        fn on_ready<'a>(
+            &'a self,
+            scope: ConnectionScope,
+        ) -> BoxFuture<'a, Result<(), LifecycleError>> {
             Box::pin(async move {
                 self.events
                     .lock()
@@ -868,7 +861,10 @@ mod tests {
             })
         }
 
-        fn on_closed<'a>(&'a self, scope: ConnectionScope) -> BoxFuture<'a, anyhow::Result<()>> {
+        fn on_closed<'a>(
+            &'a self,
+            scope: ConnectionScope,
+        ) -> BoxFuture<'a, Result<(), LifecycleError>> {
             Box::pin(async move {
                 self.events
                     .lock()
@@ -878,7 +874,7 @@ mod tests {
             })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), LifecycleError>> {
             Box::pin(async move {
                 self.shutdowns.fetch_add(1, Ordering::SeqCst);
                 self.events
@@ -897,7 +893,7 @@ mod tests {
 
     #[async_trait]
     impl crate::transport::Transport for BlockingDisconnect {
-        async fn send(&self, _data: Bytes) -> anyhow::Result<()> {
+        async fn send(&self, _data: Bytes) -> Result<(), crate::transport::TransportError> {
             Ok(())
         }
 
@@ -911,7 +907,7 @@ mod tests {
 
     #[async_trait]
     impl crate::transport::Transport for PanickingDisconnect {
-        async fn send(&self, _data: Bytes) -> anyhow::Result<()> {
+        async fn send(&self, _data: Bytes) -> Result<(), crate::transport::TransportError> {
             Ok(())
         }
 
@@ -940,7 +936,10 @@ mod tests {
     }
 
     impl ClientLifecycle for ReentrantReconnectLifecycle {
-        fn install<'a>(&'a self, client: Weak<Client>) -> BoxFuture<'a, anyhow::Result<()>> {
+        fn install<'a>(
+            &'a self,
+            client: Weak<Client>,
+        ) -> BoxFuture<'a, Result<(), LifecycleError>> {
             Box::pin(async move {
                 *self
                     .client
@@ -950,7 +949,10 @@ mod tests {
             })
         }
 
-        fn on_ready<'a>(&'a self, _scope: ConnectionScope) -> BoxFuture<'a, anyhow::Result<()>> {
+        fn on_ready<'a>(
+            &'a self,
+            _scope: ConnectionScope,
+        ) -> BoxFuture<'a, Result<(), LifecycleError>> {
             Box::pin(async move {
                 self.events
                     .lock()
@@ -976,7 +978,10 @@ mod tests {
             })
         }
 
-        fn on_closed<'a>(&'a self, _scope: ConnectionScope) -> BoxFuture<'a, anyhow::Result<()>> {
+        fn on_closed<'a>(
+            &'a self,
+            _scope: ConnectionScope,
+        ) -> BoxFuture<'a, Result<(), LifecycleError>> {
             Box::pin(async move {
                 self.events
                     .lock()
@@ -986,7 +991,7 @@ mod tests {
             })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), LifecycleError>> {
             Box::pin(async move {
                 self.events
                     .lock()
@@ -998,7 +1003,10 @@ mod tests {
     }
 
     impl ClientLifecycle for ReentrantDisconnectLifecycle {
-        fn install<'a>(&'a self, client: Weak<Client>) -> BoxFuture<'a, anyhow::Result<()>> {
+        fn install<'a>(
+            &'a self,
+            client: Weak<Client>,
+        ) -> BoxFuture<'a, Result<(), LifecycleError>> {
             Box::pin(async move {
                 *self
                     .client
@@ -1008,7 +1016,10 @@ mod tests {
             })
         }
 
-        fn on_ready<'a>(&'a self, _scope: ConnectionScope) -> BoxFuture<'a, anyhow::Result<()>> {
+        fn on_ready<'a>(
+            &'a self,
+            _scope: ConnectionScope,
+        ) -> BoxFuture<'a, Result<(), LifecycleError>> {
             Box::pin(async move {
                 self.events
                     .lock()
@@ -1021,7 +1032,7 @@ mod tests {
                     .as_ref()
                     .and_then(Weak::upgrade)
                     .expect("installed client");
-                client.disconnect().await;
+                let _ = client.shutdown().await;
                 self.events
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1030,7 +1041,10 @@ mod tests {
             })
         }
 
-        fn on_closed<'a>(&'a self, _scope: ConnectionScope) -> BoxFuture<'a, anyhow::Result<()>> {
+        fn on_closed<'a>(
+            &'a self,
+            _scope: ConnectionScope,
+        ) -> BoxFuture<'a, Result<(), LifecycleError>> {
             Box::pin(async move {
                 self.events
                     .lock()
@@ -1040,7 +1054,7 @@ mod tests {
             })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), LifecycleError>> {
             Box::pin(async move {
                 self.events
                     .lock()
@@ -1066,7 +1080,10 @@ mod tests {
     }
 
     impl ClientLifecycle for QueuePressureLifecycle {
-        fn on_ready<'a>(&'a self, _scope: ConnectionScope) -> BoxFuture<'a, anyhow::Result<()>> {
+        fn on_ready<'a>(
+            &'a self,
+            _scope: ConnectionScope,
+        ) -> BoxFuture<'a, Result<(), LifecycleError>> {
             Box::pin(async move {
                 let _ = self.ready_started.try_send(());
                 let _ = self.release_ready.recv().await;
@@ -1074,14 +1091,17 @@ mod tests {
             })
         }
 
-        fn on_closed<'a>(&'a self, _scope: ConnectionScope) -> BoxFuture<'a, anyhow::Result<()>> {
+        fn on_closed<'a>(
+            &'a self,
+            _scope: ConnectionScope,
+        ) -> BoxFuture<'a, Result<(), LifecycleError>> {
             Box::pin(async move {
                 self.closed_calls.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), LifecycleError>> {
             Box::pin(async move {
                 self.shutdown_calls.fetch_add(1, Ordering::SeqCst);
                 Ok(())
@@ -1090,7 +1110,7 @@ mod tests {
     }
 
     impl ClientLifecycle for BlockingShutdownLifecycle {
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), LifecycleError>> {
             Box::pin(async move {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 let _ = self.started.try_send(());
@@ -1112,7 +1132,7 @@ mod tests {
             self.signalled.store(true, Ordering::Release);
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), LifecycleError>> {
             Box::pin(async move {
                 assert!(self.signalled.load(Ordering::Acquire));
                 self.shutdowns.fetch_add(1, Ordering::SeqCst);
@@ -1137,7 +1157,7 @@ mod tests {
     struct DropPanickingPendingFuture;
 
     impl Future for DropPanickingPendingFuture {
-        type Output = anyhow::Result<()>;
+        type Output = Result<(), LifecycleError>;
 
         fn poll(
             self: std::pin::Pin<&mut Self>,
@@ -1154,35 +1174,47 @@ mod tests {
     }
 
     impl ClientLifecycle for SynchronousPanicLifecycle {
-        fn on_ready<'a>(&'a self, _scope: ConnectionScope) -> BoxFuture<'a, anyhow::Result<()>> {
+        fn on_ready<'a>(
+            &'a self,
+            _scope: ConnectionScope,
+        ) -> BoxFuture<'a, Result<(), LifecycleError>> {
             self.ready_calls.fetch_add(1, Ordering::SeqCst);
             panic!("synchronous on_ready panic");
         }
 
-        fn on_closed<'a>(&'a self, _scope: ConnectionScope) -> BoxFuture<'a, anyhow::Result<()>> {
+        fn on_closed<'a>(
+            &'a self,
+            _scope: ConnectionScope,
+        ) -> BoxFuture<'a, Result<(), LifecycleError>> {
             self.closed_calls.fetch_add(1, Ordering::SeqCst);
             panic!("synchronous on_closed panic");
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), LifecycleError>> {
             self.shutdown_calls.fetch_add(1, Ordering::SeqCst);
             panic!("synchronous shutdown panic");
         }
     }
 
     impl ClientLifecycle for DropPanickingFutureLifecycle {
-        fn on_ready<'a>(&'a self, _scope: ConnectionScope) -> BoxFuture<'a, anyhow::Result<()>> {
+        fn on_ready<'a>(
+            &'a self,
+            _scope: ConnectionScope,
+        ) -> BoxFuture<'a, Result<(), LifecycleError>> {
             Box::pin(DropPanickingPendingFuture)
         }
 
-        fn on_closed<'a>(&'a self, _scope: ConnectionScope) -> BoxFuture<'a, anyhow::Result<()>> {
+        fn on_closed<'a>(
+            &'a self,
+            _scope: ConnectionScope,
+        ) -> BoxFuture<'a, Result<(), LifecycleError>> {
             Box::pin(async move {
                 self.closed_calls.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             })
         }
 
-        fn shutdown(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), LifecycleError>> {
             Box::pin(async move {
                 self.shutdown_calls.fetch_add(1, Ordering::SeqCst);
                 Ok(())
@@ -1211,7 +1243,10 @@ mod tests {
     }
 
     impl ClientLifecycle for BlockingReadyLifecycle {
-        fn on_ready<'a>(&'a self, scope: ConnectionScope) -> BoxFuture<'a, anyhow::Result<()>> {
+        fn on_ready<'a>(
+            &'a self,
+            scope: ConnectionScope,
+        ) -> BoxFuture<'a, Result<(), LifecycleError>> {
             Box::pin(async move {
                 *self
                     .scope
@@ -1231,7 +1266,10 @@ mod tests {
             })
         }
 
-        fn on_closed<'a>(&'a self, _scope: ConnectionScope) -> BoxFuture<'a, anyhow::Result<()>> {
+        fn on_closed<'a>(
+            &'a self,
+            _scope: ConnectionScope,
+        ) -> BoxFuture<'a, Result<(), LifecycleError>> {
             Box::pin(async move {
                 self.events
                     .lock()
@@ -1438,9 +1476,7 @@ mod tests {
             .expect("client build");
         let client = build.into_client();
         const GENERATION: u64 = 9;
-        client
-            .connection_generation
-            .store(GENERATION, Ordering::SeqCst);
+        client.set_generation_for_test(GENERATION, Ordering::SeqCst);
         let registration = client.lifecycle.as_ref().expect("lifecycle registration");
         assert!(registration.begin_scope_if_current(GENERATION, || true));
         client.dispatch_connected(GENERATION).await;
@@ -1517,7 +1553,7 @@ mod tests {
 
         let disconnect_client = Arc::clone(&client);
         let disconnect = tokio::spawn(async move {
-            disconnect_client.disconnect().await;
+            let _ = disconnect_client.shutdown().await;
         });
         tokio::time::timeout(Duration::from_secs(2), started_rx.recv())
             .await
@@ -1594,9 +1630,7 @@ mod tests {
             .expect("client build")
             .into_client();
         const GENERATION: u64 = 13;
-        client
-            .connection_generation
-            .store(GENERATION, Ordering::SeqCst);
+        client.set_generation_for_test(GENERATION, Ordering::SeqCst);
         assert!(
             client
                 .lifecycle
@@ -1669,9 +1703,7 @@ mod tests {
             .expect("client build")
             .into_client();
         const GENERATION: u64 = 17;
-        client
-            .connection_generation
-            .store(GENERATION, Ordering::SeqCst);
+        client.set_generation_for_test(GENERATION, Ordering::SeqCst);
         assert!(
             client
                 .lifecycle
@@ -1696,7 +1728,7 @@ mod tests {
             vec!["ready-started", "ready-finished", "closed", "shutdown"]
         );
         assert!(!client.is_logged_in());
-        assert!(!client.is_ready.load(Ordering::Relaxed));
+        assert!(!client.session_ready_reached(Ordering::Relaxed));
     }
 
     #[tokio::test]
@@ -1723,9 +1755,7 @@ mod tests {
                 .expect("client build")
                 .into_client();
             const GENERATION: u64 = 18;
-            client
-                .connection_generation
-                .store(GENERATION, Ordering::SeqCst);
+            client.set_generation_for_test(GENERATION, Ordering::SeqCst);
             let registration = client.lifecycle.as_ref().expect("lifecycle registration");
             assert!(registration.begin_scope_if_current(GENERATION, || true));
 
@@ -1739,10 +1769,10 @@ mod tests {
                 .scope_for(GENERATION)
                 .expect("cancelled connection scope");
             assert_eq!(scope.state(), ConnectionScopeState::Cancelled);
-            assert!(!client.is_ready.load(Ordering::Relaxed));
+            assert!(!client.session_ready_reached(Ordering::Relaxed));
 
             registration.close_scope(GENERATION);
-            registration.shutdown().await;
+            let _ = registration.shutdown().await;
             assert_eq!(
                 *lifecycle
                     .events
@@ -1863,6 +1893,56 @@ mod tests {
         }));
     }
 
+    #[test]
+    fn repeated_shutdown_does_not_rebuild_a_compacted_backlog() {
+        let registration = Arc::new(LifecycleRegistration::new(
+            Arc::new(RecordingLifecycle::default()),
+            Arc::new(TokioRuntime),
+        ));
+        let last = CALLBACK_QUEUE_TARGET_CAPACITY as u64 + 1;
+        assert!(registration.begin_scope_if_current(last, || true));
+        // Hold the driver at an in-flight callback while the queue overflows.
+        registration.callback_queue().drain_scheduled = true;
+        let (done, receiver) = async_channel::bounded(1);
+        registration.enqueue_callback(LifecycleCallback::Ready {
+            scope: ConnectionScope::new(0),
+            done,
+        });
+        for generation in 1..last {
+            registration
+                .enqueue_callback(LifecycleCallback::Closed(ConnectionScope::new(generation)));
+        }
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|threads| {
+            for _ in 0..2 {
+                threads.spawn(|| {
+                    start.wait();
+                    registration.request_shutdown();
+                });
+            }
+        });
+        assert!(receiver.is_closed());
+        let (sample, ()) = crate::test_alloc::heap_sample(|| {
+            for _ in 0..16 {
+                registration.request_shutdown();
+            }
+        });
+        assert_eq!(sample.allocations, 0, "{sample:?}");
+        registration.close_scope(last);
+        registration.request_shutdown();
+        let queue = registration.callback_queue();
+        assert_eq!(queue.pending.len(), last as usize + 1);
+        for (generation, item) in (1..=last).zip(&queue.pending) {
+            assert!(
+                matches!(item, LifecycleCallback::Closed(scope) if scope.generation() == generation)
+            );
+        }
+        assert!(matches!(
+            queue.pending.back(),
+            Some(LifecycleCallback::Shutdown)
+        ));
+    }
+
     #[tokio::test]
     async fn callback_queue_preserves_every_scope_closure_before_shutdown() {
         let (ready_started_tx, ready_started_rx) = async_channel::bounded(1);
@@ -1914,7 +1994,7 @@ mod tests {
             loop {
                 let compacted = {
                     let queue = registration.callback_queue();
-                    if queue.shutdown_enqueued {
+                    if queue.shutdown == QueueShutdown::Enqueued {
                         assert_eq!(
                             queue.pending.len(),
                             usize::try_from(closed_callbacks + 1)
@@ -2087,9 +2167,7 @@ mod tests {
             .expect("client build")
             .into_client();
         const GENERATION: u64 = 37;
-        client
-            .connection_generation
-            .store(GENERATION, Ordering::SeqCst);
+        client.set_generation_for_test(GENERATION, Ordering::SeqCst);
         let registration = client.lifecycle.as_ref().expect("lifecycle registration");
         assert!(registration.begin_scope_if_current(GENERATION, || true));
         client.dispatch_connected(GENERATION).await;
@@ -2123,7 +2201,7 @@ mod tests {
         .expect("detached cleanup closed the scope");
         assert!(registration.scope_for(GENERATION).is_none());
 
-        registration.shutdown().await;
+        let _ = registration.shutdown().await;
         assert_eq!(
             lifecycle.events(),
             vec!["install", "ready:37", "closed:37", "shutdown"]
@@ -2150,9 +2228,7 @@ mod tests {
             .expect("client build")
             .into_client();
         const GENERATION: u64 = 41;
-        client
-            .connection_generation
-            .store(GENERATION, Ordering::SeqCst);
+        client.set_generation_for_test(GENERATION, Ordering::SeqCst);
         let registration = client.lifecycle.as_ref().expect("lifecycle registration");
         assert!(registration.begin_scope_if_current(GENERATION, || true));
         client.dispatch_connected(GENERATION).await;
@@ -2224,9 +2300,10 @@ mod tests {
             .into_client();
         const STALE_GENERATION: u64 = 60;
         const CURRENT_GENERATION: u64 = 62;
-        client
-            .connection_generation
-            .store(CURRENT_GENERATION, Ordering::SeqCst);
+        client.set_generation_for_test(CURRENT_GENERATION, Ordering::SeqCst);
+        // Announcing now requires an authenticated session, so the fixture has to
+        // be one; this test is about which generation wins, not about login.
+        client.set_logged_in_for_test(true, Ordering::Relaxed);
         let registration = client.lifecycle.as_ref().expect("lifecycle registration");
         assert!(registration.begin_scope_if_current(CURRENT_GENERATION, || true));
 
@@ -2236,17 +2313,17 @@ mod tests {
             .scope_for(CURRENT_GENERATION)
             .expect("current scope");
         assert_eq!(scope.state(), ConnectionScopeState::Open);
-        assert!(!client.is_ready.load(Ordering::Relaxed));
+        assert!(!client.session_ready_reached(Ordering::Relaxed));
         assert_eq!(lifecycle.events(), vec!["install"]);
 
         client.dispatch_connected(CURRENT_GENERATION).await;
         assert_eq!(scope.state(), ConnectionScopeState::Ready);
-        assert!(client.is_ready.load(Ordering::Relaxed));
+        assert!(client.session_ready_reached(Ordering::Relaxed));
         assert_eq!(lifecycle.events(), vec!["install", "ready:62"]);
 
         registration.cancel_scope(CURRENT_GENERATION);
         registration.close_scope(CURRENT_GENERATION);
-        registration.shutdown().await;
+        let _ = registration.shutdown().await;
         client.signal_shutdown_sync();
     }
 
@@ -2275,6 +2352,7 @@ mod tests {
             .signal_shutdown_sync();
 
         let success = wacore_binary::builder::NodeBuilder::new("success").build();
+        client.set_connected_for_test(true);
         client.handle_success(&success.as_node_ref()).await;
 
         assert!(!client.is_logged_in());
@@ -2304,7 +2382,7 @@ mod tests {
         assert!(registration.scope_for(32).is_some());
 
         registration.close_scope(32);
-        registration.shutdown().await;
+        let _ = registration.shutdown().await;
         assert_eq!(
             lifecycle.events(),
             vec!["ready:31", "ready:32", "closed:31", "closed:32", "shutdown",]
@@ -2326,7 +2404,7 @@ mod tests {
 
         let shutdown_registration = Arc::clone(&registration);
         let shutdown = tokio::spawn(async move {
-            shutdown_registration.shutdown().await;
+            let _ = shutdown_registration.shutdown().await;
         });
         tokio::time::timeout(Duration::from_secs(2), async {
             while !scope.is_cancelled() {
@@ -2347,7 +2425,7 @@ mod tests {
         assert!(!registration.begin_scope_if_current(GENERATION + 1, || true));
         assert!(registration.scope_for(GENERATION + 1).is_none());
         assert!(!registration.ready(GENERATION + 1).await);
-        registration.shutdown().await;
+        let _ = registration.shutdown().await;
         assert_eq!(lifecycle.shutdowns.load(Ordering::SeqCst), 1);
     }
 
@@ -2375,7 +2453,7 @@ mod tests {
             }))
             .detach();
 
-        client.logout().await;
+        let _ = client.logout().await;
 
         assert_eq!(
             lifecycle.events(),

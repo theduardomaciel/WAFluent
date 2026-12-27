@@ -1,5 +1,5 @@
 use crate::client::Client;
-use crate::types::events::{Event, Receipt};
+use crate::types::events::{Event, EventKind, Receipt};
 use crate::types::message::MessageInfo;
 use crate::types::presence::ReceiptType;
 use log::debug;
@@ -7,14 +7,231 @@ use std::sync::Arc;
 use wacore::protocol::nack::NackReason;
 use wacore::types::message::MessageCategory;
 use wacore_binary::builder::NodeBuilder;
+use wacore_binary::encoder::{ByteWriter, EncodeNode, Encoder};
 use wacore_binary::{Jid, JidExt as _, NodeRef, NodeValue};
 
+use wacore::stanza::wire_tags::StanzaTag;
 use wacore_binary::OwnedNodeRef;
+
+#[derive(thiserror::Error)]
+#[non_exhaustive]
+pub enum ReceiptError {
+    #[error("{0}")]
+    MessageRef(#[from] crate::MessageRefError),
+    #[error("Failed to send read receipt: {0}")]
+    Read(#[source] crate::client::ClientError),
+    #[error("Failed to send played receipt: {0}")]
+    Played(#[source] crate::client::ClientError),
+}
+
+impl std::fmt::Debug for ReceiptError {
+    #[inline(never)]
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+/// Who learns of a read or played receipt: the sender (`read`/`played`) or only
+/// the account's own devices (`read-self`/`played-self`). Both forms mark the
+/// messages read on the account's other devices.
+///
+/// | Destination | `AccountPrivacy` | `Visible` | `SelfOnly` |
+/// |---|---|---|---|
+/// | Direct chat | `*-self` while `readreceipts` is `none`, else visible | visible | `*-self` |
+/// | Group | visible | visible | `*-self` |
+/// | Status, broadcast list | `*-self` while `readreceipts` is `none`, else visible | visible | `*-self` |
+/// | Newsletter | `*-self` | `*-self` | `*-self` |
+///
+/// The default follows the persisted `readreceipts` value. A group stays
+/// visible under `AccountPrivacy`. A newsletter always takes `*-self`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ReceiptVisibility {
+    /// Follows the account's persisted `readreceipts` privacy. Used by
+    /// [`Client::mark_as_read`] and [`Client::mark_as_played`].
+    #[default]
+    AccountPrivacy,
+    /// The sender is told, whatever the stored privacy says. For a caller
+    /// that has decided from its own read of the privacy setting.
+    Visible,
+    /// Only the account's own devices are told, in every chat. For a client
+    /// whose own "send read receipts" choice is off while the account's
+    /// privacy has them on, or that keeps its reads from a group. For a group
+    /// this is Baileys' behaviour, not WA Web's.
+    SelfOnly,
+}
+
+impl ReceiptVisibility {
+    /// Whether a read/played receipt to `chat` takes the `-self` form.
+    /// `account_hides` is the persisted `readreceipts == none` value and
+    /// only `AccountPrivacy` reads it, for every non-group chat.
+    fn self_only(self, chat: &Jid, account_hides: bool) -> bool {
+        if chat.is_newsletter() {
+            return true;
+        }
+        match self {
+            Self::AccountPrivacy => account_hides && !chat.is_group(),
+            Self::Visible => false,
+            Self::SelfOnly => true,
+        }
+    }
+}
 
 /// Max message ids per read/played `<receipt>` stanza. WA Web's
 /// `sendAggregateReceipts` splices ids into chunks of 256 and emits one receipt
 /// per chunk, so a large catch-up doesn't produce one oversized stanza.
 const MAX_RECEIPT_IDS_PER_STANZA: usize = 256;
+
+/// Whether `chat` names a DM thread — the shape WA Web hands to
+/// `handleChatSimpleReceipt`. Same exclusions as
+/// [`MessageSource::is_self_fanout`](crate::types::message::MessageSource::is_self_fanout),
+/// so the two cannot disagree on what counts as one.
+fn is_peer_thread(chat: &Jid) -> bool {
+    !chat.is_group() && !chat.is_status_broadcast() && !chat.is_newsletter()
+}
+
+fn is_receipt_user(jid: &Jid) -> bool {
+    !jid.user.is_empty() && (jid.server.is_pn_family() || jid.server.is_lid_family())
+}
+
+fn receipt_sender_alt(sender: &Jid, pn: Option<Jid>) -> Option<Jid> {
+    pn.filter(|pn| {
+        sender.server.is_lid_family()
+            && !sender.user.is_empty()
+            && pn.server.is_pn_family()
+            && !pn.user.is_empty()
+    })
+}
+
+/// How a simple `<receipt>` is addressed once the author is known.
+struct ReceiptAddressing {
+    chat: Jid,
+    recipient: Option<Jid>,
+    is_from_me: bool,
+    receipt_type: ReceiptType,
+}
+
+impl ReceiptAddressing {
+    /// The receipt exactly as it arrived on the wire, for every shape this
+    /// classification does not act on. `is_from_me` stays unset there rather
+    /// than half-classifying: a consumer would otherwise find a receipt flagged
+    /// as ours and still addressed to our own account.
+    fn as_received(from: Jid, receipt_type: ReceiptType) -> Self {
+        Self {
+            chat: from,
+            recipient: None,
+            is_from_me: false,
+            receipt_type,
+        }
+    }
+}
+
+/// Classify a simple `<receipt>` the way WA Web's `handleChatSimpleReceipt` and
+/// `handleGroupSimpleReceipt` do — `h = !isSender && isMeAccount(author)`, where
+/// the author is `from` on a DM and `participant` on a group. Extracted from the
+/// handler so the addressing can be asserted without spinning a transport;
+/// `author_is_own_account` is the caller's `is_own_jid` verdict on that author.
+fn address_receipt(
+    from: Jid,
+    recipient: Option<Jid>,
+    receipt_type: ReceiptType,
+    is_group: bool,
+    author_is_own_account: bool,
+) -> ReceiptAddressing {
+    // WAWebHandleStatusReceipt keeps the Status conversation and uses
+    // `recipient` as the post author. The participant is the receipt actor,
+    // including on own-device delivery receipts, not necessarily that author.
+    if from.is_status_broadcast() {
+        let receipt_type = if author_is_own_account {
+            match receipt_type {
+                ReceiptType::Read => ReceiptType::ReadSelf,
+                ReceiptType::Played => ReceiptType::PlayedSelf,
+                receipt_type => receipt_type,
+            }
+        } else {
+            receipt_type
+        };
+        return ReceiptAddressing {
+            chat: from,
+            recipient: recipient.filter(is_receipt_user),
+            is_from_me: author_is_own_account,
+            receipt_type,
+        };
+    }
+    if !author_is_own_account {
+        return ReceiptAddressing::as_received(from, receipt_type);
+    }
+
+    // Only a read or a play is actionable when we authored it: WA Web gates the
+    // self branch on `isReadOrPlayedReceipt` and drops every other flavour. Two
+    // of the ones it drops matter here.
+    //
+    // A delivery we authored says one of our own devices received the message,
+    // not that the peer did, so re-addressing it would put a delivered tick on
+    // the peer's thread on our own device's behalf.
+    //
+    // A retry is the one receipt whose target another pipeline re-derives for
+    // itself: `resolve_retry_chat_info` reads `chat` as the wire `from` to spot a
+    // retry from one of our own devices, so handing it a chat we already
+    // re-addressed makes it aim the re-encryption at the peer thread instead of
+    // the device that asked for it.
+    if !matches!(
+        receipt_type,
+        ReceiptType::Read | ReceiptType::ReadSelf | ReceiptType::Played | ReceiptType::PlayedSelf
+    ) {
+        return ReceiptAddressing::as_received(from, receipt_type);
+    }
+
+    // On a DM the thread is the peer named by `recipient`; `from` is our own
+    // account, so keeping it would file the read under a thread with ourselves.
+    // On a group the thread is already `from`, and the attribute names the author
+    // of the read message rather than a recipient, so it is not carried as one.
+    let (chat, recipient) = if is_group {
+        (from, None)
+    } else {
+        match recipient {
+            // WA Web rejects a self receipt that names no peer thread. We keep
+            // the event rather than drop it, but exactly as it arrived: a
+            // `ReadSelf` still addressed to our own account would advance read
+            // state on a thread that is really us.
+            None => {
+                log::warn!(
+                    "Own-account receipt from {} names no peer thread; leaving it unclassified",
+                    from.observe()
+                );
+                return ReceiptAddressing::as_received(from, receipt_type);
+            }
+            Some(peer) if !is_peer_thread(&peer) => {
+                log::warn!(
+                    "Own-account receipt from {} names {} as its peer thread; \
+                     leaving it unclassified",
+                    from.observe(),
+                    peer.observe()
+                );
+                return ReceiptAddressing::as_received(from, receipt_type);
+            }
+            Some(peer) => (peer.to_non_ad(), Some(peer)),
+        }
+    };
+
+    // WA Web maps `read` and `read-self` onto one ack (`RECEIPT_TYPES_TO_ACK`):
+    // the wire type does not carry self-ness, the author does. Folding it in
+    // keeps that fact in the type consumers already branch on, so a read synced
+    // from another device reaches the same handler whether or not this account
+    // has read receipts enabled.
+    let receipt_type = match receipt_type {
+        ReceiptType::Read => ReceiptType::ReadSelf,
+        ReceiptType::Played => ReceiptType::PlayedSelf,
+        receipt_type => receipt_type,
+    };
+
+    ReceiptAddressing {
+        chat,
+        recipient,
+        is_from_me: true,
+        receipt_type,
+    }
+}
 
 /// Pure builder for the delivery `<receipt>` node. Extracted so unit tests
 /// can assert wire shape without spinning a transport. Mirrors WA Web's
@@ -34,19 +251,15 @@ const MAX_RECEIPT_IDS_PER_STANZA: usize = 256;
 /// mirroring WA Web `WAWebSendPlayedReceiptJob`: newsletters use `played-self`,
 /// everything else `played`. The `participant` attr is set only for
 /// group/broadcast chats; in DMs WA Web drops it (`r.isUser() ? null : author`).
-/// `read_receipts_disabled` is the `readreceipts==none` privacy gate: only a DM
-/// (not group, status, or broadcast list) then uses `played-self` (does not
-/// notify the sender), matching WA Web `PlayedReceiptJob.js`.
+/// `self_only` picks `played-self` (see [`ReceiptVisibility`]).
 fn build_played_receipt_node(
     chat: &Jid,
     sender: Option<&Jid>,
     message_ids: &[&str],
     timestamp: &str,
-    read_receipts_disabled: bool,
+    self_only: bool,
 ) -> wacore_binary::Node {
-    let is_private_dm =
-        !chat.is_group() && !chat.is_status_broadcast() && !chat.is_broadcast_list();
-    let receipt_type = if chat.is_newsletter() || (read_receipts_disabled && is_private_dm) {
+    let receipt_type = if self_only {
         ReceiptType::PlayedSelf
     } else {
         ReceiptType::Played
@@ -77,22 +290,37 @@ fn build_played_receipt_node(
 
 /// Pure builder for the read `<receipt>` node. Mirrors WA Web
 /// `WAWebSendReadReceiptJob` + `sendAggregateReceipts`: newsletters use
-/// `read-self`, everything else `read`; status reads carry `context="status"`
+/// `read-self`, everything else `read`; status reads carry `class="status"`
 /// and, for a LID author, `peer_participant_pn` (the resolved LID->PN).
-/// `read_receipts_disabled` is the `readreceipts==none` privacy gate: only a DM
-/// (not group, status, or broadcast list) then uses `read-self` (does not notify
-/// the sender), matching WA Web `ReadReceiptJob.js`.
+/// `self_only` picks `read-self` (see [`ReceiptVisibility`]).
+/// Stamps the status marker onto a `<receipt>`, on both the read and the
+/// delivery path.
+///
+/// The marker is the `class` attribute, not `context`. `sendAggregateReceipts`
+/// computes `h = isStatusReceipt || to == STATUS_JID ? "status" : null` and
+/// emits it as `class`; `WAWebSendDeliveryReceiptJob` reaches the same shape
+/// from its own flag (`class: isStatusContext ? CUSTOM_STRING("status") :
+/// DROP_ATTR`), and the IR carries the `class="status"` const of
+/// `WASmaxOutReceiptStatusClassMixin`. `context` is a `<usync>` attribute in
+/// WA Web and appears on no `<receipt>`.
+///
+/// Both builders go through here because writing the marker twice is how it
+/// came to be wrong in both places at once.
+fn with_status_class(builder: NodeBuilder) -> NodeBuilder {
+    builder.attr(STATUS_RECEIPT_CLASS.0, STATUS_RECEIPT_CLASS.1)
+}
+
+const STATUS_RECEIPT_CLASS: (&str, &str) = ("class", "status");
+
 fn build_read_receipt_node(
     chat: &Jid,
     sender: Option<&Jid>,
     message_ids: &[&str],
     timestamp: &str,
     peer_participant_pn: Option<&Jid>,
-    read_receipts_disabled: bool,
+    self_only: bool,
 ) -> wacore_binary::Node {
-    let is_private_dm =
-        !chat.is_group() && !chat.is_status_broadcast() && !chat.is_broadcast_list();
-    let receipt_type = if chat.is_newsletter() || (read_receipts_disabled && is_private_dm) {
+    let receipt_type = if self_only {
         ReceiptType::ReadSelf
     } else {
         ReceiptType::Read
@@ -109,7 +337,7 @@ fn build_read_receipt_node(
     }
 
     if chat.is_status_broadcast() {
-        builder = builder.attr("context", "status");
+        builder = with_status_class(builder);
         if let Some(pn) = peer_participant_pn {
             builder = builder.attr("peer_participant_pn", pn);
         }
@@ -131,7 +359,7 @@ fn build_read_receipt_node(
 /// truth for both the receipt builder and the aggregation grouping key, so the
 /// two can't drift apart.
 fn delivery_receipt_type(info: &MessageInfo, active: bool) -> Option<&'static str> {
-    let is_status = info.source.chat.is_status_broadcast();
+    let is_status = info.has_status_receipt_class();
     if info.category == MessageCategory::Peer {
         Some("peer_msg")
     } else if info.source.is_self_fanout() {
@@ -143,71 +371,158 @@ fn delivery_receipt_type(info: &MessageInfo, active: bool) -> Option<&'static st
     }
 }
 
-/// Receipt-level attrs shared by the single and aggregate delivery builders
-/// (everything except `id`/`t`/the `<list>` child).
-fn delivery_receipt_builder(info: &MessageInfo, active: bool) -> NodeBuilder {
-    let is_status = info.source.chat.is_status_broadcast();
-    // A peer-synced message takes `type="peer_msg"` and carries NO recipient
-    // (WA Web `!l` guard), so the sender-receipt shape applies only off the
-    // peer path.
-    let sender_receipt = info.source.is_self_fanout() && info.category != MessageCategory::Peer;
-    // Mirror whatsmeow `buildBaseReceipt` / WA Web `JID(extractJidFromJidWithType)`:
-    // echo `from` verbatim so the device survives. `chat` strips it via to_non_ad,
-    // which the LID server rejects for multi-device DMs.
-    let to = if info.source.is_group || is_status {
-        &info.source.chat
-    } else {
-        &info.source.sender
-    };
-    let mut builder = NodeBuilder::new("receipt").attr("to", to);
+enum DeliveryAttr<'a> {
+    Jid(&'a Jid),
+    Recipient(&'a Jid),
+    Text(&'a str),
+}
 
-    if let Some(receipt_type) = delivery_receipt_type(info, active) {
-        builder = builder.attr("type", receipt_type);
+struct DeliveryReceipt<'a> {
+    to: &'a Jid,
+    receipt_type: Option<&'static str>,
+    recipient: Option<&'a Jid>,
+    participant: Option<&'a Jid>,
+    status: bool,
+    id: &'a str,
+}
+
+impl<'a> DeliveryReceipt<'a> {
+    fn new(info: &'a MessageInfo, active: bool) -> Self {
+        let status = info.has_status_receipt_class();
+        let group_or_status = info.source.is_group || status;
+        // Peer sync omits recipient. Sender receipts use a device-stripped JID.
+        let recipient = if info.category != MessageCategory::Peer && info.source.is_self_fanout() {
+            info.source.recipient.as_ref()
+        } else {
+            None
+        };
+        Self {
+            // For DMs, echo the sender with its device qualifier.
+            to: if group_or_status {
+                &info.source.chat
+            } else {
+                &info.source.sender
+            },
+            receipt_type: delivery_receipt_type(info, active),
+            recipient,
+            participant: group_or_status.then_some(&info.source.sender),
+            status,
+            id: &info.id,
+        }
     }
 
-    // Device-stripped recipient (WA Web `USER_JID`) so the server can route it.
-    if sender_receipt && let Some(recipient) = &info.source.recipient {
-        builder = builder.attr("recipient", recipient.to_non_ad());
+    fn base_attrs(&self) -> impl Iterator<Item = (&'static str, DeliveryAttr<'_>)> {
+        [
+            Some(("to", DeliveryAttr::Jid(self.to))),
+            self.receipt_type
+                .map(|value| ("type", DeliveryAttr::Text(value))),
+            self.recipient
+                .map(|jid| ("recipient", DeliveryAttr::Recipient(jid))),
+            self.participant
+                .map(|jid| ("participant", DeliveryAttr::Jid(jid))),
+            self.status.then_some((
+                STATUS_RECEIPT_CLASS.0,
+                DeliveryAttr::Text(STATUS_RECEIPT_CLASS.1),
+            )),
+        ]
+        .into_iter()
+        .flatten()
     }
 
-    if info.source.is_group || is_status {
-        builder = builder.attr("participant", &info.source.sender);
+    fn builder(&self) -> NodeBuilder {
+        NodeBuilder::new("receipt").attrs(self.base_attrs().map(|(key, value)| {
+            let value = match value {
+                DeliveryAttr::Jid(jid) => NodeValue::from(jid),
+                DeliveryAttr::Recipient(jid) => NodeValue::from(jid.to_non_ad()),
+                DeliveryAttr::Text(text) => NodeValue::from(text),
+            };
+            (key, value)
+        }))
     }
 
-    if is_status {
-        builder = builder.attr("context", "status");
+    fn pack(&self) -> wacore_binary::Result<Vec<u8>> {
+        let capacity = if self.participant.is_some() || self.recipient.is_some() {
+            96
+        } else {
+            64
+        };
+        let mut payload = Vec::with_capacity(capacity);
+        Encoder::new_vec(&mut payload)?.write_node(self)?;
+        Ok(payload)
+    }
+}
+
+impl EncodeNode for DeliveryReceipt<'_> {
+    fn tag(&self) -> &str {
+        "receipt"
     }
 
-    builder
+    fn attrs_len(&self) -> usize {
+        2 + usize::from(self.receipt_type.is_some())
+            + usize::from(self.recipient.is_some())
+            + usize::from(self.participant.is_some())
+            + usize::from(self.status)
+    }
+
+    fn has_content(&self) -> bool {
+        false
+    }
+
+    fn encode_attrs<'a, W: ByteWriter>(
+        &self,
+        encoder: &mut Encoder<'a, W>,
+    ) -> wacore_binary::Result<()> {
+        for (key, value) in self.base_attrs() {
+            encoder.write_string(key)?;
+            match value {
+                DeliveryAttr::Jid(jid) => encoder.write_jid_owned(jid)?,
+                DeliveryAttr::Recipient(jid) => encoder.write_jid_owned(&jid.to_non_ad())?,
+                DeliveryAttr::Text(text) => encoder.write_string(text)?,
+            }
+        }
+        encoder.write_string("id")?;
+        encoder.write_string(self.id)
+    }
+
+    fn encode_content<'a, W: ByteWriter>(
+        &self,
+        _: &mut Encoder<'a, W>,
+    ) -> wacore_binary::Result<()> {
+        Ok(())
+    }
 }
 
 fn build_delivery_receipt_node(info: &MessageInfo, active: bool) -> wacore_binary::Node {
-    delivery_receipt_builder(info, active)
+    DeliveryReceipt::new(info, active)
+        .builder()
         .attr("id", &info.id)
         .build()
 }
 
 /// One buffered-offline delivery group: every entry shares identical
-/// receipt-level attrs, derived from the representative `rep`.
+/// receipt-level attrs, derived from the representative `rep`. Peer groups
+/// always contain a single message in `rep`, so their `ids` stays empty.
 struct DeliveryReceiptGroup<'a> {
     rep: &'a MessageInfo,
     ids: Vec<&'a str>,
 }
 
-/// Group buffered offline messages so each group maps to ONE aggregate
-/// `<receipt>` (WA Web `sendAggregateOfflineReceipts` groups by chat and
-/// author). The key covers every input that varies the receipt-level attrs
+/// Group buffered offline messages in first-appearance order. Non-peer groups
+/// map to aggregate `<receipt>` stanzas (WA Web `sendAggregateOfflineReceipts`
+/// groups by chat and author); peer groups map to individual receipts.
+/// The key covers every input that varies the receipt-level attrs
 /// for a fixed `active`: the `to` JID, the participant (group/status author),
 /// the type attr, and the self-fanout recipient. Splitting more finely than
 /// WA Web (e.g. on recipient device) is always wire-safe; merging across any
 /// of these would corrupt the receipt. Keys are borrowed, no per-entry
-/// allocation beyond the ids vec.
+/// allocation beyond the non-peer ids vec.
 fn group_delivery_receipts<'a>(
     infos: &'a [Arc<MessageInfo>],
     active: bool,
 ) -> Vec<DeliveryReceiptGroup<'a>> {
     #[derive(PartialEq, Eq, Hash)]
     struct Key<'a> {
+        status_class: bool,
         to: &'a Jid,
         participant: Option<&'a Jid>,
         receipt_type: Option<&'static str>,
@@ -215,12 +530,26 @@ fn group_delivery_receipts<'a>(
     }
 
     let mut index: std::collections::HashMap<Key, usize> = std::collections::HashMap::new();
-    let mut groups: Vec<DeliveryReceiptGroup> = Vec::new();
+    // An offline backlog is many messages over few chats, so growing each
+    // group's ids one entry at a time was this function's churn. Counting
+    // first lets every ids vec be allocated once at its final length.
+    let mut heads: Vec<(&'a MessageInfo, usize)> = Vec::new();
+    let mut slots: Vec<usize> = Vec::with_capacity(infos.len());
     for info in infos {
-        let is_status = info.source.chat.is_status_broadcast();
+        // Aggregate syntax supports peer_msg, but that does not establish that
+        // the server consumes its list ids in this offline flow (issue #1619).
+        // Keep peers buffered until the same durable flush, then preserve each
+        // original id at the receipt root, as on the live peer path.
+        if info.category == MessageCategory::Peer {
+            slots.push(heads.len());
+            heads.push((info, 0));
+            continue;
+        }
+        let is_status = info.has_status_receipt_class();
         let is_group_like = info.source.is_group || is_status;
         let sender_receipt = info.source.is_self_fanout() && info.category != MessageCategory::Peer;
         let key = Key {
+            status_class: is_status,
             to: if is_group_like {
                 &info.source.chat
             } else {
@@ -234,17 +563,29 @@ fn group_delivery_receipts<'a>(
                 None
             },
         };
-        match index.entry(key) {
-            std::collections::hash_map::Entry::Occupied(e) => {
-                groups[*e.get()].ids.push(&info.id);
-            }
+        let slot = match index.entry(key) {
+            std::collections::hash_map::Entry::Occupied(e) => *e.get(),
             std::collections::hash_map::Entry::Vacant(e) => {
-                e.insert(groups.len());
-                groups.push(DeliveryReceiptGroup {
-                    rep: info,
-                    ids: vec![&info.id],
-                });
+                let slot = heads.len();
+                e.insert(slot);
+                heads.push((info, 0));
+                slot
             }
+        };
+        heads[slot].1 += 1;
+        slots.push(slot);
+    }
+
+    let mut groups: Vec<DeliveryReceiptGroup<'a>> = heads
+        .iter()
+        .map(|&(rep, count)| DeliveryReceiptGroup {
+            rep,
+            ids: Vec::with_capacity(count),
+        })
+        .collect();
+    for (info, &slot) in infos.iter().zip(&slots) {
+        if info.category != MessageCategory::Peer {
+            groups[slot].ids.push(&info.id);
         }
     }
     groups
@@ -263,7 +604,8 @@ fn build_aggregate_delivery_receipt_nodes(
 ) -> Vec<wacore_binary::Node> {
     ids.chunks(MAX_RECEIPT_IDS_PER_STANZA)
         .map(|chunk| {
-            let mut builder = delivery_receipt_builder(rep, active)
+            let mut builder = DeliveryReceipt::new(rep, active)
+                .builder()
                 .attr("id", chunk[0])
                 .attr("t", timestamp);
             if chunk.len() > 1 {
@@ -289,7 +631,13 @@ trait NackSource {
 impl NackSource for NodeRef<'_> {
     fn class(&self, reason: NackReason) -> Result<&str, crate::features::StanzaResponseError> {
         if reason == NackReason::UnrecognizedStanza
-            || matches!(self.tag.as_ref(), "message" | "notification" | "receipt")
+            || matches!(
+                StanzaTag::try_from(self.tag.as_ref()),
+                Ok(StanzaTag::Message
+                    | StanzaTag::Status
+                    | StanzaTag::Notification
+                    | StanzaTag::Receipt)
+            )
         {
             Ok(self.tag.as_ref())
         } else {
@@ -317,7 +665,11 @@ impl NackSource for NodeRef<'_> {
 
 impl NackSource for MessageInfo {
     fn class(&self, _reason: NackReason) -> Result<&str, crate::features::StanzaResponseError> {
-        Ok("message")
+        Ok(if self.is_status_stanza {
+            "status"
+        } else {
+            "message"
+        })
     }
 
     fn id(&self) -> Result<NodeValue, crate::features::StanzaResponseError> {
@@ -338,7 +690,9 @@ impl NackSource for MessageInfo {
     }
 
     fn stanza_type(&self) -> Option<NodeValue> {
-        (!self.r#type.is_empty()).then(|| NodeValue::from(&self.r#type))
+        self.r#type
+            .as_ref()
+            .map(|stanza_type| NodeValue::from(stanza_type.as_str()))
     }
 }
 
@@ -388,10 +742,8 @@ impl Client {
         // this companion device received the message.
         // For all other messages, skip receipts for our own messages.
         //
-        // status@broadcast: WA Web sends `<receipt context="status">`
-        // (`Send/DeliveryReceiptJob.js` + `Handle/MsgSendReceipt.js` —
-        // `C = y && isStatusStanzaReceiveEnabled() ? "status" : void 0`).
-        // The context attribute is added in send_delivery_receipt below.
+        // status@broadcast: WA Web sends `<receipt class="status">`; the
+        // marker is stamped by `with_status_class`, which says why.
         //
         // Self-fanout (own message echoed back, carrying a `recipient`) needs a
         // sender receipt to drain the offline queue; without it the server
@@ -402,7 +754,8 @@ impl Client {
             || info.source.is_self_fanout()
     }
 
-    pub(crate) async fn handle_receipt(self: &Arc<Self>, node: Arc<OwnedNodeRef>) {
+    #[cfg(test)]
+    async fn handle_receipt(self: &Arc<Self>, node: Arc<OwnedNodeRef>) {
         self.handle_receipt_inline(node);
     }
 
@@ -413,18 +766,45 @@ impl Client {
     pub(crate) fn handle_receipt_inline(self: &Arc<Self>, node: Arc<OwnedNodeRef>) {
         let nr = node.get();
         let mut attrs = nr.attrs();
-        let from = attrs.jid("from");
+        // `type` is read before anything else because it is the only attribute
+        // the subscriber gate below needs, and this runs on the read loop: a
+        // client with no Receipt handler is meant to leave here having parsed
+        // one attribute, not the whole stanza. `<receipt>` reaches this
+        // function inline exactly when nothing is subscribed
+        // (`processes_inline`), so that is the common case, not the rare one.
+        let receipt_type_cow = attrs.optional_string("type");
+        let receipt_type_str = receipt_type_cow.as_deref().unwrap_or("delivery");
+        let receipt_type = ReceiptType::parse(receipt_type_str);
+        // `id` is the one other attribute read ahead of the gate: a receipt
+        // without one is a protocol error worth the warning whether or not
+        // anything is subscribed, and the read is a single inline copy.
         let stanza_id = match attrs.optional_string("id") {
-            Some(id) => id.to_string(),
+            Some(id) => wacore_binary::MessageId::from(id.as_ref()),
             None => {
                 log::warn!("Receipt stanza missing required 'id' attribute");
                 return;
             }
         };
-        let receipt_type_cow = attrs.optional_string("type");
-        let receipt_type_str = receipt_type_cow.as_deref().unwrap_or("delivery");
+        // Retries feed the resend pipeline whether or not anything listens.
+        // Every other receipt, `enc_rekey_retry` included (its branch below
+        // only logs and dispatches), exists only to become an `Event::Receipt`,
+        // which `dispatch` drops on the floor without a subscriber — so
+        // without one, stop before the `from` JID, the `<participants>` scan
+        // (one `Jid` pair per member of a group read) and the message-id list.
+        //
+        // Gating on the raw parsed type is what lets the gate come first:
+        // `downgrade_for_feature_incapable` below only ever rewrites
+        // `Delivered` to `Sent`, so no stanza it touches can turn into the
+        // `Retry` this gate lets through.
+        if receipt_type != ReceiptType::Retry
+            && !self.core.event_bus.has_handler_for(EventKind::Receipt)
+        {
+            return;
+        }
+        let from = attrs.jid("from");
         let participant = attrs.optional_jid("participant");
-        // participant_pn -> sender_alt so the LID-PN cache warms from receipts too.
+        let recipient = attrs.optional_jid("recipient");
+        // Explicit alternate of the receipt actor; never infer a missing PN.
         let participant_pn = attrs.optional_jid("participant_pn");
         // Present when this receipt was drained from the offline queue on reconnect.
         let offline = attrs.optional_string("offline").is_some();
@@ -432,9 +812,8 @@ impl Client {
             .optional_u64("t")
             .and_then(|t| i64::try_from(t).ok())
             .and_then(wacore::time::from_secs)
-            .unwrap_or_else(wacore::time::now_utc);
+            .unwrap_or_else(|| self.runtime.wall_time_utc());
 
-        let receipt_type = ReceiptType::parse(receipt_type_str);
         // WA Web downgrades a delivery ack to "sent" (not delivered) when the receipt carries
         // <error reason="lid" type="feature-incapable"> (the LID peer can't receive it).
         let receipt_type =
@@ -443,6 +822,10 @@ impl Client {
         let is_group = from.is_group();
         let default_sender = if is_group {
             participant.unwrap_or_else(|| from.clone())
+        } else if from.is_status_broadcast() {
+            participant
+                .filter(is_receipt_user)
+                .unwrap_or_else(|| from.clone())
         } else {
             from.clone()
         };
@@ -452,12 +835,21 @@ impl Client {
         // user so per-user type/timestamp/sender are not lost. Retries and
         // enc_rekey_retry never use the aggregated shape, so this short-circuits
         // before the retry pipeline below.
+        //
+        // Aggregate parsing never reads `recipient`. Status deaggregation still
+        // classifies each actor through the same Status handler; no stanza-level
+        // recipient may be assigned to those individual receipts.
         if let Some(part_node) = nr.get_optional_child("participants") {
             let (agg_msg_id, agg_key, users) =
                 wacore::stanza::receipt::parse_participants(part_node);
-            let fan_out_id = agg_msg_id
-                .clone()
-                .or_else(|| agg_key.clone())
+            // The event's `message_ids` are owned `MessageId`s, so the borrowed
+            // id is copied into one (inline on 64-bit targets for an ordinary
+            // 22-character id) once here instead of cloning both candidates
+            // first.
+            let fan_out_id: wacore_binary::MessageId = agg_msg_id
+                .as_deref()
+                .or(agg_key.as_deref())
+                .map(wacore_binary::MessageId::from)
                 .unwrap_or_else(|| stanza_id.clone());
             debug!(
                 "Aggregated receipt from {}: stanza={stanza_id} \
@@ -485,16 +877,29 @@ impl Client {
                     ),
                     None => receipt_type.clone(),
                 };
+                let addressing = if from.is_status_broadcast() {
+                    address_receipt(
+                        from.clone(),
+                        None,
+                        effective_type,
+                        false,
+                        self.is_own_jid(&user.jid),
+                    )
+                } else {
+                    ReceiptAddressing::as_received(from.clone(), effective_type)
+                };
+                let sender_alt = receipt_sender_alt(&user.jid, user.participant_pn);
                 let r = Receipt::builder()
                     .message_ids(vec![fan_out_id.clone()])
                     .source(crate::types::message::MessageSource {
-                        chat: from.clone(),
+                        chat: addressing.chat,
                         sender: user.jid,
-                        sender_alt: user.participant_pn,
+                        sender_alt,
+                        is_from_me: addressing.is_from_me,
                         ..Default::default()
                     })
                     .timestamp(user_ts)
-                    .r#type(effective_type)
+                    .r#type(addressing.receipt_type)
                     .offline(offline)
                     .build();
                 self.core.event_bus.dispatch(Event::Receipt(r));
@@ -505,7 +910,7 @@ impl Client {
         // Simple receipt: collect `<list><item id=.../>` items plus the stanza
         // id (for non-view receipts), matching the JS p() branch.
         let message_ids =
-            wacore::stanza::receipt::collect_simple_message_ids(nr, &stanza_id, is_view);
+            wacore::stanza::receipt::collect_simple_message_ids(nr, stanza_id, is_view);
 
         debug!(
             "Received receipt type '{receipt_type:?}' for {} message(s) from {}",
@@ -513,16 +918,30 @@ impl Client {
             from.observe()
         );
 
+        // A chat read on another of our own devices comes back as a receipt our
+        // own account authored: `from` on a DM, `participant` on a group/Status —
+        // which is exactly what `default_sender` already holds.
+        let addressing = address_receipt(
+            from,
+            recipient,
+            receipt_type,
+            is_group,
+            self.is_own_jid(&default_sender),
+        );
+
+        let sender_alt = receipt_sender_alt(&default_sender, participant_pn);
         let receipt = Receipt::builder()
             .message_ids(message_ids)
             .source(crate::types::message::MessageSource {
-                chat: from,
+                chat: addressing.chat,
                 sender: default_sender,
-                sender_alt: participant_pn,
+                is_from_me: addressing.is_from_me,
+                recipient: addressing.recipient,
+                sender_alt,
                 ..Default::default()
             })
             .timestamp(stanza_ts)
-            .r#type(receipt_type)
+            .r#type(addressing.receipt_type)
             .offline(offline)
             .build();
 
@@ -585,8 +1004,9 @@ impl Client {
     /// - Group messages — `<receipt participant=...>` to the group JID.
     /// - Peer device messages (`category="peer"`) — `<receipt type="peer_msg">`
     ///   to acknowledge self-synced messages from the primary phone.
-    /// - Status broadcasts — `<receipt context="status">` (WA Web's
-    ///   `Send/DeliveryReceiptJob.js`); these are NOT skipped anymore.
+    /// - Status broadcasts — `<receipt class="status">`; these are NOT
+    ///   skipped anymore. Why `class` and not `context` is stated once, at
+    ///   `with_status_class`.
     /// - Newsletters and messages without an ID are skipped (newsletters are
     ///   handled by the ack gate, not here).
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "wa.receipt.send_delivery", level = "debug", skip_all, fields(chat = %info.source.chat.observe(), sender = %info.source.sender.observe(), msg_id = %info.id)))]
@@ -602,7 +1022,7 @@ impl Client {
     }
 
     /// Everything [`Self::send_delivery_receipt`] does short of the send: the
-    /// eligibility gate, node construction, logging and marshalling. Returns
+    /// eligibility, logging and wire encoding. Returns
     /// `None` when no receipt is owed. Split out so the receipt worker can
     /// prepare a whole burst before touching the socket.
     pub(crate) fn prepare_delivery_receipt(&self, info: &MessageInfo) -> Option<Vec<u8>> {
@@ -610,7 +1030,7 @@ impl Client {
             return None;
         }
 
-        let receipt_node = build_delivery_receipt_node(info, self.receipts_are_active());
+        let active = self.receipts_are_active();
 
         // Mirror build_delivery_receipt_node's type selection so the log is
         // accurate (a passive companion emits `inactive`, not `delivery`).
@@ -618,7 +1038,7 @@ impl Client {
             ReceiptType::PeerMsg
         } else if info.source.is_self_fanout() {
             ReceiptType::Sender
-        } else if !self.receipts_are_active() && !info.source.chat.is_status_broadcast() {
+        } else if !active && !info.source.chat.is_status_broadcast() {
             ReceiptType::Inactive
         } else {
             ReceiptType::Delivered
@@ -626,21 +1046,24 @@ impl Client {
         debug!(target: "Client/Receipt", "Sending {} receipt for message {} to {}",
             receipt_kind.as_wire_str(), info.id, info.source.sender.observe());
 
-        self.marshal_node_for_send(receipt_node)
-            .inspect_err(|e| {
+        let packed = if self.sent_node_observed() {
+            self.marshal_node_for_send(build_delivery_receipt_node(info, active))
+        } else {
+            DeliveryReceipt::new(info, active)
+                .pack()
+                .map_err(|error| crate::socket::SocketError::Marshal(error).into())
+        };
+        packed.inspect_err(|e| {
                 log::warn!(target: "Client/Receipt", "Failed to marshal delivery receipt for message {}: {:?}", info.id, e);
             })
             .ok()
     }
 
-    /// Buffer an offline-drained message's delivery receipt for the aggregate
-    /// flush at offline-sync completion (WA Web `sendAggregateOfflineReceipts`).
-    /// Returns `false` when the sync already completed, so the caller falls
-    /// back to the live 1:1 receipt. The completed flag is re-checked under
-    /// the buffer lock: the drain finisher (`finish_offline_sync`) flips the
-    /// flag before draining, so a push that wins the lock either lands before
-    /// the drain (and is included) or observes the flag and goes 1:1 — a
-    /// receipt can never strand in the buffer.
+    /// Buffer an offline-drained message's delivery receipt until a durable
+    /// drain flush. Returns `false` once the batcher is live, so the caller
+    /// falls back to the live 1:1 receipt. The batcher mode is checked under
+    /// the buffer lock; the processing permit serializes receipt admission
+    /// with the drain finisher's durable flush and mode transition.
     pub(crate) fn try_buffer_offline_receipt(&self, info: &Arc<MessageInfo>) -> bool {
         let mut buffer = self
             .offline_receipt_buffer
@@ -652,22 +1075,19 @@ impl Client {
         // them before the deferred retry flushes would trade a redeliverable
         // failure for a crash-permanent one. Completion of the deferred
         // transition flushes this buffer (after its durable flush).
-        if self
-            .offline_sync_completed
-            .load(std::sync::atomic::Ordering::Acquire)
-            && !self.inbound_commit_batch.is_active()
-        {
+        if !self.inbound_commit_batch.is_active() {
             return false;
         }
         buffer.push(Arc::clone(info));
         true
     }
 
-    /// Drain the offline receipt buffer and send one aggregate `<receipt>`
-    /// per (chat, author, type, recipient) group, chunked at 256 ids. The
-    /// drain `mem::take`s the buffer so no capacity is retained between
-    /// offline windows, and the send runs as an `outbound_flush` task so
-    /// `disconnect()` flushes it like any other receipt (issue #571).
+    /// Drain the offline receipt buffer, sending peer receipts individually
+    /// and other receipts aggregated per (chat, author, type, recipient),
+    /// chunked at 256 ids. The drain `mem::take`s the buffer so no capacity is
+    /// retained between offline windows, and the send runs as an
+    /// `outbound_flush` task so shutdown flushes it like any other receipt
+    /// (issue #571).
     pub(crate) fn flush_offline_receipts(&self) {
         let infos = std::mem::take(
             &mut *self
@@ -686,15 +1106,31 @@ impl Client {
         };
         self.outbound_flush.spawn(&*self.runtime, async move {
             let active = client.receipts_are_active();
-            let timestamp = wacore::time::now_utc().timestamp().to_string();
+            let timestamp = client.runtime.wall_time_secs().to_string();
             let groups = group_delivery_receipts(&infos, active);
             debug!(
                 target: "Client/Receipt",
-                "Flushing {} offline delivery receipts as {} aggregate stanza group(s)",
+                "Flushing {} offline delivery receipts as {} stanza group(s)",
                 infos.len(),
                 groups.len()
             );
             for group in &groups {
+                if group.rep.category == MessageCategory::Peer {
+                    if let Err(e) = client
+                        .send_node(build_delivery_receipt_node(group.rep, active))
+                        .await
+                        && !matches!(e, crate::client::ClientError::NotConnected)
+                    {
+                        log::warn!(
+                            target: "Client/Receipt",
+                            "Failed to send offline peer delivery receipt for message {} in chat {}: {:?}",
+                            group.rep.id,
+                            group.rep.source.chat.observe(),
+                            e
+                        );
+                    }
+                    continue;
+                }
                 for node in build_aggregate_delivery_receipt_nodes(
                     group.rep, &group.ids, active, &timestamp,
                 ) {
@@ -703,7 +1139,7 @@ impl Client {
                     {
                         log::warn!(
                             target: "Client/Receipt",
-                            "Failed to send aggregate delivery receipt for chat {}: {:?}",
+                            "Failed to send offline delivery receipt for chat {}: {:?}",
                             group.rep.source.chat.observe(),
                             e
                         );
@@ -734,13 +1170,20 @@ impl Client {
         reason: NackReason,
         failure_reason: Option<i32>,
     ) {
+        if (info.is_status_stanza || info.source.chat.is_status_broadcast())
+            && !info
+                .meta_info
+                .as_deref()
+                .is_some_and(|meta| meta.status_can_nack)
+        {
+            self.spawn_message_ack(info);
+            return;
+        }
         let client = Arc::clone(self);
         let info = Arc::clone(info);
-        self.runtime
-            .spawn(Box::pin(async move {
-                client.send_nack(&info, reason, failure_reason).await;
-            }))
-            .detach();
+        self.outbound_flush.spawn(&*self.runtime, async move {
+            client.send_nack(&info, reason, failure_reason).await;
+        });
     }
 
     fn build_nack_from_snapshot<S: NackSource + ?Sized>(
@@ -774,15 +1217,13 @@ impl Client {
             }
         };
         let client = Arc::clone(self);
-        self.runtime
-            .spawn(Box::pin(async move {
-                if let Err(error) = client.send_node(nack).await
-                    && !matches!(error, crate::client::ClientError::NotConnected)
-                {
-                    log::warn!(target: "Client/Receipt", "Failed to send stanza nack: {error:?}");
-                }
-            }))
-            .detach();
+        self.outbound_flush.spawn(&*self.runtime, async move {
+            if let Err(error) = client.send_node(nack).await
+                && !matches!(error, crate::client::ClientError::NotConnected)
+            {
+                log::warn!(target: "Client/Receipt", "Failed to send stanza nack: {error:?}");
+            }
+        });
     }
 
     /// Emits a nack so the server stops retransmitting an unrecoverable
@@ -847,21 +1288,105 @@ impl Client {
         Ok(())
     }
 
+    /// Mark one referenced incoming message read, deriving the receipt's
+    /// participant from its origin. Raw batched receipts remain available via
+    /// `mark_as_read`. Own-message references are rejected before sending.
+    pub async fn mark_message_read(
+        &self,
+        target: &crate::MessageRef<'_>,
+    ) -> Result<(), ReceiptError> {
+        self.mark_message_read_with_visibility(target, ReceiptVisibility::AccountPrivacy)
+            .await
+    }
+
+    /// [`mark_message_read`](Self::mark_message_read) with the receipt's
+    /// [`ReceiptVisibility`] chosen by the caller.
+    pub async fn mark_message_read_with_visibility(
+        &self,
+        target: &crate::MessageRef<'_>,
+        visibility: ReceiptVisibility,
+    ) -> Result<(), ReceiptError> {
+        if target.from_me() {
+            return Err(crate::MessageRefError::ExpectedIncoming.into());
+        }
+        self.mark_as_read_with_visibility(
+            target.chat(),
+            target.receipt_sender(),
+            &[target.id().as_str()],
+            visibility,
+        )
+        .await
+    }
+
+    /// Mark one referenced incoming voice/video message played. This validates
+    /// addressing, not its media body; raw batching uses `mark_as_played`.
+    pub async fn mark_message_played(
+        &self,
+        target: &crate::MessageRef<'_>,
+    ) -> Result<(), ReceiptError> {
+        self.mark_message_played_with_visibility(target, ReceiptVisibility::AccountPrivacy)
+            .await
+    }
+
+    /// [`mark_message_played`](Self::mark_message_played) with the receipt's
+    /// [`ReceiptVisibility`] chosen by the caller.
+    pub async fn mark_message_played_with_visibility(
+        &self,
+        target: &crate::MessageRef<'_>,
+        visibility: ReceiptVisibility,
+    ) -> Result<(), ReceiptError> {
+        if target.from_me() {
+            return Err(crate::MessageRefError::ExpectedIncoming.into());
+        }
+        self.mark_as_played_with_visibility(
+            target.chat(),
+            target.receipt_sender(),
+            &[target.id().as_str()],
+            visibility,
+        )
+        .await
+    }
+
     /// Sends read receipts for one or more messages.
     ///
-    /// For group messages, pass the message sender as `sender`.
-    #[cfg_attr(feature = "tracing", tracing::instrument(name = "wa.receipt.mark_as_read", level = "debug", skip_all, fields(chat = %chat.observe()), err(Debug)))]
+    /// For group messages, pass the message sender as `sender`. The receipt
+    /// follows the account's read-receipt privacy
+    /// ([`ReceiptVisibility::AccountPrivacy`]); use
+    /// [`mark_as_read_with_visibility`](Self::mark_as_read_with_visibility) to
+    /// choose it.
     pub async fn mark_as_read(
         &self,
         chat: &Jid,
         sender: Option<&Jid>,
         message_ids: &[&str],
-    ) -> Result<(), anyhow::Error> {
+    ) -> Result<(), ReceiptError> {
+        self.mark_as_read_with_visibility(
+            chat,
+            sender,
+            message_ids,
+            ReceiptVisibility::AccountPrivacy,
+        )
+        .await
+    }
+
+    /// Sends read receipts for one or more messages as `read` or `read-self`,
+    /// as `visibility` says (see [`ReceiptVisibility`] for each destination).
+    ///
+    /// For group, Status and broadcast-list messages, pass the message sender
+    /// as `sender`.
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "wa.receipt.mark_as_read", level = "debug", skip_all, fields(chat = %chat.observe()), err(Debug)))]
+    pub async fn mark_as_read_with_visibility(
+        &self,
+        chat: &Jid,
+        sender: Option<&Jid>,
+        message_ids: &[&str],
+        visibility: ReceiptVisibility,
+    ) -> Result<(), ReceiptError> {
         if message_ids.is_empty() {
             return Ok(());
         }
 
-        let timestamp = wacore::time::now_secs_u64().to_string();
+        let timestamp = self.runtime.wall_time_secs_u64().to_string();
 
         // Status reads from a LID author carry peer_participant_pn (the resolved
         // LID->PN), matching WA Web's LidMigrationUtils.toPn.
@@ -880,10 +1405,12 @@ impl Client {
 
         debug!(target: "Client/Receipt", "Sending read receipt for {} message(s) to {}", message_ids.len(), chat.observe());
 
-        let read_receipts_disabled = self
-            .persistence_manager
-            .get_device_snapshot()
-            .read_receipts_disabled;
+        let self_only = visibility.self_only(
+            chat,
+            self.persistence_manager
+                .get_device_snapshot()
+                .read_receipts_disabled,
+        );
 
         // WA Web's sendAggregateReceipts caps each <receipt> at 256 ids (one <list>
         // per chunk), so a large catch-up read (post-reconnect / history scroll)
@@ -895,11 +1422,9 @@ impl Client {
                 chunk,
                 &timestamp,
                 peer_participant_pn.as_ref(),
-                read_receipts_disabled,
+                self_only,
             );
-            self.send_node(node)
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to send read receipt: {}", e))?;
+            self.send_node(node).await.map_err(ReceiptError::Read)?;
         }
         Ok(())
     }
@@ -909,35 +1434,54 @@ impl Client {
     /// Mirrors WA Web `WAWebSendPlayedReceiptJob`. For group/broadcast chats pass
     /// the message sender as `sender` so the receipt carries `participant`; in DMs
     /// pass `None`. Newsletters emit `played-self`. When `readreceipts` privacy is
-    /// `none`, a DM emits `played-self` too (the sender is not notified), matching
-    /// [`mark_as_read`](Self::mark_as_read).
-    #[cfg_attr(feature = "tracing", tracing::instrument(name = "wa.receipt.mark_as_played", level = "debug", skip_all, fields(chat = %chat.observe()), err(Debug)))]
+    /// `none`, a DM, Status or broadcast list emits `played-self` too (the sender
+    /// is not notified), matching [`mark_as_read`](Self::mark_as_read). Use
+    /// [`mark_as_played_with_visibility`](Self::mark_as_played_with_visibility)
+    /// to choose the form.
     pub async fn mark_as_played(
         &self,
         chat: &Jid,
         sender: Option<&Jid>,
         message_ids: &[&str],
-    ) -> Result<(), anyhow::Error> {
+    ) -> Result<(), ReceiptError> {
+        self.mark_as_played_with_visibility(
+            chat,
+            sender,
+            message_ids,
+            ReceiptVisibility::AccountPrivacy,
+        )
+        .await
+    }
+
+    /// Marks one or more voice/video notes as played, as `played` or
+    /// `played-self` as `visibility` says (see [`ReceiptVisibility`]).
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "wa.receipt.mark_as_played", level = "debug", skip_all, fields(chat = %chat.observe()), err(Debug)))]
+    pub async fn mark_as_played_with_visibility(
+        &self,
+        chat: &Jid,
+        sender: Option<&Jid>,
+        message_ids: &[&str],
+        visibility: ReceiptVisibility,
+    ) -> Result<(), ReceiptError> {
         if message_ids.is_empty() {
             return Ok(());
         }
 
-        let timestamp = wacore::time::now_secs_u64().to_string();
+        let timestamp = self.runtime.wall_time_secs_u64().to_string();
 
         debug!(target: "Client/Receipt", "Sending played receipt for {} message(s) to {}", message_ids.len(), chat.observe());
 
-        let read_receipts_disabled = self
-            .persistence_manager
-            .get_device_snapshot()
-            .read_receipts_disabled;
+        let self_only = visibility.self_only(
+            chat,
+            self.persistence_manager
+                .get_device_snapshot()
+                .read_receipts_disabled,
+        );
 
         // Same 256-id cap per stanza as read receipts (WA Web sendAggregateReceipts).
         for chunk in message_ids.chunks(MAX_RECEIPT_IDS_PER_STANZA) {
-            let node =
-                build_played_receipt_node(chat, sender, chunk, &timestamp, read_receipts_disabled);
-            self.send_node(node)
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to send played receipt: {}", e))?;
+            let node = build_played_receipt_node(chat, sender, chunk, &timestamp, self_only);
+            self.send_node(node).await.map_err(ReceiptError::Played)?;
         }
         Ok(())
     }
@@ -950,13 +1494,44 @@ mod tests {
     use crate::test_utils::{MockHttpClient, TestEventCollector};
     use crate::types::message::{MessageInfo, MessageSource};
 
+    #[test]
+    fn group_status_receipts_keep_class_and_do_not_aggregate_with_group_messages() {
+        let ordinary = Arc::new(info_with(
+            "120363000000000001@g.us",
+            "100000000000002@lid",
+            true,
+        ));
+        let mut status = (*ordinary).clone();
+        status.is_status_stanza = true;
+        status.meta_info = Some(Box::new(wacore::types::message::MsgMetaInfo {
+            is_group_status: true,
+            ..Default::default()
+        }));
+        let status = Arc::new(status);
+        let receipt = build_delivery_receipt_node(&status, false);
+        assert_eq!(
+            receipt.attrs.get("class").map(|v| v.as_str()).as_deref(),
+            Some("status")
+        );
+        assert!(receipt.attrs.get("type").is_none());
+        assert_eq!(
+            NackSource::class(&*status, NackReason::ParsingError).unwrap(),
+            "status"
+        );
+        assert_eq!(
+            NackSource::class(&*ordinary, NackReason::ParsingError).unwrap(),
+            "message"
+        );
+        assert_eq!(group_delivery_receipts(&[ordinary, status], false).len(), 2);
+    }
+
     fn node_to_arc(node: wacore_binary::Node) -> Arc<OwnedNodeRef> {
         crate::test_utils::node_to_owned_ref(&node)
     }
 
     fn info_with(chat: &str, sender: &str, is_group: bool) -> MessageInfo {
         MessageInfo {
-            id: "MID".to_string(),
+            id: "MID".into(),
             source: MessageSource {
                 chat: chat.parse().expect("test chat JID"),
                 sender: sender.parse().expect("test sender JID"),
@@ -969,17 +1544,52 @@ mod tests {
     }
 
     #[test]
-    fn delivery_receipt_for_status_broadcast_carries_context_status_and_participant() {
-        // WA Web's gate is `(isGroup || isBroadcast) && participant` for the
-        // participant attr, and `isStatus && gating` for context — see
-        // `Send/DeliveryReceiptJob.js`. Status broadcasts must carry BOTH so
+    fn packed_delivery_receipt_matches_owned_encoding() {
+        let dm = info_with(
+            "15550000100@s.whatsapp.net",
+            "15550000100:4@s.whatsapp.net",
+            false,
+        );
+        let group = info_with("12345@g.us", "100000000000001:2@lid", true);
+        let status = info_with("status@broadcast", "100000000000001:2@lid", false);
+        let mut group_status = group.clone();
+        group_status.is_status_stanza = true;
+        group_status.meta_info = Some(Box::new(wacore::types::message::MsgMetaInfo {
+            is_group_status: true,
+            ..Default::default()
+        }));
+        assert!(group_status.has_status_receipt_class());
+        let mut sender = dm.clone();
+        sender.source.is_from_me = true;
+        sender.source.recipient = Some("15550000101:3@s.whatsapp.net".parse().unwrap());
+        let mut peer = sender.clone();
+        peer.category = MessageCategory::Peer;
+
+        for info in [dm, group, status, group_status, sender, peer] {
+            for active in [false, true] {
+                let owned = build_delivery_receipt_node(&info, active);
+                assert_eq!(
+                    DeliveryReceipt::new(&info, active).pack().unwrap(),
+                    wacore_binary::marshal::marshal_shallow(&owned).unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn delivery_receipt_for_status_broadcast_carries_class_status_and_participant() {
+        // Status broadcasts must carry BOTH the class and the participant, so
         // the server can map the ack back to the status owner.
         let info = info_with("status@broadcast", "12345@s.whatsapp.net", false);
         let node = build_delivery_receipt_node(&info, true);
         assert_eq!(node.tag, "receipt");
         assert_eq!(
-            node.attrs.get("context").map(|v| v.as_str()).as_deref(),
+            node.attrs.get("class").map(|v| v.as_str()).as_deref(),
             Some("status")
+        );
+        assert!(
+            node.attrs.get("context").is_none(),
+            "the marker moved to `class`; emitting both would let the old attr survive"
         );
         assert_eq!(
             node.attrs.get("participant").map(|v| v.as_str()).as_deref(),
@@ -988,10 +1598,10 @@ mod tests {
     }
 
     #[test]
-    fn delivery_receipt_for_dm_has_no_context_no_participant() {
+    fn delivery_receipt_for_dm_has_no_class_no_participant() {
         let info = info_with("12345@s.whatsapp.net", "12345@s.whatsapp.net", false);
         let node = build_delivery_receipt_node(&info, true);
-        assert!(node.attrs.get("context").is_none());
+        assert!(node.attrs.get("class").is_none());
         assert!(node.attrs.get("participant").is_none());
         assert!(node.attrs.get("type").is_none());
     }
@@ -1002,7 +1612,7 @@ mod tests {
         // recipient=@bot>, `to` preserving the sender's device. Mirrors WA Web
         // DeliveryReceiptJob (SENDER + USER_JID(recipient)) and whatsmeow.
         let info = MessageInfo {
-            id: "FANOUT_BOT".to_string(),
+            id: "FANOUT_BOT".into(),
             source: MessageSource {
                 sender: "100000000000001:11@lid".parse().expect("sender"),
                 chat: "200000000000002@bot".parse().expect("chat"),
@@ -1029,7 +1639,7 @@ mod tests {
             Some("200000000000002@bot")
         );
         assert!(node.attrs.get("participant").is_none());
-        assert!(node.attrs.get("context").is_none());
+        assert!(node.attrs.get("class").is_none());
     }
 
     #[test]
@@ -1037,7 +1647,7 @@ mod tests {
         // WA Web's `USER_JID` strips the device from `recipient`; a fanout to a
         // multi-device user echoes the non-AD recipient.
         let info = MessageInfo {
-            id: "FANOUT_DEV".to_string(),
+            id: "FANOUT_DEV".into(),
             source: MessageSource {
                 sender: "100000000000001:5@lid".parse().expect("sender"),
                 chat: "300000000000003@lid".parse().expect("chat"),
@@ -1062,7 +1672,7 @@ mod tests {
         // recipient) must keep `type="peer_msg"` and carry NO recipient (WA Web
         // `!l` guard), never `type="sender"`.
         let info = MessageInfo {
-            id: "PEER_FANOUT".to_string(),
+            id: "PEER_FANOUT".into(),
             source: MessageSource {
                 sender: "100000000000001@lid".parse().expect("sender"),
                 chat: "300000000000003@lid".parse().expect("chat"),
@@ -1090,7 +1700,7 @@ mod tests {
         // type=sender takes precedence over the inactive (passive companion)
         // branch: a self-fanout is always acknowledged as sender.
         let info = MessageInfo {
-            id: "FANOUT_INACTIVE".to_string(),
+            id: "FANOUT_INACTIVE".into(),
             source: MessageSource {
                 sender: "100000000000001@lid".parse().expect("sender"),
                 chat: "200000000000002@bot".parse().expect("chat"),
@@ -1130,10 +1740,10 @@ mod tests {
     fn status_and_peer_receipts_ignore_inactive() {
         let status = info_with("status@broadcast", "12345@s.whatsapp.net", false);
         let node = build_delivery_receipt_node(&status, false);
-        // status keeps context, never type=inactive
+        // status keeps class="status", never type=inactive
         assert!(node.attrs.get("type").is_none());
         assert_eq!(
-            node.attrs.get("context").map(|v| v.as_str()).as_deref(),
+            node.attrs.get("class").map(|v| v.as_str()).as_deref(),
             Some("status")
         );
 
@@ -1158,7 +1768,7 @@ mod tests {
             node.attrs.get("participant").map(|v| v.as_str()).as_deref(),
             Some("15551234567@s.whatsapp.net")
         );
-        assert!(node.attrs.get("context").is_none());
+        assert!(node.attrs.get("class").is_none());
     }
 
     #[test]
@@ -1173,7 +1783,7 @@ mod tests {
     #[test]
     fn delivery_receipt_for_lid_dm_preserves_device_in_to() {
         let info = MessageInfo {
-            id: "LID_DEV_RECEIPT".to_string(),
+            id: "LID_DEV_RECEIPT".into(),
             source: MessageSource {
                 // chat is the non-AD form (matches parse_message_info's
                 // chat = from.to_non_ad()).
@@ -1200,7 +1810,7 @@ mod tests {
     #[test]
     fn delivery_receipt_for_lid_dm_no_device_unchanged() {
         let info = MessageInfo {
-            id: "LID_NO_DEV".to_string(),
+            id: "LID_NO_DEV".into(),
             source: MessageSource {
                 chat: "185323896221943@lid".parse().expect("chat"),
                 sender: "185323896221943@lid".parse().expect("sender"),
@@ -1221,7 +1831,7 @@ mod tests {
     #[test]
     fn delivery_receipt_for_group_to_is_group_not_sender() {
         let info = MessageInfo {
-            id: "GRP_RECEIPT".to_string(),
+            id: "GRP_RECEIPT".into(),
             source: MessageSource {
                 chat: "120363021033254949@g.us".parse().expect("group"),
                 sender: "156535032389744:7@lid".parse().expect("sender"),
@@ -1246,7 +1856,7 @@ mod tests {
     #[test]
     fn delivery_receipt_for_peer_dm_to_preserves_device() {
         let mut info = MessageInfo {
-            id: "PEER_DEV".to_string(),
+            id: "PEER_DEV".into(),
             source: MessageSource {
                 chat: "9999999999@lid".parse().expect("chat"),
                 sender: "9999999999:3@lid".parse().expect("sender"),
@@ -1274,7 +1884,7 @@ mod tests {
     #[test]
     fn delivery_receipt_for_status_to_is_status_not_sender() {
         let info = MessageInfo {
-            id: "STATUS_RECEIPT".to_string(),
+            id: "STATUS_RECEIPT".into(),
             source: MessageSource {
                 chat: "status@broadcast".parse().expect("status"),
                 sender: "156535032389744:7@lid".parse().expect("sender"),
@@ -1294,7 +1904,7 @@ mod tests {
             Some("156535032389744:7@lid")
         );
         assert_eq!(
-            node.attrs.get("context").map(|v| v.as_str()).as_deref(),
+            node.attrs.get("class").map(|v| v.as_str()).as_deref(),
             Some("status")
         );
     }
@@ -1302,7 +1912,7 @@ mod tests {
     #[test]
     fn delivery_receipt_for_peer_dm_carries_type_peer_msg() {
         // category=Peer + DM (self device sync) → type="peer_msg", no
-        // participant, no context. Matches WA Web's DROP_ATTR gating.
+        // participant, no class. Matches WA Web's DROP_ATTR gating.
         let mut info = info_with("12345@s.whatsapp.net", "12345@s.whatsapp.net", false);
         info.category = MessageCategory::Peer;
         let node = build_delivery_receipt_node(&info, true);
@@ -1311,7 +1921,7 @@ mod tests {
             Some("peer_msg")
         );
         assert!(node.attrs.get("participant").is_none());
-        assert!(node.attrs.get("context").is_none());
+        assert!(node.attrs.get("class").is_none());
     }
 
     #[test]
@@ -1327,71 +1937,253 @@ mod tests {
             Some("12345@s.whatsapp.net")
         );
         assert_eq!(
-            node.attrs.get("context").map(|v| v.as_str()).as_deref(),
+            node.attrs.get("class").map(|v| v.as_str()).as_deref(),
             Some("status")
         );
     }
 
-    // --- read/played receipt privacy gating (readreceipts==none) ---
+    // --- read/played receipt visibility ---
 
     fn type_of(node: &wacore_binary::Node) -> Option<String> {
         node.attrs.get("type").map(|v| v.as_str().to_string())
     }
 
+    /// The `type` of the read and the played receipt sent to `chat` under
+    /// `visibility`, with the account's `readreceipts == none` as `account_hides`.
+    fn receipt_types(
+        chat: &Jid,
+        sender: Option<&Jid>,
+        visibility: ReceiptVisibility,
+        account_hides: bool,
+    ) -> (Option<String>, Option<String>) {
+        let self_only = visibility.self_only(chat, account_hides);
+        let read = build_read_receipt_node(chat, sender, &["MID"], "1", None, self_only);
+        let played = build_played_receipt_node(chat, sender, &["MID"], "1", self_only);
+        (type_of(&read), type_of(&played))
+    }
+
+    fn visible() -> (Option<String>, Option<String>) {
+        (Some("read".into()), Some("played".into()))
+    }
+
+    fn self_only() -> (Option<String>, Option<String>) {
+        (Some("read-self".into()), Some("played-self".into()))
+    }
+
+    fn dm() -> Jid {
+        "12025550143@s.whatsapp.net".parse().expect("dm jid")
+    }
+
+    fn group() -> Jid {
+        "120363021033254949@g.us".parse().expect("group jid")
+    }
+
+    fn broadcast_list() -> Jid {
+        "120363000000000001@broadcast"
+            .parse()
+            .expect("broadcast list jid")
+    }
+
+    fn newsletter() -> Jid {
+        "120363298765432100@newsletter"
+            .parse()
+            .expect("newsletter jid")
+    }
+
     #[test]
     fn dm_read_receipt_gates_to_read_self_when_disabled() {
-        let chat: Jid = "12025550143@s.whatsapp.net".parse().expect("dm jid");
-        let read = build_read_receipt_node(&chat, None, &["MID"], "1", None, true);
-        assert_eq!(type_of(&read).as_deref(), Some("read-self"));
-        let played = build_played_receipt_node(&chat, None, &["MID"], "1", true);
-        assert_eq!(type_of(&played).as_deref(), Some("played-self"));
+        let types = receipt_types(&dm(), None, ReceiptVisibility::AccountPrivacy, true);
+        assert_eq!(types, self_only());
     }
 
     #[test]
     fn dm_receipts_stay_plain_when_privacy_enabled() {
-        let chat: Jid = "12025550143@s.whatsapp.net".parse().expect("dm jid");
-        let read = build_read_receipt_node(&chat, None, &["MID"], "1", None, false);
-        assert_eq!(type_of(&read).as_deref(), Some("read"));
-        let played = build_played_receipt_node(&chat, None, &["MID"], "1", false);
-        assert_eq!(type_of(&played).as_deref(), Some("played"));
+        let types = receipt_types(&dm(), None, ReceiptVisibility::AccountPrivacy, false);
+        assert_eq!(types, visible());
     }
 
     #[test]
     fn group_receipts_ignore_privacy_gate() {
         // Privacy does not apply to groups: still `read`/`played` even when disabled.
-        let chat: Jid = "120363021033254949@g.us".parse().expect("group jid");
-        let sender: Jid = "12025550143@s.whatsapp.net".parse().expect("sender jid");
-        let read = build_read_receipt_node(&chat, Some(&sender), &["MID"], "1", None, true);
-        assert_eq!(type_of(&read).as_deref(), Some("read"));
-        let played = build_played_receipt_node(&chat, Some(&sender), &["MID"], "1", true);
-        assert_eq!(type_of(&played).as_deref(), Some("played"));
+        let sender = dm();
+        let types = receipt_types(
+            &group(),
+            Some(&sender),
+            ReceiptVisibility::AccountPrivacy,
+            true,
+        );
+        assert_eq!(types, visible());
     }
 
     #[test]
-    fn broadcast_list_receipts_ignore_privacy_gate() {
-        // Broadcast lists are group-adjacent (they carry `participant`), so the
-        // privacy gate must not downgrade them to `*-self` — matching WA Web.
-        let chat: Jid = "120363000000000001@broadcast"
-            .parse()
-            .expect("broadcast list jid");
-        let sender: Jid = "12025550143@s.whatsapp.net".parse().expect("sender jid");
-        let read = build_read_receipt_node(&chat, Some(&sender), &["MID"], "1", None, true);
-        assert_eq!(type_of(&read).as_deref(), Some("read"));
-        let played = build_played_receipt_node(&chat, Some(&sender), &["MID"], "1", true);
-        assert_eq!(type_of(&played).as_deref(), Some("played"));
+    fn status_and_broadcast_list_receipts_follow_the_privacy_gate() {
+        let sender = dm();
+        for chat in [Jid::status_broadcast(), broadcast_list()] {
+            for (disabled, expected) in [(true, self_only()), (false, visible())] {
+                assert_eq!(
+                    receipt_types(
+                        &chat,
+                        Some(&sender),
+                        ReceiptVisibility::AccountPrivacy,
+                        disabled,
+                    ),
+                    expected,
+                    "{chat}",
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn status_and_broadcast_receipts_follow_account_privacy_on_the_wire() {
+        let (client, transport) = crate::test_utils::create_iq_test_client().await;
+        let sender = dm();
+        let mut index = transport.sent().len();
+        for (chat, disabled, read_type, played_type) in [
+            (Jid::status_broadcast(), true, "read-self", "played-self"),
+            (broadcast_list(), true, "read-self", "played-self"),
+            (Jid::status_broadcast(), false, "read", "played"),
+            (broadcast_list(), false, "read", "played"),
+        ] {
+            client
+                .persistence_manager
+                .process_command(
+                    crate::store::commands::DeviceCommand::SetReadReceiptsDisabled(disabled),
+                )
+                .await;
+            client
+                .mark_as_read(&chat, Some(&sender), &["MID"])
+                .await
+                .unwrap();
+            let node = crate::test_utils::decode_sent_iq(&transport, index).await;
+            let read = node.get();
+            assert_eq!(
+                read.attrs().optional_string("type").as_deref(),
+                Some(read_type)
+            );
+            assert_eq!(read.attrs().optional_jid("to"), Some(chat.clone()));
+            assert_eq!(
+                read.attrs().optional_jid("participant"),
+                Some(sender.clone())
+            );
+            assert_eq!(
+                read.attrs().optional_string("class").as_deref(),
+                chat.is_status_broadcast().then_some("status")
+            );
+            index += 1;
+
+            client
+                .mark_as_played(&chat, Some(&sender), &["MID"])
+                .await
+                .unwrap();
+            let node = crate::test_utils::decode_sent_iq(&transport, index).await;
+            let played = node.get();
+            assert_eq!(
+                played.attrs().optional_string("type").as_deref(),
+                Some(played_type)
+            );
+            assert_eq!(played.attrs().optional_jid("to"), Some(chat.clone()));
+            assert_eq!(
+                played.attrs().optional_jid("participant"),
+                Some(sender.clone())
+            );
+            index += 1;
+        }
+        assert_eq!(transport.sent().len(), index);
     }
 
     #[test]
     fn newsletter_receipts_are_self_regardless_of_flag() {
-        let chat: Jid = "120363298765432100@newsletter"
-            .parse()
-            .expect("newsletter jid");
-        for disabled in [false, true] {
-            let read = build_read_receipt_node(&chat, None, &["MID"], "1", None, disabled);
-            assert_eq!(type_of(&read).as_deref(), Some("read-self"));
-            let played = build_played_receipt_node(&chat, None, &["MID"], "1", disabled);
-            assert_eq!(type_of(&played).as_deref(), Some("played-self"));
+        for visibility in [
+            ReceiptVisibility::AccountPrivacy,
+            ReceiptVisibility::Visible,
+            ReceiptVisibility::SelfOnly,
+        ] {
+            for disabled in [false, true] {
+                let types = receipt_types(&newsletter(), None, visibility, disabled);
+                assert_eq!(types, self_only());
+            }
         }
+    }
+
+    #[test]
+    fn self_only_visibility_hides_receipts_everywhere_whatever_the_privacy() {
+        let sender = dm();
+        for chat in [dm(), group(), Jid::status_broadcast(), broadcast_list()] {
+            let sender = (!chat.is_pn()).then_some(&sender);
+            for disabled in [false, true] {
+                let types = receipt_types(&chat, sender, ReceiptVisibility::SelfOnly, disabled);
+                assert_eq!(types, self_only(), "{chat}");
+            }
+        }
+    }
+
+    #[test]
+    fn visible_visibility_tells_the_sender_whatever_the_privacy() {
+        let sender = dm();
+        for chat in [dm(), group(), Jid::status_broadcast(), broadcast_list()] {
+            let sender = (!chat.is_pn()).then_some(&sender);
+            for disabled in [false, true] {
+                let types = receipt_types(&chat, sender, ReceiptVisibility::Visible, disabled);
+                assert_eq!(types, visible(), "{chat}");
+            }
+        }
+    }
+
+    #[test]
+    fn self_only_receipts_keep_participant_and_status_class() {
+        // Only the type changes: the rest of the stanza is addressed as before.
+        let sender = dm();
+        let pn: Jid = "12025550199@s.whatsapp.net".parse().expect("pn jid");
+        let group_read =
+            build_read_receipt_node(&group(), Some(&sender), &["A", "B"], "1", None, true);
+        assert_eq!(type_of(&group_read).as_deref(), Some("read-self"));
+        assert_eq!(
+            group_read
+                .attrs
+                .get("participant")
+                .map(|v| v.as_str().to_string()),
+            Some(sender.to_string())
+        );
+        assert!(group_read.get_optional_child("list").is_some());
+
+        let status = Jid::status_broadcast();
+        let status_read =
+            build_read_receipt_node(&status, Some(&sender), &["A"], "1", Some(&pn), true);
+        assert_eq!(type_of(&status_read).as_deref(), Some("read-self"));
+        assert_eq!(
+            status_read
+                .attrs
+                .get("class")
+                .map(|v| v.as_str().to_string())
+                .as_deref(),
+            Some("status")
+        );
+        assert_eq!(
+            status_read
+                .attrs
+                .get("peer_participant_pn")
+                .map(|v| v.as_str().to_string()),
+            Some(pn.to_string())
+        );
+
+        let group_played = build_played_receipt_node(&group(), Some(&sender), &["A"], "1", true);
+        assert_eq!(type_of(&group_played).as_deref(), Some("played-self"));
+        assert_eq!(
+            group_played
+                .attrs
+                .get("participant")
+                .map(|v| v.as_str().to_string()),
+            Some(sender.to_string())
+        );
+    }
+
+    #[test]
+    fn default_visibility_is_account_privacy() {
+        assert_eq!(
+            ReceiptVisibility::default(),
+            ReceiptVisibility::AccountPrivacy
+        );
     }
 
     fn own_pn() -> Jid {
@@ -1663,7 +2455,7 @@ mod tests {
     #[test]
     fn nack_includes_type_when_present() {
         let mut info = info_with("12345@s.whatsapp.net", "12345@s.whatsapp.net", false);
-        info.r#type = "text".to_string();
+        info.r#type = Some(wacore::types::message::StanzaMessageType::Text);
         let node = build_nack_node(&info, &own_pn(), NackReason::ParsingError, None)
             .expect("valid message should produce a nack");
         assert_eq!(
@@ -1673,9 +2465,9 @@ mod tests {
     }
 
     #[test]
-    fn nack_omits_type_when_empty() {
+    fn nack_omits_type_when_absent() {
         let mut info = info_with("12345@s.whatsapp.net", "12345@s.whatsapp.net", false);
-        info.r#type = String::new();
+        info.r#type = None;
         let node = build_nack_node(&info, &own_pn(), NackReason::ParsingError, None)
             .expect("valid message should produce a nack");
         assert!(node.attrs.get("type").is_none());
@@ -1694,7 +2486,7 @@ mod tests {
     #[test]
     fn should_send_delivery_receipt_skips_empty_id() {
         let mut info = info_with("12345@s.whatsapp.net", "12345@s.whatsapp.net", false);
-        info.id = String::new();
+        info.id = Default::default();
         assert!(!Client::should_send_delivery_receipt(&info));
     }
 
@@ -1763,17 +2555,20 @@ mod tests {
                 .await
                 .expect("persistence manager should initialize"),
         );
-        let (client, _rx) = Client::new(
-            Arc::new(crate::runtime_impl::TokioRuntime),
-            pm,
-            Arc::new(crate::transport::mock::MockTransportFactory::new()),
-            Arc::new(MockHttpClient),
-            None,
-        )
-        .await;
+        let (client, _rx) = Client::builder()
+            .with_runtime_arc(Arc::new(crate::runtime_impl::TokioRuntime))
+            .with_persistence_manager(pm)
+            .with_transport_factory_arc(Arc::new(
+                crate::transport::mock::MockTransportFactory::new(),
+            ))
+            .with_http_client_arc(Arc::new(MockHttpClient))
+            .build()
+            .await
+            .expect("test client should build")
+            .into_parts();
 
         let info = MessageInfo {
-            id: "TEST-ID-123".to_string(),
+            id: "TEST-ID-123".into(),
             source: MessageSource {
                 chat: "12345@s.whatsapp.net"
                     .parse()
@@ -1807,17 +2602,20 @@ mod tests {
                 .await
                 .expect("persistence manager should initialize"),
         );
-        let (client, _rx) = Client::new(
-            Arc::new(crate::runtime_impl::TokioRuntime),
-            pm,
-            Arc::new(crate::transport::mock::MockTransportFactory::new()),
-            Arc::new(MockHttpClient),
-            None,
-        )
-        .await;
+        let (client, _rx) = Client::builder()
+            .with_runtime_arc(Arc::new(crate::runtime_impl::TokioRuntime))
+            .with_persistence_manager(pm)
+            .with_transport_factory_arc(Arc::new(
+                crate::transport::mock::MockTransportFactory::new(),
+            ))
+            .with_http_client_arc(Arc::new(MockHttpClient))
+            .build()
+            .await
+            .expect("test client should build")
+            .into_parts();
 
         let info = MessageInfo {
-            id: "GROUP-MSG-ID".to_string(),
+            id: "GROUP-MSG-ID".into(),
             source: MessageSource {
                 chat: "120363021033254949@g.us"
                     .parse()
@@ -1844,17 +2642,20 @@ mod tests {
                 .await
                 .expect("persistence manager should initialize"),
         );
-        let (client, _rx) = Client::new(
-            Arc::new(crate::runtime_impl::TokioRuntime),
-            pm,
-            Arc::new(crate::transport::mock::MockTransportFactory::new()),
-            Arc::new(MockHttpClient),
-            None,
-        )
-        .await;
+        let (client, _rx) = Client::builder()
+            .with_runtime_arc(Arc::new(crate::runtime_impl::TokioRuntime))
+            .with_persistence_manager(pm)
+            .with_transport_factory_arc(Arc::new(
+                crate::transport::mock::MockTransportFactory::new(),
+            ))
+            .with_http_client_arc(Arc::new(MockHttpClient))
+            .build()
+            .await
+            .expect("test client should build")
+            .into_parts();
 
         let info = MessageInfo {
-            id: "OWN-MSG-ID".to_string(),
+            id: "OWN-MSG-ID".into(),
             source: MessageSource {
                 chat: "12345@s.whatsapp.net"
                     .parse()
@@ -1883,17 +2684,20 @@ mod tests {
                 .await
                 .expect("persistence manager should initialize"),
         );
-        let (client, _rx) = Client::new(
-            Arc::new(crate::runtime_impl::TokioRuntime),
-            pm,
-            Arc::new(crate::transport::mock::MockTransportFactory::new()),
-            Arc::new(MockHttpClient),
-            None,
-        )
-        .await;
+        let (client, _rx) = Client::builder()
+            .with_runtime_arc(Arc::new(crate::runtime_impl::TokioRuntime))
+            .with_persistence_manager(pm)
+            .with_transport_factory_arc(Arc::new(
+                crate::transport::mock::MockTransportFactory::new(),
+            ))
+            .with_http_client_arc(Arc::new(MockHttpClient))
+            .build()
+            .await
+            .expect("test client should build")
+            .into_parts();
 
         let info = MessageInfo {
-            id: "".to_string(), // Empty ID
+            id: "".into(), // Empty ID
             source: MessageSource {
                 chat: "12345@s.whatsapp.net"
                     .parse()
@@ -1920,17 +2724,20 @@ mod tests {
                 .await
                 .expect("persistence manager should initialize"),
         );
-        let (client, _rx) = Client::new(
-            Arc::new(crate::runtime_impl::TokioRuntime),
-            pm,
-            Arc::new(crate::transport::mock::MockTransportFactory::new()),
-            Arc::new(MockHttpClient),
-            None,
-        )
-        .await;
+        let (client, _rx) = Client::builder()
+            .with_runtime_arc(Arc::new(crate::runtime_impl::TokioRuntime))
+            .with_persistence_manager(pm)
+            .with_transport_factory_arc(Arc::new(
+                crate::transport::mock::MockTransportFactory::new(),
+            ))
+            .with_http_client_arc(Arc::new(MockHttpClient))
+            .build()
+            .await
+            .expect("test client should build")
+            .into_parts();
 
         let info = MessageInfo {
-            id: "STATUS-MSG-ID".to_string(),
+            id: "STATUS-MSG-ID".into(),
             source: MessageSource {
                 chat: "status@broadcast"
                     .parse()
@@ -1952,7 +2759,7 @@ mod tests {
     #[test]
     fn test_should_skip_delivery_receipt_for_newsletter() {
         let info = MessageInfo {
-            id: "NEWSLETTER-MSG-ID".to_string(),
+            id: "NEWSLETTER-MSG-ID".into(),
             source: MessageSource {
                 chat: "120363173003902460@newsletter"
                     .parse()
@@ -1978,7 +2785,7 @@ mod tests {
         // Self-synced messages (category="peer") should get delivery receipts
         // even though is_from_me is true.  WA Web sends type="peer_msg" for these.
         let info = MessageInfo {
-            id: "PEER-MSG-ID".to_string(),
+            id: "PEER-MSG-ID".into(),
             source: MessageSource {
                 chat: "155500012345@s.whatsapp.net"
                     .parse()
@@ -2008,18 +2815,411 @@ mod tests {
                 .await
                 .expect("persistence manager should initialize"),
         );
-        let (client, _rx) = Client::new(
-            Arc::new(crate::runtime_impl::TokioRuntime),
-            pm,
-            Arc::new(crate::transport::mock::MockTransportFactory::new()),
-            Arc::new(MockHttpClient),
-            None,
-        )
-        .await;
+        let (client, _rx) = Client::builder()
+            .with_runtime_arc(Arc::new(crate::runtime_impl::TokioRuntime))
+            .with_persistence_manager(pm)
+            .with_transport_factory_arc(Arc::new(
+                crate::transport::mock::MockTransportFactory::new(),
+            ))
+            .with_http_client_arc(Arc::new(MockHttpClient))
+            .build()
+            .await
+            .expect("test client should build")
+            .into_parts();
 
         let collector = Arc::new(TestEventCollector::default());
         client.subscribe_handler(collector.clone()).detach();
         (client, collector)
+    }
+
+    #[tokio::test]
+    async fn receipt_send_errors_preserve_connection_failure() {
+        let (client, _) = setup_client_with_collector().await;
+        let chat = Jid::pn("15550001000");
+        assert!(matches!(
+            client.mark_as_read(&chat, None, &["message"]).await,
+            Err(ReceiptError::Read(crate::client::ClientError::NotConnected))
+        ));
+        assert!(matches!(
+            client.mark_as_played(&chat, None, &["message"]).await,
+            Err(ReceiptError::Played(
+                crate::client::ClientError::NotConnected
+            ))
+        ));
+    }
+
+    async fn setup_client_with_identities() -> (Arc<Client>, Arc<TestEventCollector>) {
+        let (client, collector) = setup_client_with_collector().await;
+        client
+            .persistence_manager
+            .process_command(crate::store::commands::DeviceCommand::SetId(Some(jid(
+                "5511000000001@s.whatsapp.net",
+            ))))
+            .await;
+        client
+            .persistence_manager
+            .process_command(crate::store::commands::DeviceCommand::SetLid(Some(jid(
+                "100000000000001@lid",
+            ))))
+            .await;
+        (client, collector)
+    }
+
+    /// A DM read we authored names the peer thread it belongs to, so the event
+    /// has to move there: `from` is our own account, and a read filed under it
+    /// lands on a thread with ourselves.
+    #[test]
+    fn a_read_we_authored_moves_to_the_peer_thread() {
+        let addressing = address_receipt(
+            jid("5511000000001:3@s.whatsapp.net"),
+            Some(jid("5511999990000@s.whatsapp.net")),
+            ReceiptType::Read,
+            false,
+            true,
+        );
+
+        assert_eq!(addressing.chat, jid("5511999990000@s.whatsapp.net"));
+        assert_eq!(
+            addressing.recipient,
+            Some(jid("5511999990000@s.whatsapp.net"))
+        );
+        assert!(addressing.is_from_me);
+        assert_eq!(addressing.receipt_type, ReceiptType::ReadSelf);
+    }
+
+    /// `chat` is a thread key and `recipient` is the wire value, so a device on
+    /// the attribute is dropped from one and kept on the other — the same split
+    /// `parse_message_info` makes for a message we sent.
+    #[test]
+    fn the_peer_thread_key_drops_a_device_the_recipient_keeps() {
+        let addressing = address_receipt(
+            jid("5511000000001@s.whatsapp.net"),
+            Some(jid("5511999990000:12@s.whatsapp.net")),
+            ReceiptType::Read,
+            false,
+            true,
+        );
+
+        assert_eq!(addressing.chat, jid("5511999990000@s.whatsapp.net"));
+        assert_eq!(
+            addressing.recipient,
+            Some(jid("5511999990000:12@s.whatsapp.net"))
+        );
+    }
+
+    #[test]
+    fn a_played_we_authored_becomes_a_self_play() {
+        let addressing = address_receipt(
+            jid("100000000000001:7@lid"),
+            Some(jid("200000000000002@lid")),
+            ReceiptType::Played,
+            false,
+            true,
+        );
+
+        assert_eq!(addressing.chat, jid("200000000000002@lid"));
+        assert_eq!(addressing.receipt_type, ReceiptType::PlayedSelf);
+    }
+
+    /// With read receipts turned off the primary already sends `read-self`, so
+    /// there is nothing to promote — but the thread is still ours and still has
+    /// to move to the peer before the read state is applied to it.
+    #[test]
+    fn a_read_self_we_authored_still_moves_to_the_peer_thread() {
+        let addressing = address_receipt(
+            jid("5511000000001:3@s.whatsapp.net"),
+            Some(jid("5511999990000@s.whatsapp.net")),
+            ReceiptType::ReadSelf,
+            false,
+            true,
+        );
+
+        assert_eq!(addressing.chat, jid("5511999990000@s.whatsapp.net"));
+        assert!(addressing.is_from_me);
+        assert_eq!(addressing.receipt_type, ReceiptType::ReadSelf);
+    }
+
+    /// A delivery we authored says one of our own devices received the message,
+    /// not that the peer did. Re-addressing it would put a delivered tick on the
+    /// peer's thread that no peer earned.
+    #[test]
+    fn a_delivery_we_authored_is_left_alone() {
+        let addressing = address_receipt(
+            jid("5511000000001@s.whatsapp.net"),
+            Some(jid("5511999990000@s.whatsapp.net")),
+            ReceiptType::Delivered,
+            false,
+            true,
+        );
+
+        assert_eq!(addressing.chat, jid("5511000000001@s.whatsapp.net"));
+        assert_eq!(addressing.recipient, None);
+        assert!(!addressing.is_from_me);
+        assert_eq!(addressing.receipt_type, ReceiptType::Delivered);
+    }
+
+    /// WA Web rejects a self receipt that names no peer thread. We keep the
+    /// event but must not promote it: a `ReadSelf` addressed to our own account
+    /// would advance read state on a thread that does not exist.
+    #[test]
+    fn a_read_we_authored_without_a_peer_thread_is_left_alone() {
+        let addressing = address_receipt(
+            jid("5511000000001@s.whatsapp.net"),
+            None,
+            ReceiptType::Read,
+            false,
+            true,
+        );
+
+        assert_eq!(addressing.chat, jid("5511000000001@s.whatsapp.net"));
+        assert_eq!(addressing.recipient, None);
+        assert!(!addressing.is_from_me);
+        assert_eq!(addressing.receipt_type, ReceiptType::Read);
+    }
+
+    /// A DM `recipient` is a user JID on every shape WA Web produces. If one
+    /// ever names a thread that is not a DM, it is not the peer chat this
+    /// re-addressing is for.
+    #[test]
+    fn a_read_we_authored_naming_a_non_peer_thread_is_left_alone() {
+        for not_a_peer in [
+            "120363000000000001@g.us",
+            "status@broadcast",
+            "120363000000000002@newsletter",
+        ] {
+            let addressing = address_receipt(
+                jid("5511000000001@s.whatsapp.net"),
+                Some(jid(not_a_peer)),
+                ReceiptType::Read,
+                false,
+                true,
+            );
+
+            assert_eq!(
+                addressing.chat,
+                jid("5511000000001@s.whatsapp.net"),
+                "{not_a_peer} should not be taken for a peer thread"
+            );
+            assert_eq!(addressing.receipt_type, ReceiptType::Read);
+            assert!(!addressing.is_from_me);
+        }
+    }
+
+    /// In a group the thread is already the group. WA Web's
+    /// `handleGroupSimpleReceipt` reads `recipient` as the author of the message
+    /// that was read, not as a chat, so it is not carried as a recipient either.
+    #[test]
+    fn a_group_read_we_authored_keeps_the_group_as_its_chat() {
+        let addressing = address_receipt(
+            jid("120363000000000001@g.us"),
+            Some(jid("5511999990000@s.whatsapp.net")),
+            ReceiptType::Read,
+            true,
+            true,
+        );
+
+        assert_eq!(addressing.chat, jid("120363000000000001@g.us"));
+        assert_eq!(addressing.recipient, None);
+        assert!(addressing.is_from_me);
+        assert_eq!(addressing.receipt_type, ReceiptType::ReadSelf);
+    }
+
+    /// A retry from another of our own devices carries a `recipient` too, and
+    /// `resolve_retry_chat_info` reads `chat` as the wire `from` to spot exactly
+    /// that shape. Re-addressing it here would make the retry pipeline take the
+    /// peer for the requester and re-encrypt to the wrong device.
+    #[test]
+    fn a_retry_we_authored_keeps_the_wire_from() {
+        let addressing = address_receipt(
+            jid("5511000000001:3@s.whatsapp.net"),
+            Some(jid("5511999990000@s.whatsapp.net")),
+            ReceiptType::Retry,
+            false,
+            true,
+        );
+
+        assert_eq!(addressing.chat, jid("5511000000001:3@s.whatsapp.net"));
+        assert_eq!(addressing.recipient, None);
+        assert!(!addressing.is_from_me);
+        assert_eq!(addressing.receipt_type, ReceiptType::Retry);
+    }
+
+    #[test]
+    fn a_receipt_someone_else_authored_is_untouched() {
+        let addressing = address_receipt(
+            jid("5511888880000@s.whatsapp.net"),
+            Some(jid("5511999990000@s.whatsapp.net")),
+            ReceiptType::Read,
+            false,
+            false,
+        );
+
+        assert_eq!(addressing.chat, jid("5511888880000@s.whatsapp.net"));
+        assert_eq!(addressing.recipient, None);
+        assert!(!addressing.is_from_me);
+        assert_eq!(addressing.receipt_type, ReceiptType::Read);
+    }
+
+    fn dispatched_receipts(collector: &TestEventCollector) -> Vec<Receipt> {
+        collector
+            .events()
+            .iter()
+            .filter_map(|event| match &**event {
+                Event::Receipt(receipt) => Some(receipt.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The reported shape: the primary reads a DM, the server fans its `read`
+    /// back to this companion addressed from our own account, and the chat
+    /// store only clears the badge for a self receipt.
+    #[tokio::test]
+    async fn a_primary_device_read_reaches_the_companion_as_a_self_read() {
+        let (client, collector) = setup_client_with_identities().await;
+        client
+            .handle_receipt(node_to_arc(
+                NodeBuilder::new("receipt")
+                    .attr("from", "5511000000001:3@s.whatsapp.net")
+                    .attr("recipient", "5511999990000@s.whatsapp.net")
+                    .attr("id", "READ-OWN")
+                    .attr("type", "read")
+                    .children([NodeBuilder::new("list")
+                        .children([
+                            NodeBuilder::new("item").attr("id", "READ-1").build(),
+                            NodeBuilder::new("item").attr("id", "READ-2").build(),
+                        ])
+                        .build()])
+                    .build(),
+            ))
+            .await;
+
+        let receipts = dispatched_receipts(&collector);
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].r#type, ReceiptType::ReadSelf);
+        assert_eq!(receipts[0].source.chat, jid("5511999990000@s.whatsapp.net"));
+        assert!(receipts[0].source.is_from_me);
+        // The device stays on `sender`: it names which of our devices read.
+        assert_eq!(
+            receipts[0].source.sender,
+            jid("5511000000001:3@s.whatsapp.net")
+        );
+        assert_eq!(
+            receipts[0].message_ids,
+            vec!["READ-1", "READ-2", "READ-OWN"]
+        );
+    }
+
+    /// The same fan-out addressed from our own LID, which is how a LID-migrated
+    /// account sees it: `is_own_jid` has to match on that identity as well as
+    /// the PN, or the classification only ever works for half the accounts.
+    #[tokio::test]
+    async fn a_primary_device_read_from_our_own_lid_is_recognized() {
+        let (client, collector) = setup_client_with_identities().await;
+        client
+            .handle_receipt(node_to_arc(
+                NodeBuilder::new("receipt")
+                    .attr("from", "100000000000001:2@lid")
+                    .attr("recipient", "200000000000002@lid")
+                    .attr("id", "READ-OWN-LID")
+                    .attr("type", "read")
+                    .build(),
+            ))
+            .await;
+
+        let receipts = dispatched_receipts(&collector);
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].r#type, ReceiptType::ReadSelf);
+        assert_eq!(receipts[0].source.chat, jid("200000000000002@lid"));
+        assert!(receipts[0].source.is_from_me);
+    }
+
+    /// In a group the author is the `participant`, so the `from` check alone
+    /// would never see it.
+    #[tokio::test]
+    async fn a_group_read_from_our_own_participant_is_a_self_read() {
+        let (client, collector) = setup_client_with_identities().await;
+        client
+            .handle_receipt(node_to_arc(
+                NodeBuilder::new("receipt")
+                    .attr("from", "120363000000000001@g.us")
+                    .attr("participant", "100000000000001:2@lid")
+                    .attr("recipient", "200000000000002@lid")
+                    .attr("id", "READ-OWN-GROUP")
+                    .attr("type", "read")
+                    .build(),
+            ))
+            .await;
+
+        let receipts = dispatched_receipts(&collector);
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].r#type, ReceiptType::ReadSelf);
+        assert_eq!(receipts[0].source.chat, jid("120363000000000001@g.us"));
+        assert!(receipts[0].source.is_from_me);
+    }
+
+    /// An ordinary peer read keeps every field it had before this classification
+    /// existed, `recipient` attribute or not.
+    #[tokio::test]
+    async fn a_peer_read_is_dispatched_unchanged() {
+        let (client, collector) = setup_client_with_identities().await;
+        client
+            .handle_receipt(node_to_arc(
+                NodeBuilder::new("receipt")
+                    .attr("from", "5511888880000@s.whatsapp.net")
+                    .attr("recipient", "5511999990000@s.whatsapp.net")
+                    .attr("id", "PEER-READ")
+                    .attr("type", "read")
+                    .build(),
+            ))
+            .await;
+
+        let receipts = dispatched_receipts(&collector);
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].r#type, ReceiptType::Read);
+        assert_eq!(receipts[0].source.chat, jid("5511888880000@s.whatsapp.net"));
+        assert!(!receipts[0].source.is_from_me);
+        assert_eq!(receipts[0].source.recipient, None);
+    }
+
+    /// Aggregated receipts stay untouched: WA Web only ever aggregates group and
+    /// broadcast acks, and each `<user>` names a different peer, so no single
+    /// stanza-level `recipient` could re-address them.
+    #[tokio::test]
+    async fn an_aggregated_receipt_is_never_classified_as_ours() {
+        let (client, collector) = setup_client_with_identities().await;
+        client
+            .handle_receipt(node_to_arc(
+                NodeBuilder::new("receipt")
+                    .attr("from", "5511000000001@s.whatsapp.net")
+                    .attr("recipient", "5511999990000@s.whatsapp.net")
+                    .attr("id", "AGG-STANZA")
+                    .attr("type", "read")
+                    .children([NodeBuilder::new("participants")
+                        .attr("message_id", "AGG-MESSAGE")
+                        .children([
+                            NodeBuilder::new("user")
+                                .attr("jid", "5511999990000@s.whatsapp.net")
+                                .build(),
+                            NodeBuilder::new("user")
+                                .attr("jid", "5511888880000@s.whatsapp.net")
+                                .attr("type", "played")
+                                .build(),
+                        ])
+                        .build()])
+                    .build(),
+            ))
+            .await;
+
+        let receipts = dispatched_receipts(&collector);
+        assert_eq!(receipts.len(), 2);
+        assert_eq!(receipts[0].r#type, ReceiptType::Read);
+        assert_eq!(receipts[1].r#type, ReceiptType::Played);
+        for receipt in receipts {
+            assert_eq!(receipt.source.chat, jid("5511000000001@s.whatsapp.net"));
+            assert!(!receipt.source.is_from_me);
+            assert_eq!(receipt.message_ids, vec!["AGG-MESSAGE"]);
+        }
     }
 
     /// Verify that enc_rekey_retry receipt is dispatched as a Receipt event
@@ -2071,6 +3271,58 @@ mod tests {
         assert_eq!(receipt_events[0].message_ids, vec!["3EB0AABBCCDD"]);
     }
 
+    /// The ordinary listless delivery receipt: its stanza id is the single
+    /// entry in `message_ids`, and the id string is moved into that vector
+    /// rather than copied into it.
+    #[tokio::test]
+    async fn simple_delivery_receipt_carries_only_its_stanza_id() {
+        let (client, collector) = setup_client_with_collector().await;
+
+        let node = node_to_arc(
+            NodeBuilder::new("receipt")
+                .attr("from", "5511999999999@s.whatsapp.net")
+                .attr("id", "3EB0A1B2C3D4E5F60718")
+                .attr("t", "1758000000")
+                .build(),
+        );
+        client.handle_receipt(node).await;
+
+        let events = collector.events();
+        let receipts: Vec<_> = events
+            .iter()
+            .filter_map(|e| match &**e {
+                Event::Receipt(r) => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(receipts.len(), 1, "one receipt event");
+        assert_eq!(receipts[0].message_ids, vec!["3EB0A1B2C3D4E5F60718"]);
+        assert_eq!(receipts[0].r#type, ReceiptType::Delivered);
+    }
+
+    /// Failure shape: a receipt with no `id` is still dropped without an event,
+    /// which is what the id string being consumed downstream must not change.
+    #[tokio::test]
+    async fn receipt_without_an_id_dispatches_nothing() {
+        let (client, collector) = setup_client_with_collector().await;
+
+        let node = node_to_arc(
+            NodeBuilder::new("receipt")
+                .attr("from", "5511999999999@s.whatsapp.net")
+                .attr("t", "1758000000")
+                .build(),
+        );
+        client.handle_receipt(node).await;
+
+        assert!(
+            !collector
+                .events()
+                .iter()
+                .any(|e| matches!(&**e, Event::Receipt(_))),
+            "an id-less receipt must not reach consumers"
+        );
+    }
+
     /// Verify that enc_rekey_retry without <enc_rekey> child still dispatches
     /// the Receipt event (graceful degradation, no crash).
     #[tokio::test]
@@ -2109,7 +3361,7 @@ mod tests {
     fn test_should_skip_non_peer_self_messages() {
         // Normal self messages (no category) should still be skipped.
         let info = MessageInfo {
-            id: "SELF-MSG-ID".to_string(),
+            id: "SELF-MSG-ID".into(),
             source: MessageSource {
                 chat: "155500012345@s.whatsapp.net"
                     .parse()
@@ -2258,6 +3510,214 @@ mod tests {
             "15557654321",
             "simple receipt must thread receipt-level participant_pn into sender_alt"
         );
+    }
+
+    #[tokio::test]
+    async fn status_receipt_names_actor_and_keeps_post_author_separate() {
+        for (participant, own, kind, normalized) in [
+            ("100000000000002@lid", false, "read", ReceiptType::Read),
+            (
+                "15550000002@s.whatsapp.net",
+                false,
+                "read",
+                ReceiptType::Read,
+            ),
+            ("100000000000001:2@lid", true, "read", ReceiptType::ReadSelf),
+            (
+                "5511000000001:2@s.whatsapp.net",
+                true,
+                "played",
+                ReceiptType::PlayedSelf,
+            ),
+            (
+                "100000000000001@lid",
+                true,
+                "delivery",
+                ReceiptType::Delivered,
+            ),
+        ] {
+            let (client, collector) = setup_client_with_identities().await;
+            client
+                .handle_receipt(node_to_arc(
+                    NodeBuilder::new("receipt")
+                        .attr("id", "STATUS-ACTOR")
+                        .attr("from", "status@broadcast")
+                        .attr("type", kind)
+                        .attr("participant", participant)
+                        .attr(
+                            "participant_pn",
+                            if own {
+                                "5511000000001@s.whatsapp.net"
+                            } else {
+                                "15550000002@s.whatsapp.net"
+                            },
+                        )
+                        .attr("participant_username", "synthetic_user")
+                        .attr("recipient", "100000000000003@lid")
+                        .attr("t", "1700000000")
+                        .build(),
+                ))
+                .await;
+            let events = collector.events();
+            let receipt = events
+                .iter()
+                .find_map(|e| match &**e {
+                    Event::Receipt(r) => Some(r),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(receipt.source.chat, jid("status@broadcast"));
+            assert_eq!(receipt.source.sender, jid(participant));
+            assert_eq!(receipt.source.is_from_me, own);
+            assert_eq!(receipt.source.recipient, Some(jid("100000000000003@lid")));
+            assert_eq!(receipt.r#type, normalized);
+            assert_eq!(
+                receipt.source.sender_alt.is_some(),
+                participant.contains("@lid")
+            );
+            assert!(
+                client
+                    .lid_pn_cache
+                    .get_phone_number("100000000000002")
+                    .await
+                    .is_none(),
+                "receipt identity does not add a learning policy"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn status_receipt_missing_or_invalid_identity_never_binds_an_alias() {
+        for (participant, pn, recipient, has_actor, has_alias) in [
+            (None, Some("15550000002@s.whatsapp.net"), None, false, false),
+            (
+                Some("invalid"),
+                Some("15550000002@s.whatsapp.net"),
+                None,
+                false,
+                false,
+            ),
+            (
+                Some("120363000000001@g.us"),
+                Some("15550000002@s.whatsapp.net"),
+                None,
+                false,
+                false,
+            ),
+            (Some("100000000000002@lid"), None, None, true, false),
+            (
+                Some("100000000000002@lid"),
+                Some("invalid"),
+                None,
+                true,
+                false,
+            ),
+            (
+                Some("100000000000002@lid"),
+                Some("100000000000004@lid"),
+                Some("status@broadcast"),
+                true,
+                false,
+            ),
+            (
+                Some("100000000000002@lid"),
+                Some("@s.whatsapp.net"),
+                Some("invalid"),
+                true,
+                false,
+            ),
+            (
+                Some("100000000000002@lid"),
+                Some("15550000002@s.whatsapp.net"),
+                None,
+                true,
+                true,
+            ),
+        ] {
+            let (client, collector) = setup_client_with_collector().await;
+            let mut node = NodeBuilder::new("receipt")
+                .attr("id", "STATUS-OPTIONAL")
+                .attr("from", "status@broadcast")
+                .attr("type", "read")
+                .attr("t", "1700000000");
+            if let Some(p) = participant {
+                node = node.attr("participant", p);
+            }
+            if let Some(p) = pn {
+                node = node.attr("participant_pn", p);
+            }
+            if let Some(p) = recipient {
+                node = node.attr("recipient", p);
+            }
+            client.handle_receipt(node_to_arc(node.build())).await;
+            let events = collector.events();
+            let receipt = events
+                .iter()
+                .find_map(|e| match &**e {
+                    Event::Receipt(r) => Some(r),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(
+                receipt.source.sender,
+                if has_actor {
+                    jid(participant.unwrap())
+                } else {
+                    jid("status@broadcast")
+                }
+            );
+            assert_eq!(receipt.source.sender_alt.is_some(), has_alias);
+            assert!(receipt.source.recipient.is_none());
+            assert!(!receipt.source.is_from_me);
+        }
+    }
+
+    #[tokio::test]
+    async fn status_receipt_aggregate_classifies_each_actor_without_stanza_recipient() {
+        let (client, collector) = setup_client_with_identities().await;
+        client
+            .handle_receipt(node_to_arc(
+                NodeBuilder::new("receipt")
+                    .attr("from", "status@broadcast")
+                    .attr("id", "STATUS-AGG")
+                    .attr("recipient", "100000000000099@lid")
+                    .attr("t", "1700000000")
+                    .children([NodeBuilder::new("participants")
+                        .attr("message_id", "STATUS-POST")
+                        .children(["100000000000001@lid", "100000000000002@lid"].map(|p| {
+                            NodeBuilder::new("user")
+                                .attr("jid", p)
+                                .attr("type", "read")
+                                .attr("t", "1700000001")
+                                .build()
+                        }))
+                        .build()])
+                    .build(),
+            ))
+            .await;
+        let events = collector.events();
+        let receipts: Vec<_> = events
+            .iter()
+            .filter_map(|e| match &**e {
+                Event::Receipt(r) => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(receipts.len(), 2);
+        for (r, own) in receipts.iter().zip([true, false]) {
+            assert_eq!(r.source.chat, jid("status@broadcast"));
+            assert_eq!(r.source.is_from_me, own);
+            assert_eq!(
+                r.r#type,
+                if own {
+                    ReceiptType::ReadSelf
+                } else {
+                    ReceiptType::Read
+                }
+            );
+            assert!(r.source.recipient.is_none());
+            assert!(r.source.sender_alt.is_none());
+        }
     }
 
     #[tokio::test]
@@ -2531,7 +3991,9 @@ mod tests {
 
     #[test]
     fn played_receipt_newsletter_is_played_self() {
-        let node = build_played_receipt_node(&jid("123@newsletter"), None, &["M1"], "100", false);
+        let chat = jid("123@newsletter");
+        let self_only = ReceiptVisibility::AccountPrivacy.self_only(&chat, false);
+        let node = build_played_receipt_node(&chat, None, &["M1"], "100", self_only);
         assert_eq!(
             node.attrs.get("type").map(|v| v.as_str()).as_deref(),
             Some("played-self")
@@ -2603,7 +4065,7 @@ mod tests {
     }
 
     #[test]
-    fn read_receipt_dm_is_read_without_context() {
+    fn read_receipt_dm_is_read_without_class() {
         let node = build_read_receipt_node(
             &jid("456@s.whatsapp.net"),
             None,
@@ -2616,14 +4078,15 @@ mod tests {
             node.attrs.get("type").map(|v| v.as_str()).as_deref(),
             Some("read")
         );
-        assert!(node.attrs.get("context").is_none());
+        assert!(node.attrs.get("class").is_none());
         assert!(node.attrs.get("peer_participant_pn").is_none());
     }
 
     #[test]
     fn read_receipt_newsletter_is_read_self() {
-        let node =
-            build_read_receipt_node(&jid("123@newsletter"), None, &["M1"], "100", None, false);
+        let chat = jid("123@newsletter");
+        let self_only = ReceiptVisibility::AccountPrivacy.self_only(&chat, false);
+        let node = build_read_receipt_node(&chat, None, &["M1"], "100", None, self_only);
         assert_eq!(
             node.attrs.get("type").map(|v| v.as_str()).as_deref(),
             Some("read-self")
@@ -2631,7 +4094,7 @@ mod tests {
     }
 
     #[test]
-    fn read_receipt_status_carries_context_and_peer_pn() {
+    fn read_receipt_status_carries_class_and_peer_pn() {
         let pn = jid("559980000001@s.whatsapp.net");
         let node = build_read_receipt_node(
             &jid("status@broadcast"),
@@ -2646,8 +4109,12 @@ mod tests {
             Some("read")
         );
         assert_eq!(
-            node.attrs.get("context").map(|v| v.as_str()).as_deref(),
+            node.attrs.get("class").map(|v| v.as_str()).as_deref(),
             Some("status")
+        );
+        assert!(
+            node.attrs.get("context").is_none(),
+            "the marker moved to `class`; emitting both would let the old attr survive"
         );
         assert_eq!(
             node.attrs
@@ -2660,9 +4127,257 @@ mod tests {
 
     fn offline_info(id: &str, chat: &str, sender: &str, is_group: bool) -> Arc<MessageInfo> {
         let mut info = info_with(chat, sender, is_group);
-        info.id = id.to_string();
+        info.id = id.into();
         info.is_offline = true;
         Arc::new(info)
+    }
+
+    /// Counterfactual for issue #1619: changing only the offline path must not
+    /// turn the live peer receipts' original ids into aggregate list items.
+    #[tokio::test]
+    async fn offline_peer_receipts_are_sent_individually() {
+        let (client, transport) = crate::test_utils::create_iq_test_client().await;
+        let infos: Vec<_> = ["PEER_A", "PEER_B", "PEER_C"]
+            .into_iter()
+            .map(|id| {
+                let mut info = info_with("99000000000001@lid", "99000000000001:7@lid", false);
+                info.id = id.into();
+                info.category = MessageCategory::Peer;
+                info.source.is_from_me = true;
+                info.source.recipient = Some(jid("99000000000002:9@lid"));
+                Arc::new(info)
+            })
+            .collect();
+
+        // Proven wire control: the live receipt worker sends all three ids
+        // individually, with no additional transport ack.
+        for info in &infos {
+            client.ack_received_message(info);
+        }
+        crate::test_utils::wait_for_outbound_tasks(&client).await;
+        let live = crate::test_utils::decrypt_wire_frames(&transport.sent(), &[0; 32]);
+        assert_eq!(live.len(), 3);
+
+        client.inbound_commit_batch.reset();
+        client.swap_message_semaphore(1);
+        for info in &infos {
+            let mut offline = (**info).clone();
+            offline.is_offline = true;
+            client.ack_received_message(&Arc::new(offline));
+        }
+        assert_eq!(client.offline_receipt_buffer.lock().unwrap().len(), 3);
+        crate::test_utils::wait_for_outbound_tasks(&client).await;
+        assert_eq!(
+            transport.sent().len(),
+            3,
+            "no early peer bypass of the buffer"
+        );
+
+        // A failed durable flush cannot release even these already-processed
+        // messages' receipts; the successful retry drains the actual buffer.
+        client
+            .inbound_commit_batch
+            .fail_flushes
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert!(
+            !client
+                .flush_inbound_commits_under_permit(false, None, None)
+                .await
+        );
+        assert_eq!(client.offline_receipt_buffer.lock().unwrap().len(), 3);
+        assert_eq!(transport.sent().len(), 3);
+        client
+            .inbound_commit_batch
+            .fail_flushes
+            .store(false, std::sync::atomic::Ordering::Release);
+        assert!(
+            client
+                .flush_inbound_commits_under_permit(true, None, None)
+                .await
+        );
+        assert_eq!(
+            client.outbound_flush.pending(),
+            1,
+            "one tracked flush owns the batch"
+        );
+        crate::test_utils::wait_for_outbound_tasks(&client).await;
+        assert_eq!(client.outbound_flush.pending(), 0);
+        assert_eq!(client.offline_receipt_buffer.lock().unwrap().capacity(), 0);
+
+        let frames = crate::test_utils::decrypt_wire_frames(&transport.sent(), &[0; 32]);
+        assert_eq!(
+            frames.len(),
+            6,
+            "offline peers A/B/C each need their own receipt"
+        );
+        for (frame, id) in frames
+            .iter()
+            .zip(["PEER_A", "PEER_B", "PEER_C"].into_iter().cycle())
+        {
+            let node = wacore_binary::marshal::unmarshal_packed_ref(frame).unwrap();
+            assert_eq!(node.tag.as_ref(), "receipt", "no extra transport ack");
+            assert_eq!(node.get_attr("id").unwrap().as_str(), id);
+            assert_eq!(node.get_attr("type").unwrap().as_str(), "peer_msg");
+            assert_eq!(
+                node.get_attr("to").unwrap().as_str(),
+                "99000000000001:7@lid"
+            );
+            assert!(node.get_attr("recipient").is_none());
+            assert!(node.get_attr("participant").is_none());
+            assert!(
+                node.get_attr("t").is_none(),
+                "individual receipt convention"
+            );
+            assert!(node.children().is_none(), "no aggregate list");
+        }
+    }
+
+    #[tokio::test]
+    async fn mixed_offline_receipts_keep_routing_and_aggregation_through_shutdown() {
+        let (client, transport) = crate::test_utils::create_iq_test_client().await;
+        client.set_force_active_delivery_receipts(true);
+        client.inbound_commit_batch.reset();
+        client.swap_message_semaphore(1);
+        let own = "99000000000001:7@lid";
+        let chat = "99000000000001@lid";
+        let mut peer_a = (*offline_info("PEER_A", chat, own, false)).clone();
+        peer_a.category = MessageCategory::Peer;
+        peer_a.source.is_from_me = true;
+        peer_a.source.recipient = Some(jid("99000000000002:9@lid"));
+        let mut peer_b = peer_a.clone();
+        peer_b.id = "PEER_B".into();
+        let mut peer_c = peer_a.clone();
+        peer_c.id = "PEER_C".into();
+        peer_c.source.chat = jid("120363000000000081@g.us");
+        peer_c.source.is_group = true;
+        let mut fanout = peer_a.clone();
+        fanout.id = "FANOUT_A".into();
+        fanout.category = MessageCategory::Empty;
+        let mut fanout_b = fanout.clone();
+        fanout_b.id = "FANOUT_B".into();
+        let mut other_recipient = fanout.clone();
+        other_recipient.id = "FANOUT_C".into();
+        other_recipient.source.recipient = Some(jid("99000000000003:11@lid"));
+        for info in [
+            offline_info("NORMAL_A", chat, own, false),
+            Arc::new(peer_a),
+            offline_info("NORMAL_B", chat, own, false),
+            Arc::new(peer_b),
+            Arc::new(peer_c),
+            offline_info("NORMAL_C", chat, own, false),
+            Arc::new(fanout),
+            Arc::new(fanout_b),
+            Arc::new(other_recipient),
+        ] {
+            client.ack_received_message(&info);
+        }
+        assert_eq!(client.offline_receipt_buffer.lock().unwrap().len(), 9);
+        assert!(transport.sent().is_empty());
+        let report = client.shutdown().await;
+        assert_eq!(report.inbound, crate::flush_scope::DrainOutcome::Completed);
+        assert_eq!(report.outbound, crate::flush_scope::DrainOutcome::Completed);
+        assert!(report.device.is_ok());
+        assert_eq!(client.outbound_flush.pending(), 0);
+        let frames = crate::test_utils::decrypt_wire_frames(&transport.sent(), &[0; 32]);
+        let nodes: Vec<_> = frames
+            .iter()
+            .map(|frame| wacore_binary::marshal::unmarshal_packed_ref(frame).unwrap())
+            .collect();
+        assert_eq!(nodes.len(), 6);
+        assert!(nodes.iter().all(|node| node.tag.as_ref() == "receipt"));
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|node| node.get_attr("id").unwrap().as_str())
+                .collect::<Vec<_>>(),
+            [
+                "NORMAL_A", "PEER_A", "PEER_B", "PEER_C", "FANOUT_A", "FANOUT_C"
+            ]
+        );
+        let list_ids = |index: usize| {
+            nodes[index]
+                .get_optional_child("list")
+                .unwrap()
+                .children()
+                .unwrap()
+                .iter()
+                .map(|item| item.get_attr("id").unwrap().as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(list_ids(0), ["NORMAL_B", "NORMAL_C"]);
+        assert!(nodes[0].get_attr("type").is_none());
+        assert_eq!(list_ids(4), ["FANOUT_B"]);
+        let timestamp = nodes[0].get_attr("t").unwrap().as_str();
+        assert!(timestamp.parse::<i64>().is_ok());
+        for (index, recipient) in [(4, "99000000000002@lid"), (5, "99000000000003@lid")] {
+            assert_eq!(nodes[index].get_attr("to").unwrap().as_str(), own);
+            assert_eq!(nodes[index].get_attr("type").unwrap().as_str(), "sender");
+            assert_eq!(
+                nodes[index].get_attr("recipient").unwrap().as_str(),
+                recipient
+            );
+            assert_eq!(nodes[index].get_attr("t").unwrap().as_str(), timestamp);
+        }
+        for node in &nodes[1..4] {
+            assert_eq!(node.get_attr("type").unwrap().as_str(), "peer_msg");
+            assert!(node.children().is_none());
+            assert!(node.get_attr("t").is_none());
+            assert!(node.get_attr("recipient").is_none());
+        }
+        assert_eq!(nodes[1].get_attr("to").unwrap().as_str(), own);
+        assert_eq!(nodes[2].get_attr("to").unwrap().as_str(), own);
+        assert!(nodes[1].get_attr("participant").is_none());
+        assert_eq!(
+            nodes[3].get_attr("to").unwrap().as_str(),
+            "120363000000000081@g.us"
+        );
+        assert_eq!(nodes[3].get_attr("participant").unwrap().as_str(), own);
+    }
+
+    #[tokio::test]
+    async fn offline_peer_receipts_drop_on_closed_scope_and_reset() {
+        let (client, transport) = crate::test_utils::create_iq_test_client().await;
+        client.inbound_commit_batch.reset();
+        let mut info = (*offline_info(
+            "OLD_PEER",
+            "99000000000001@lid",
+            "99000000000001:7@lid",
+            false,
+        ))
+        .clone();
+        info.category = MessageCategory::Peer;
+        client.ack_received_message(&Arc::new(info.clone()));
+        client.outbound_flush.close();
+        client.flush_offline_receipts();
+        crate::test_utils::wait_for_outbound_tasks(&client).await;
+        assert!(transport.sent().is_empty());
+        assert_eq!(client.outbound_flush.pending(), 0);
+        assert_eq!(client.offline_receipt_buffer.lock().unwrap().capacity(), 0);
+
+        client.ack_received_message(&Arc::new(info.clone()));
+        assert_eq!(client.offline_receipt_buffer.lock().unwrap().len(), 1);
+        client.clear_offline_receipt_buffer();
+        client.inbound_commit_batch.reset();
+        client.outbound_flush.reopen();
+        info.id = "NEW_PEER".into();
+        client.ack_received_message(&Arc::new(info));
+        assert!(
+            client
+                .flush_inbound_commits_under_permit(true, None, None)
+                .await
+        );
+        crate::test_utils::wait_for_outbound_tasks(&client).await;
+        let frames = crate::test_utils::decrypt_wire_frames(&transport.sent(), &[0; 32]);
+        assert_eq!(
+            frames.len(),
+            1,
+            "no stale receipt leaks into the next offline window"
+        );
+        let node = wacore_binary::marshal::unmarshal_packed_ref(&frames[0]).unwrap();
+        assert_eq!(node.tag.as_ref(), "receipt");
+        assert_eq!(node.get_attr("id").unwrap().as_str(), "NEW_PEER");
+        assert_eq!(node.get_attr("type").unwrap().as_str(), "peer_msg");
+        assert!(node.children().is_none());
     }
 
     #[test]
@@ -2673,9 +4388,11 @@ mod tests {
             "5511999990000@s.whatsapp.net",
             false,
         );
-        peer.id = "M6".to_string();
+        peer.id = "M6".into();
         peer.source.is_from_me = true;
         peer.category = MessageCategory::Peer;
+        let mut peer2 = peer.clone();
+        peer2.id = "M7".into();
 
         let infos = vec![
             offline_info(
@@ -2694,17 +4411,22 @@ mod tests {
             offline_info("M4", group_chat, "5511888880000@s.whatsapp.net", true),
             offline_info("M5", group_chat, "5511777770000@s.whatsapp.net", true),
             Arc::new(peer),
+            Arc::new(peer2),
         ];
 
         let groups = group_delivery_receipts(&infos, true);
 
-        // DM sender, group author A, group author B, and the peer-typed DM
-        // must each get their own stanza; same (chat, author, type) coalesce.
-        assert_eq!(groups.len(), 4);
+        // Ordinary DM/group receipts coalesce, but even peers with identical
+        // receipt attrs must retain separate original ids (the old singleton
+        // peer fixture masked this distinction).
+        assert_eq!(groups.len(), 5);
         assert_eq!(groups[0].ids, vec!["M1", "M2"]);
         assert_eq!(groups[1].ids, vec!["M3", "M4"]);
         assert_eq!(groups[2].ids, vec!["M5"]);
-        assert_eq!(groups[3].ids, vec!["M6"]);
+        assert_eq!(groups[3].rep.id, "M6");
+        assert_eq!(groups[4].rep.id, "M7");
+        assert!(groups[3].ids.is_empty());
+        assert!(groups[4].ids.is_empty());
         assert_eq!(
             delivery_receipt_type(groups[3].rep, true),
             Some("peer_msg"),
@@ -2770,7 +4492,8 @@ mod tests {
         // The shape must round-trip through our own ingest parser (the same
         // form WA Web sends us): list items first, stanza id appended last.
         let owned = node_to_arc(node.clone());
-        let parsed = wacore::stanza::receipt::collect_simple_message_ids(owned.get(), "M1", false);
+        let parsed =
+            wacore::stanza::receipt::collect_simple_message_ids(owned.get(), "M1".into(), false);
         assert_eq!(
             parsed,
             vec!["M2".to_string(), "M3".to_string(), "M1".to_string()]
@@ -2810,6 +4533,152 @@ mod tests {
         );
     }
 
+    #[test]
+    fn aggregate_delivery_receipts_handle_no_messages() {
+        assert!(group_delivery_receipts(&[], true).is_empty());
+    }
+
+    /// Pre-sizing the id vectors must not disturb what the grouping produces:
+    /// groups still come out in first-appearance order and each keeps its ids
+    /// in arrival order, at a batch size where the old code reallocated its
+    /// way up instead of allocating once.
+    #[test]
+    fn aggregate_delivery_receipts_keep_order_over_a_large_batch() {
+        let chats = [
+            "5511999990000@s.whatsapp.net",
+            "5511888880000@s.whatsapp.net",
+            "5511777770000@s.whatsapp.net",
+        ];
+        let infos: Vec<Arc<MessageInfo>> = (0..900)
+            .map(|i| {
+                let chat = chats[i % 3];
+                offline_info(&format!("M{i:04}"), chat, chat, false)
+            })
+            .collect();
+
+        let groups = group_delivery_receipts(&infos, true);
+
+        assert_eq!(groups.len(), 3);
+        for (offset, group) in groups.iter().enumerate() {
+            let expected: Vec<String> = (0..300)
+                .map(|n| format!("M{:04}", n * 3 + offset))
+                .collect();
+            assert_eq!(group.ids, expected);
+            assert_eq!(group.rep.id, expected[0]);
+        }
+    }
+
+    /// The shape this grouping is sized for: a backlog of many messages over
+    /// few chats must cost a handful of allocations, not one realloc per id.
+    #[test]
+    fn grouping_a_backlog_allocates_a_constant_number_of_blocks() {
+        let infos: Vec<Arc<MessageInfo>> = (0..1024)
+            .map(|i| {
+                let chat = format!("55119999{:05}@s.whatsapp.net", i % 8);
+                offline_info(&format!("M{i:05}"), &chat, &chat, false)
+            })
+            .collect();
+
+        // Slot list, group vec, one id vec per group, index map growth: 15.
+        let allocs = crate::test_alloc::min_allocs(16, || group_delivery_receipts(&infos, true));
+        assert!(
+            allocs <= 16,
+            "grouping 1024 messages over 8 chats took {allocs} allocations"
+        );
+    }
+
+    #[test]
+    fn grouping_peers_does_not_allocate_per_message_id_vectors() {
+        let infos: Vec<Arc<MessageInfo>> = (0..64)
+            .map(|i| {
+                let mut info = info_with("99000000000001@lid", "99000000000001:7@lid", false);
+                info.id = format!("PEER_{i:03}").into();
+                info.is_offline = true;
+                info.category = MessageCategory::Peer;
+                Arc::new(info)
+            })
+            .collect();
+        // Slots, growing heads and final groups, not an id allocation per
+        // peer: the original id already lives in each representative.
+        let allocs = crate::test_alloc::min_allocs(12, || group_delivery_receipts(&infos, true));
+        assert!(allocs <= 12, "grouping 64 peers took {allocs} allocations");
+        let groups = group_delivery_receipts(&infos, true);
+        assert_eq!(groups.len(), infos.len());
+        for (group, info) in groups.iter().zip(&infos) {
+            assert_eq!(group.rep.id, info.id);
+            assert!(group.ids.is_empty());
+        }
+    }
+
+    /// The opposite shape: every message lands in its own group, so no id
+    /// vector holds more than the single entry it was sized for.
+    #[test]
+    fn aggregate_delivery_receipts_handle_all_distinct_groups() {
+        let infos: Vec<Arc<MessageInfo>> = (0..64)
+            .map(|i| {
+                let chat = format!("55119999{i:05}@s.whatsapp.net");
+                offline_info(&format!("M{i:03}"), &chat, &chat, false)
+            })
+            .collect();
+
+        let groups = group_delivery_receipts(&infos, true);
+
+        assert_eq!(groups.len(), 64);
+        for (i, group) in groups.iter().enumerate() {
+            assert_eq!(group.ids, vec![format!("M{i:03}")]);
+        }
+    }
+
+    /// `agent_docs/observability.md` makes reporting every retained collection
+    /// the rule, and this is the drain's largest transient after the commit
+    /// batch itself. Empty must read as zero, not as absent.
+    #[tokio::test]
+    async fn memory_report_accounts_for_the_offline_receipt_buffer() {
+        // Built like `offline_receipt_buffer_protocol`'s client, not through the
+        // test helper: a fresh client is in drain mode, which is what makes an
+        // offline message buffer instead of acking 1:1.
+        let pm = Arc::new(
+            PersistenceManager::new(crate::test_utils::create_test_backend().await)
+                .await
+                .expect("persistence manager should initialize"),
+        );
+        let (client, _rx) = Client::builder()
+            .with_runtime_arc(Arc::new(crate::runtime_impl::TokioRuntime))
+            .with_persistence_manager(pm)
+            .with_transport_factory_arc(Arc::new(
+                crate::transport::mock::MockTransportFactory::new(),
+            ))
+            .with_http_client_arc(Arc::new(MockHttpClient))
+            .build()
+            .await
+            .expect("test client should build")
+            .into_parts();
+
+        assert_eq!(
+            client.memory_report().await.offline_receipt_buffer.entries,
+            0
+        );
+
+        let peer = "19045550180@s.whatsapp.net";
+        for id in ["OFFR1", "OFFR2", "OFFR3"] {
+            client.ack_received_message(&offline_info(id, peer, peer, false));
+        }
+
+        let reported = client.memory_report().await.offline_receipt_buffer;
+        assert_eq!(reported.entries, 3);
+        assert!(
+            reported.bytes >= 3 * size_of::<MessageInfo>() as u64,
+            "each buffered MessageInfo must be charged, got {} B",
+            reported.bytes,
+        );
+
+        client.clear_offline_receipt_buffer();
+        assert_eq!(
+            client.memory_report().await.offline_receipt_buffer.entries,
+            0
+        );
+    }
+
     #[tokio::test]
     async fn offline_receipt_buffer_protocol() {
         let backend = crate::test_utils::create_test_backend().await;
@@ -2818,14 +4687,17 @@ mod tests {
                 .await
                 .expect("persistence manager should initialize"),
         );
-        let (client, _rx) = Client::new(
-            Arc::new(crate::runtime_impl::TokioRuntime),
-            pm,
-            Arc::new(crate::transport::mock::MockTransportFactory::new()),
-            Arc::new(MockHttpClient),
-            None,
-        )
-        .await;
+        let (client, _rx) = Client::builder()
+            .with_runtime_arc(Arc::new(crate::runtime_impl::TokioRuntime))
+            .with_persistence_manager(pm)
+            .with_transport_factory_arc(Arc::new(
+                crate::transport::mock::MockTransportFactory::new(),
+            ))
+            .with_http_client_arc(Arc::new(MockHttpClient))
+            .build()
+            .await
+            .expect("test client should build")
+            .into_parts();
 
         // Offline messages buffer instead of sending 1:1.
         let info = offline_info(
@@ -2853,7 +4725,7 @@ mod tests {
             "5511999990000@s.whatsapp.net",
             false,
         );
-        live.id = "LIVE1".to_string();
+        live.id = "LIVE1".into();
         client.ack_received_message(&Arc::new(live));
         assert_eq!(
             client.offline_receipt_buffer.lock().expect("buffer").len(),
@@ -2914,6 +4786,11 @@ mod tests {
         client
             .offline_sync_completed
             .store(false, std::sync::atomic::Ordering::Release);
+        assert!(
+            !client.try_buffer_offline_receipt(&late),
+            "a completed drain must not buffer while its completion event is still pending"
+        );
+        client.inbound_commit_batch.reset();
         let straggler = offline_info(
             "OFF4",
             "5511999990000@s.whatsapp.net",

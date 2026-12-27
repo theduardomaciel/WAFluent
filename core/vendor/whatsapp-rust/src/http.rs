@@ -1,4 +1,4 @@
-pub use wacore::net::{HttpClient, HttpRequest, HttpResponse};
+pub use wacore::net::{HttpClient, HttpError, HttpRequest, HttpResponse};
 
 /// An HTTP exchange that completed, carrying the status the client refused it
 /// on.
@@ -7,7 +7,7 @@ pub use wacore::net::{HttpClient, HttpRequest, HttpResponse};
 /// recovers the status by type — [`ErrorChainExt::http_status`] — instead of
 /// parsing a message. The same role
 /// [`wacore::request::ServerErrorCode`] plays for IQ rejections, and embedded
-/// the same way: `anyhow::Error::new(HttpStatusError { .. }).context(..)`.
+/// as a typed source of the operation error.
 ///
 /// Deliberately a different question from an IQ `code`. A CDN refusing a byte
 /// range and the chat server refusing a stanza are different layers with
@@ -25,20 +25,14 @@ pub struct HttpStatusError {
     pub status: u16,
 }
 
-impl HttpStatusError {
-    /// Wraps `context` around this status so the message reads as the operation
-    /// that failed while the status stays recoverable underneath it.
-    pub(crate) fn into_error(self, context: String) -> anyhow::Error {
-        anyhow::Error::new(self).context(context)
-    }
-}
-
 pub(crate) const HTTP_STATUS_OK: u16 = 200;
 pub(crate) const HTTP_STATUS_REDIRECTION_START: u16 = 300;
 pub(crate) const HTTP_STATUS_UNAUTHORIZED: u16 = 401;
 pub(crate) const HTTP_STATUS_FORBIDDEN: u16 = 403;
 pub(crate) const HTTP_STATUS_NOT_FOUND: u16 = 404;
 pub(crate) const HTTP_STATUS_GONE: u16 = 410;
+pub(crate) const HTTP_STATUS_TOO_MANY_REQUESTS: u16 = 429;
+pub(crate) const HTTP_STATUS_INSUFFICIENT_STORAGE: u16 = 507;
 
 #[cfg(feature = "ureq-client")]
 pub use whatsapp_rust_ureq_http_client::UreqHttpClient;

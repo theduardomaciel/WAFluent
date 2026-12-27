@@ -39,7 +39,17 @@ fn message_key(client: &Client, chat: &Jid, chat_id: &str, m: &StoredMessage) ->
     } else {
         Some(m.sender.clone())
     };
-    wa::MessageKey { remote_jid: Some(chat_id.to_string()), from_me: Some(m.from_me), id: Some(m.id.clone()), participant }
+    let mut key = wa::MessageKey::default();
+    key.remote_jid = Some(chat_id.to_string());
+    key.from_me = Some(m.from_me);
+    key.id = Some(m.id.clone());
+    key.participant = participant;
+    key
+}
+
+/// The message as the library's reference type: chat, id, author and own-ness together.
+fn msg_ref<'a>(jid: &'a Jid, message_id: &str, who: Option<&'a Jid>, from_me: bool) -> Option<MessageRef<'a>> {
+    MessageRef::new(jid, MessageId::new(message_id).ok()?, who, from_me).ok()
 }
 
 fn lookup(ctx: &Ctx, chat_id: &str, message_id: &str) -> Option<(Jid, StoredMessage)> {
@@ -66,7 +76,7 @@ pub async fn chat_action(ctx: &Ctx, client: &Arc<Client>, chat_id: String, actio
         "unmute" => actions.unmute_chat(&jid).await.map_err(|e| e.to_string()),
         "markRead" => actions.mark_chat_as_read(&jid, true, range()).await.map_err(|e| e.to_string()),
         "markUnread" => actions.mark_chat_as_read(&jid, false, range()).await.map_err(|e| e.to_string()),
-        "clear" => actions.clear_chat(&jid, false, false, None).await.map_err(|e| e.to_string()),
+        "clear" => actions.clear_chat_with_options(&jid, whatsapp_rust::ClearChatOptions::default(), None).await.map_err(|e| e.to_string()),
         "delete" => actions.delete_chat(&jid, false, None).await.map_err(|e| e.to_string()),
         "block" => client.blocking().block(&jid).await.map_err(|e| e.to_string()),
         "unblock" => client.blocking().unblock(&jid).await.map_err(|e| e.to_string()),
@@ -110,11 +120,16 @@ pub async fn chat_action(ctx: &Ctx, client: &Arc<Client>, chat_id: String, actio
 fn last_message_range(ctx: &Ctx, client: &Client, jid: &Jid, chat_id: &str) -> Option<wa::sync_action_value::SyncActionMessageRange> {
     let m = ctx.db().last_message(chat_id)?;
     let key = message_key(client, jid, chat_id, &m);
-    Some(wa::sync_action_value::SyncActionMessageRange {
-        last_message_timestamp: Some(m.ts),
-        last_system_message_timestamp: None,
-        messages: vec![wa::sync_action_value::SyncActionMessage { key: MessageField::some(key), timestamp: Some(m.ts) }],
-    })
+    let mut range = wa::sync_action_value::SyncActionMessageRange::default();
+    range.last_message_timestamp = Some(m.ts);
+    range.last_system_message_timestamp = None;
+    range.messages = vec![{
+        let mut entry = wa::sync_action_value::SyncActionMessage::default();
+        entry.key = MessageField::some(key);
+        entry.timestamp = Some(m.ts);
+        entry
+    }];
+    Some(range)
 }
 
 /// Disappearing messages on or off for a chat: a group through the group's settings; a 1:1
@@ -124,15 +139,14 @@ pub async fn set_ephemeral(ctx: &Ctx, client: &Arc<Client>, chat_id: String, sec
     let result = if is_group(&chat_id) {
         client.groups().set_ephemeral(jid, seconds).await.map_err(|e| e.to_string())
     } else {
-        let message = wa::Message {
-            protocol_message: MessageField::some(wa::message::ProtocolMessage {
-                r#type: Some(wa::message::protocol_message::Type::EPHEMERAL_SETTING),
-                ephemeral_expiration: Some(seconds),
-                ephemeral_setting_timestamp: Some(store::unix_now()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
+        let mut message = wa::Message::default();
+        message.protocol_message = MessageField::some({
+            let mut proto = wa::message::ProtocolMessage::default();
+            proto.r#type = Some(wa::message::protocol_message::Type::EPHEMERAL_SETTING);
+            proto.ephemeral_expiration = Some(seconds);
+            proto.ephemeral_setting_timestamp = Some(store::unix_now());
+            proto
+        });
         client.send_message(jid, message).await.map(|_| ()).map_err(|e| e.to_string())
     };
     match result {
@@ -364,7 +378,7 @@ pub async fn forward(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_i
             Ok(result) => {
                 sent += 1;
                 let stored = StoredMessage {
-                    id: result.message_id,
+                    id: result.message_id.to_string(),
                     from_me: true,
                     sender: String::new(),
                     push_name: String::new(),
@@ -404,15 +418,16 @@ pub async fn forward(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_i
 pub async fn pin_message(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_id: String, pin: bool, duration: Option<u32>) {
     use whatsapp_rust::send::PinDuration;
     let Some((jid, m)) = lookup(ctx, &chat_id, &message_id) else { return };
-    let key = message_key(client, &jid, &chat_id, &m);
+    let who = participant(&chat_id, &m);
+    let Some(target) = msg_ref(&jid, &message_id, who.as_ref(), m.from_me) else { return };
     let (length, secs) = match duration {
         Some(86_400) => (PinDuration::Hours24, 86_400),
         Some(2_592_000) => (PinDuration::Days30, 2_592_000),
         _ => (PinDuration::Days7, 604_800),
     };
-    let result = if pin { client.pin_message(jid, key, length).await } else { client.unpin_message(jid, key).await };
+    let result = if pin { client.pin_message(&target, length).await } else { client.unpin_message(&target).await };
     match result {
-        Ok(()) => {
+        Ok(_) => {
             {
                 let db = ctx.db();
                 let now = store::unix_now();
@@ -433,11 +448,12 @@ pub async fn pin_message(ctx: &Ctx, client: &Arc<Client>, chat_id: String, messa
 pub async fn star_message(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_id: String, star: bool) {
     let Some((jid, m)) = lookup(ctx, &chat_id, &message_id) else { return };
     let who = participant(&chat_id, &m);
+    let Some(target) = msg_ref(&jid, &message_id, who.as_ref(), m.from_me) else { return };
     let actions = client.chat_actions();
     let result = if star {
-        actions.star_message(&jid, who.as_ref(), &message_id, m.from_me).await
+        actions.star_message(&target).await
     } else {
-        actions.unstar_message(&jid, who.as_ref(), &message_id, m.from_me).await
+        actions.unstar_message(&target).await
     };
     match result {
         Ok(()) => {
@@ -454,8 +470,8 @@ pub async fn star_message(ctx: &Ctx, client: &Arc<Client>, chat_id: String, mess
 pub async fn delete_message(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_id: String, for_everyone: bool) {
     let Some((jid, m)) = lookup(ctx, &chat_id, &message_id) else { return };
     if for_everyone {
-        match client.revoke_message(jid, message_id.clone(), whatsapp_rust::send::RevokeType::Sender).await {
-            Ok(()) => {
+        match client.revoke_message_raw(jid, message_id.clone(), whatsapp_rust::send::RevokeType::Sender).await {
+            Ok(_) => {
                 ctx.db().set_deleted(&chat_id, &message_id);
                 send_message_update(ctx, &chat_id, &message_id);
                 send_chat(ctx, &chat_id);
@@ -468,7 +484,8 @@ pub async fn delete_message(ctx: &Ctx, client: &Arc<Client>, chat_id: String, me
         return;
     }
     let who = participant(&chat_id, &m);
-    match client.chat_actions().delete_message_for_me(&jid, who.as_ref(), &message_id, m.from_me, false, Some(m.ts * 1000)).await {
+    let Some(target) = msg_ref(&jid, &message_id, who.as_ref(), m.from_me) else { return };
+    match client.chat_actions().delete_message_for_me(&target, false, Some(m.ts * 1000)).await {
         Ok(()) => {
             ctx.db().delete_message(&chat_id, &message_id);
             ctx.send(Out::MessageRemoved { chat_id: chat_id.clone(), message_id });
@@ -504,7 +521,7 @@ pub async fn report_contact(ctx: &Ctx, client: &Arc<Client>, chat_id: String) {
 
 /// Writes the whole chat (everything stored on this PC) as WhatsApp's export text.
 pub fn export_chat(ctx: &Ctx, chat_id: &str, path: &str, utc_offset_minutes: i32) {
-    use whatsapp_rust::wacore::chrono::{DateTime, FixedOffset};
+    use chrono::{DateTime, FixedOffset};
     let zone = FixedOffset::east_opt(utc_offset_minutes * 60).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
     let lines = ctx.db().export_lines(chat_id);
     let mut out = String::new();
@@ -583,22 +600,23 @@ pub async fn send_gif(ctx: &Ctx, client: &Arc<Client>, to: String, path: String,
         waveform: Vec::new(),
     };
     let mut message = wa::Message::default();
-    message.video_message = MessageField::some(wa::message::VideoMessage {
-        url: Some(up.url),
-        direct_path: Some(up.direct_path),
-        media_key: Some(up.media_key.to_vec()),
-        media_key_timestamp: Some(up.media_key_timestamp),
-        file_sha256: Some(up.file_sha256.to_vec()),
-        file_enc_sha256: Some(up.file_enc_sha256.to_vec()),
-        file_length: Some(up.file_length),
-        mimetype: Some("video/mp4".into()),
-        width: Some(width),
-        height: Some(height),
-        gif_playback: Some(true),
-        gif_attribution: Some(wa::message::video_message::Attribution::GIPHY),
-        jpeg_thumbnail: (!thumb.is_empty()).then(|| thumb.clone()),
-        streaming_sidecar: up.streaming_sidecar,
-        ..Default::default()
+    message.video_message = MessageField::some({
+        let mut video = wa::message::VideoMessage::default();
+        video.url = Some(up.url);
+        video.direct_path = Some(up.direct_path);
+        video.media_key = Some(up.media_key.to_vec());
+        video.media_key_timestamp = Some(up.media_key_timestamp);
+        video.file_sha256 = Some(up.file_sha256.to_vec());
+        video.file_enc_sha256 = Some(up.file_enc_sha256.to_vec());
+        video.file_length = Some(up.file_length);
+        video.mimetype = Some("video/mp4".into());
+        video.width = Some(width);
+        video.height = Some(height);
+        video.gif_playback = Some(true);
+        video.gif_attribution = Some(wa::message::video_message::Attribution::GIPHY);
+        video.jpeg_thumbnail = (!thumb.is_empty()).then(|| thumb.clone());
+        video.streaming_sidecar = up.streaming_sidecar;
+        video
     });
     let timer = ctx.db().ephemeral(&to);
     let sent = match client.send_message(jid, extract::with_expiration(message, timer)).await {
@@ -610,7 +628,7 @@ pub async fn send_gif(ctx: &Ctx, client: &Arc<Client>, to: String, path: String,
         }
     };
     let stored = StoredMessage {
-        id: sent.message_id,
+        id: sent.message_id.to_string(),
         from_me: true,
         sender: String::new(),
         push_name: String::new(),
@@ -699,75 +717,79 @@ pub async fn send_media(ctx: &Ctx, client: &Arc<Client>, chat_id: String, file: 
     let mut message = wa::Message::default();
     match file.kind.as_str() {
         "image" => {
-            message.image_message = MessageField::some(wa::message::ImageMessage {
-                url: Some(up.url),
-                direct_path: Some(up.direct_path),
-                media_key: Some(up.media_key.to_vec()),
-                media_key_timestamp: Some(up.media_key_timestamp),
-                file_sha256: Some(up.file_sha256.to_vec()),
-                file_enc_sha256: Some(up.file_enc_sha256.to_vec()),
-                file_length: Some(up.file_length),
-                mimetype: Some(file.mime.clone()),
-                width: Some(file.width),
-                height: Some(file.height),
-                jpeg_thumbnail: thumb,
-                caption,
-                ..Default::default()
+            message.image_message = MessageField::some({
+                let mut image = wa::message::ImageMessage::default();
+                image.url = Some(up.url);
+                image.direct_path = Some(up.direct_path);
+                image.media_key = Some(up.media_key.to_vec());
+                image.media_key_timestamp = Some(up.media_key_timestamp);
+                image.file_sha256 = Some(up.file_sha256.to_vec());
+                image.file_enc_sha256 = Some(up.file_enc_sha256.to_vec());
+                image.file_length = Some(up.file_length);
+                image.mimetype = Some(file.mime.clone());
+                image.width = Some(file.width);
+                image.height = Some(file.height);
+                image.jpeg_thumbnail = thumb;
+                image.caption = caption;
+                image
             })
         }
         "voice" => {
             // A voice note (push-to-talk): OGG Opus, its length and waveform, like the phone sends.
-            message.audio_message = MessageField::some(wa::message::AudioMessage {
-                url: Some(up.url),
-                direct_path: Some(up.direct_path),
-                media_key: Some(up.media_key.to_vec()),
-                media_key_timestamp: Some(up.media_key_timestamp),
-                file_sha256: Some(up.file_sha256.to_vec()),
-                file_enc_sha256: Some(up.file_enc_sha256.to_vec()),
-                file_length: Some(up.file_length),
-                mimetype: Some(file.mime.clone()),
-                seconds: Some(file.seconds),
-                ptt: Some(true),
-                waveform: (!file.waveform.is_empty()).then(|| file.waveform.clone()),
-                streaming_sidecar: up.streaming_sidecar,
-                ..Default::default()
+            message.audio_message = MessageField::some({
+                let mut audio = wa::message::AudioMessage::default();
+                audio.url = Some(up.url);
+                audio.direct_path = Some(up.direct_path);
+                audio.media_key = Some(up.media_key.to_vec());
+                audio.media_key_timestamp = Some(up.media_key_timestamp);
+                audio.file_sha256 = Some(up.file_sha256.to_vec());
+                audio.file_enc_sha256 = Some(up.file_enc_sha256.to_vec());
+                audio.file_length = Some(up.file_length);
+                audio.mimetype = Some(file.mime.clone());
+                audio.seconds = Some(file.seconds);
+                audio.ptt = Some(true);
+                audio.waveform = (!file.waveform.is_empty()).then(|| file.waveform.clone());
+                audio.streaming_sidecar = up.streaming_sidecar;
+                audio
             })
         }
         "video" | "gif" => {
-            message.video_message = MessageField::some(wa::message::VideoMessage {
-                gif_playback: (file.kind == "gif").then_some(true),
-                url: Some(up.url),
-                direct_path: Some(up.direct_path),
-                media_key: Some(up.media_key.to_vec()),
-                media_key_timestamp: Some(up.media_key_timestamp),
-                file_sha256: Some(up.file_sha256.to_vec()),
-                file_enc_sha256: Some(up.file_enc_sha256.to_vec()),
-                file_length: Some(up.file_length),
-                mimetype: Some(file.mime.clone()),
-                width: Some(file.width),
-                height: Some(file.height),
-                seconds: Some(file.seconds),
-                jpeg_thumbnail: thumb,
-                streaming_sidecar: up.streaming_sidecar,
-                caption,
-                ..Default::default()
+            message.video_message = MessageField::some({
+                let mut video = wa::message::VideoMessage::default();
+                video.gif_playback = (file.kind == "gif").then_some(true);
+                video.url = Some(up.url);
+                video.direct_path = Some(up.direct_path);
+                video.media_key = Some(up.media_key.to_vec());
+                video.media_key_timestamp = Some(up.media_key_timestamp);
+                video.file_sha256 = Some(up.file_sha256.to_vec());
+                video.file_enc_sha256 = Some(up.file_enc_sha256.to_vec());
+                video.file_length = Some(up.file_length);
+                video.mimetype = Some(file.mime.clone());
+                video.width = Some(file.width);
+                video.height = Some(file.height);
+                video.seconds = Some(file.seconds);
+                video.jpeg_thumbnail = thumb;
+                video.streaming_sidecar = up.streaming_sidecar;
+                video.caption = caption;
+                video
             })
         }
         _ => {
-            message.document_message = MessageField::some(wa::message::DocumentMessage {
-                url: Some(up.url),
-                direct_path: Some(up.direct_path),
-                media_key: Some(up.media_key.to_vec()),
-                media_key_timestamp: Some(up.media_key_timestamp),
-                file_sha256: Some(up.file_sha256.to_vec()),
-                file_enc_sha256: Some(up.file_enc_sha256.to_vec()),
-                file_length: Some(up.file_length),
-                mimetype: Some(file.mime.clone()),
-                title: Some(file_name.clone()),
-                file_name: Some(file_name),
-                jpeg_thumbnail: thumb,
-                caption,
-                ..Default::default()
+            message.document_message = MessageField::some({
+                let mut document = wa::message::DocumentMessage::default();
+                document.url = Some(up.url);
+                document.direct_path = Some(up.direct_path);
+                document.media_key = Some(up.media_key.to_vec());
+                document.media_key_timestamp = Some(up.media_key_timestamp);
+                document.file_sha256 = Some(up.file_sha256.to_vec());
+                document.file_enc_sha256 = Some(up.file_enc_sha256.to_vec());
+                document.file_length = Some(up.file_length);
+                document.mimetype = Some(file.mime.clone());
+                document.title = Some(file_name.clone());
+                document.file_name = Some(file_name);
+                document.jpeg_thumbnail = thumb;
+                document.caption = caption;
+                document
             })
         }
     }
@@ -781,7 +803,7 @@ pub async fn send_media(ctx: &Ctx, client: &Arc<Client>, chat_id: String, file: 
             return;
         }
     };
-    store_sent_as(ctx, &chat_id, sent.message_id, &message, Some(&file.path), None, Some(temp_id.clone()));
+    store_sent_as(ctx, &chat_id, sent.message_id.to_string(), &message, Some(&file.path), None, Some(temp_id.clone()));
 }
 
 /// Shares contact cards: one as a contact message, several as one "N contacts" message.
@@ -792,13 +814,12 @@ pub async fn send_contacts(ctx: &Ctx, client: &Arc<Client>, chat_id: String, con
         .map(|c| {
             let digits: String = c.phone.chars().filter(char::is_ascii_digit).collect();
             let name = c.name.replace(['\n', ';'], " ");
-            wa::message::ContactMessage {
-                display_name: Some(name.clone()),
-                vcard: Some(format!(
-                    "BEGIN:VCARD\nVERSION:3.0\nN:;{name};;;\nFN:{name}\nTEL;type=CELL;type=VOICE;waid={digits}:+{digits}\nEND:VCARD"
-                )),
-                ..Default::default()
-            }
+            let mut card = wa::message::ContactMessage::default();
+            card.display_name = Some(name.clone());
+            card.vcard = Some(format!(
+                "BEGIN:VCARD\nVERSION:3.0\nN:;{name};;;\nFN:{name}\nTEL;type=CELL;type=VOICE;waid={digits}:+{digits}\nEND:VCARD"
+            ));
+            card
         })
         .collect();
     let mut message = wa::Message::default();
@@ -806,16 +827,17 @@ pub async fn send_contacts(ctx: &Ctx, client: &Arc<Client>, chat_id: String, con
         0 => return,
         1 => message.contact_message = MessageField::some(cards.into_iter().next().unwrap_or_default()),
         n => {
-            message.contacts_array_message = MessageField::some(wa::message::ContactsArrayMessage {
-                display_name: Some(format!("{n} contacts")),
-                contacts: cards,
-                ..Default::default()
+            message.contacts_array_message = MessageField::some({
+                let mut array = wa::message::ContactsArrayMessage::default();
+                array.display_name = Some(format!("{n} contacts"));
+                array.contacts = cards;
+                array
             })
         }
     }
     let timer = ctx.db().ephemeral(&chat_id);
     match client.send_message(jid, extract::with_expiration(message.clone(), timer)).await {
-        Ok(sent) => store_sent(ctx, &chat_id, sent.message_id, &message, None, None),
+        Ok(sent) => store_sent(ctx, &chat_id, sent.message_id.to_string(), &message, None, None),
         Err(e) => {
             warn!("contacts to {chat_id} failed: {e}");
             notice(ctx, false, "The contact couldn't be sent.");
@@ -853,16 +875,21 @@ pub async fn send_poll(ctx: &Ctx, client: &Arc<Client>, chat_id: String, poll: N
         notice(ctx, false, "The poll couldn't be sent.");
         return;
     }
-    let creation = wa::message::PollCreationMessage {
-        name: Some(poll.question.trim().to_string()),
-        options: options
+    let creation = {
+        let mut creation = wa::message::PollCreationMessage::default();
+        creation.name = Some(poll.question.trim().to_string());
+        creation.options = options
             .iter()
-            .map(|o| wa::message::poll_creation_message::Option { option_name: Some(o.clone()), ..Default::default() })
-            .collect(),
-        selectable_options_count: Some(if poll.multiple { 0 } else { 1 }),
-        end_time: poll.end_time,
-        hide_participant_name: poll.hide_voters.then_some(true),
-        ..Default::default()
+            .map(|o| {
+                let mut option = wa::message::poll_creation_message::Option::default();
+                option.option_name = Some(o.clone());
+                option
+            })
+            .collect();
+        creation.selectable_options_count = Some(if poll.multiple { 0 } else { 1 });
+        creation.end_time = poll.end_time;
+        creation.hide_participant_name = poll.hide_voters.then_some(true);
+        creation
     };
     let mut message = wa::Message::default();
     if poll.multiple {
@@ -870,9 +897,10 @@ pub async fn send_poll(ctx: &Ctx, client: &Arc<Client>, chat_id: String, poll: N
     } else {
         message.poll_creation_message_v3 = MessageField::some(creation);
     }
-    message.message_context_info = MessageField::some(wa::MessageContextInfo {
-        message_secret: Some(secret.clone()),
-        ..Default::default()
+    message.message_context_info = MessageField::some({
+        let mut info = wa::MessageContextInfo::default();
+        info.message_secret = Some(secret.clone());
+        info
     });
     let timer = ctx.db().ephemeral(&chat_id);
     let sent = match client.send_message(jid.clone(), extract::with_expiration(message.clone(), timer)).await {
@@ -886,7 +914,7 @@ pub async fn send_poll(ctx: &Ctx, client: &Arc<Client>, chat_id: String, poll: N
     let own = client.persistence_manager().get_device_snapshot();
     let me = if jid.server == Server::Lid { own.lid.as_ref().or(own.pn.as_ref()) } else { own.pn.as_ref().or(own.lid.as_ref()) };
     let creator = me.map(|j| j.to_non_ad_string()).unwrap_or_default();
-    store_sent(ctx, &chat_id, sent.message_id, &message, None, Some((&secret, &creator)));
+    store_sent(ctx, &chat_id, sent.message_id.to_string(), &message, None, Some((&secret, &creator)));
 }
 
 /// Stores a message you just sent the way received ones are stored, and shows it.
@@ -942,7 +970,10 @@ pub async fn edit_message(ctx: &Ctx, client: &Arc<Client>, chat_id: String, mess
     if text.is_empty() {
         return;
     }
-    match client.edit_message(jid, message_id.clone(), wa::Message::text(text.clone())).await {
+    let Some((_, m)) = lookup(ctx, &chat_id, &message_id) else { return };
+    let who = participant(&chat_id, &m);
+    let Some(target) = msg_ref(&jid, &message_id, who.as_ref(), m.from_me) else { return };
+    match client.edit_message(whatsapp_rust::EditRequest::new(target, wa::Message::text(text.clone()))).await {
         Ok(_) => {
             if ctx.db().set_edited(&chat_id, &message_id, &text) {
                 send_message_update(ctx, &chat_id, &message_id);

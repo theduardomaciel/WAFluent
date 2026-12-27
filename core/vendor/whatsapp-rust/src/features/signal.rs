@@ -7,23 +7,31 @@ use wacore::libsignal::protocol::{
     CiphertextMessage, DecryptionResult, IdentityChange, PreKeyBundle, PreKeySignalMessage,
     PublicKey, SENDERKEY_MESSAGE_CURRENT_VERSION, SenderKeyDistributionMessage, SenderKeyStore,
     SignalMessage, SignalProtocolError, UsePQRatchet, message_decrypt, message_encrypt,
-    process_sender_key_distribution_message,
 };
 use wacore::message_processing::EncType;
 use wacore::messages::MessageUtils;
-use wacore::types::jid::{JidExt, make_sender_key_name};
-use wacore_binary::Jid;
+use wacore::types::jid::{JidExt, make_sender_key_name, pq_session_address};
 use wacore_binary::Node;
+use wacore_binary::{Jid, JidExt as _};
 
 use crate::client::Client;
 
 /// Error returned by the low-level Signal protocol operations.
-#[derive(Debug, Error)]
+#[derive(Error)]
 #[non_exhaustive]
 pub enum SignalError {
     /// A Signal protocol primitive (encrypt/decrypt/session) failed.
     #[error("{0}")]
     Protocol(#[from] SignalProtocolError),
+    /// Failed to establish a session before encrypting for devices.
+    #[error("{0}")]
+    SessionSetup(#[from] wacore::send::SessionSetupError),
+    #[error("{0}")]
+    Store(#[from] wacore::store::error::StoreError),
+    #[error("{0}")]
+    SenderKeyCache(#[from] wacore::store::signal_cache::SenderKeyCacheError),
+    #[error("session check failed: {0}")]
+    SessionCheck(#[source] wacore::store::error::StoreError),
     /// The requested operation is not valid for this input (e.g. a sender-key
     /// or message-secret envelope passed to the pairwise decrypt path).
     #[error("unsupported signal operation: {0}")]
@@ -33,20 +41,42 @@ pub enum SignalError {
     InvalidInput(String),
     /// Catch-all for internal failures (device resolution, cache flush).
     #[error("{0}")]
-    Internal(#[from] anyhow::Error),
+    Internal(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl std::fmt::Debug for SignalError {
+    #[inline(never)]
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
 }
 
 impl From<crate::client::SignalMaintenanceError> for SignalError {
     fn from(err: crate::client::SignalMaintenanceError) -> Self {
         match err {
             crate::client::SignalMaintenanceError::Signal(e) => SignalError::Protocol(e),
-            other => SignalError::Internal(other.into()),
+            other => SignalError::Internal(Box::new(other)),
         }
     }
 }
 
+impl From<crate::usync::DeviceSyncError> for SignalError {
+    fn from(err: crate::usync::DeviceSyncError) -> Self {
+        Self::Internal(Box::new(err))
+    }
+}
+
+impl From<crate::client::SessionEnsureError> for SignalError {
+    fn from(err: crate::client::SessionEnsureError) -> Self {
+        Self::Internal(Box::new(err))
+    }
+}
+
 /// Read-only information from a currently open pairwise session.
+/// Additional session metadata may be exposed in future releases. Obtain this
+/// result through [`Signal::session_info`] and read the fields needed by the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SignalSessionInfo {
     /// Local base key identifying the active session state.
     pub base_key: Vec<u8>,
@@ -79,9 +109,38 @@ impl SignalSessionMigration {
     }
 }
 
+/// Fewest bytes either accepted sender-key distribution encoding can occupy.
+///
+/// Rejecting under it changes no outcome, only the message: the framed decoder
+/// wants a version byte plus a type-prefixed 33-byte key on top of the same
+/// fields, so it needs more than this, and the unframed one needs exactly this.
+///
+/// Both carry the same four protobuf fields and the unframed one is the
+/// shorter: `id` and `iteration` are two bytes each at their smallest, the
+/// 32-byte `chain_key` is 34 with its tag and length, and `signing_key` is a
+/// bare 32-byte key on that path, so 34 as well. A payload under this floor is
+/// not a distribution either decoder could have read, whatever the two of them
+/// happen to say about it.
+const MIN_SENDER_KEY_DISTRIBUTION_LEN: usize = 2 + 2 + 34 + 34;
+
+/// Decode a sender-key distribution, tolerating the unframed encoding.
+///
+/// The primary parser reads WhatsApp's framed form: a version byte, then the
+/// protobuf body with a type-prefixed signing key. Peers also send the body on
+/// its own, and that shape reaches here as a version refusal rather than a
+/// decode error, because the leading protobuf tag (`0x08`) has a zero high
+/// nibble. So the fallback decodes the whole buffer and reads the signing key
+/// bare. Neither half is redundant, and neither may be aligned to the other.
 fn decode_sender_key_distribution(
     bytes: &[u8],
 ) -> Result<SenderKeyDistributionMessage, SignalError> {
+    if bytes.len() < MIN_SENDER_KEY_DISTRIBUTION_LEN {
+        return Err(SignalError::InvalidInput(format!(
+            "sender-key distribution is {} bytes, under the {MIN_SENDER_KEY_DISTRIBUTION_LEN}-byte \
+             minimum any accepted encoding needs",
+            bytes.len()
+        )));
+    }
     match SenderKeyDistributionMessage::try_from(bytes) {
         Ok(message) => Ok(message),
         Err(primary_error) => {
@@ -180,16 +239,29 @@ impl<'a> Signal<'a> {
         plaintext: &[u8],
     ) -> Result<CiphertextMessage, SignalError> {
         let address = jid.to_protocol_address();
+        let _account_guard = self.client.lock_companion_account(jid).await;
         let lock = self.client.session_lock_for(address.as_str()).await;
         let _guard = lock.lock().await;
-        let mut adapter = self.client.signal_adapter().await;
-        Ok(message_encrypt(
-            plaintext,
-            &address,
-            &mut adapter.session_store,
-            &mut adapter.identity_store,
-        )
-        .await?)
+        let mut adapter = self.client.signal_adapter();
+        let encrypted = if let Some(provider) = self.client.runtime.crypto_provider() {
+            wacore::libsignal::protocol::message_encrypt_with_provider(
+                &*provider,
+                plaintext,
+                &address,
+                &mut adapter.session_store,
+                &mut adapter.identity_store,
+            )
+            .await?
+        } else {
+            message_encrypt(
+                plaintext,
+                &address,
+                &mut adapter.session_store,
+                &mut adapter.identity_store,
+            )
+            .await?
+        };
+        Ok(encrypted)
     }
 
     async fn decrypt_pairwise_at(
@@ -198,40 +270,66 @@ impl<'a> Signal<'a> {
         parsed: &CiphertextMessage,
     ) -> Result<DecryptionResult, SignalError> {
         let address = jid.to_protocol_address();
+        let _account_guard = self.client.lock_companion_account(jid).await;
         let lock = self.client.session_lock_for(address.as_str()).await;
         let _guard = lock.lock().await;
-        let mut adapter = self.client.signal_adapter().await;
+        let mut adapter = self.client.signal_adapter();
         let mut rng = rand::make_rng::<rand::rngs::StdRng>();
-        let decrypted = message_decrypt(
-            parsed,
-            &address,
-            &mut adapter.session_store,
-            &mut adapter.identity_store,
-            &mut adapter.pre_key_store,
-            &adapter.signed_pre_key_store,
-            &mut rng,
-            UsePQRatchet::No,
-        )
-        .await?;
+        let decrypted = if let Some(provider) = self.client.runtime.crypto_provider() {
+            wacore::libsignal::protocol::message_decrypt_with_provider(
+                &*provider,
+                parsed,
+                &address,
+                &mut adapter.session_store,
+                &mut adapter.identity_store,
+                &mut adapter.pre_key_store,
+                &adapter.signed_pre_key_store,
+                &mut rng,
+                UsePQRatchet::No,
+            )
+            .await?
+        } else {
+            message_decrypt(
+                parsed,
+                &address,
+                &mut adapter.session_store,
+                &mut adapter.identity_store,
+                &mut adapter.pre_key_store,
+                &adapter.signed_pre_key_store,
+                &mut rng,
+                UsePQRatchet::No,
+            )
+            .await?
+        };
 
-        // A pkmsg consumed prekey is reported, not deleted by the decrypt;
-        // buffer it so the caller's flush removes it atomically with the
-        // promoted session.
-        if let Some(prekey_id) = decrypted.consumed_prekey_id {
-            adapter
-                .pre_key_store
-                .buffer_consumed_prekey(prekey_id, &address)
-                .await;
-        }
+        // The session checkout also owns consumed-prekey bookkeeping; its
+        // durable deletion remains ordered behind the caller's session flush.
         Ok(decrypted)
     }
 
     async fn delete_pairwise_state_at(&self, jid: &Jid) {
         let address = jid.to_protocol_address();
+        let pq = pq_session_address(&address);
+        let _account_guard = self.client.lock_companion_account(jid).await;
         let lock = self.client.session_lock_for(address.as_str()).await;
         let _guard = lock.lock().await;
-        self.client.signal_cache.delete_session(&address).await;
-        self.client.signal_cache.delete_identity(&address).await;
+        let _pq_guard = if let Some(address) = &pq {
+            Some(
+                self.client
+                    .session_lock_for(address.as_str())
+                    .await
+                    .lock_arc()
+                    .await,
+            )
+        } else {
+            None
+        };
+        for address in std::iter::once(&address).chain(pq.as_ref()) {
+            self.client
+                .signal_cache
+                .delete_pairwise_state(address)
+                .await;
+        }
     }
 
     /// Install a supplied pairwise pre-key bundle and durably expose the new
@@ -242,7 +340,7 @@ impl<'a> Signal<'a> {
         bundle: &PreKeyBundle,
     ) -> Result<IdentityChange, SignalError> {
         let resolved = self.client.resolve_encryption_jid(jid).await;
-        let mut adapter = self.client.signal_adapter().await;
+        let mut adapter = self.client.signal_adapter();
         let mut rng = rand::make_rng::<rand::rngs::StdRng>();
         let identity_change = self
             .client
@@ -253,6 +351,8 @@ impl<'a> Signal<'a> {
     }
 
     /// Process a sender-key distribution and durably expose it before return.
+    /// The caller must authenticate the sender and distribution through the
+    /// enclosing pairwise message before invoking this low-level operation.
     pub async fn process_sender_key_distribution(
         &self,
         group_jid: &Jid,
@@ -274,14 +374,51 @@ impl<'a> Signal<'a> {
         distribution: &[u8],
     ) -> Result<(), SignalError> {
         let distribution = decode_sender_key_distribution(distribution)?;
-        let sender_address = sender_jid.to_non_ad().to_protocol_address();
+        let sender_address = sender_jid.to_protocol_address();
         let sender_key_name = make_sender_key_name(group_jid, &sender_address);
-        let mut store = self.client.sender_key_adapter().await;
+        let mut store = self.client.sender_key_adapter();
         let chain_lock = store.sender_key_lock(&sender_key_name).await;
         let chain_guard = chain_lock.lock().await;
 
-        process_sender_key_distribution_message(&sender_key_name, &distribution, &mut store)
-            .await?;
+        let mut record = store
+            .load_sender_key(&sender_key_name)
+            .await?
+            .unwrap_or_else(wacore::libsignal::protocol::SenderKeyRecord::new_empty);
+        if sender_jid.device != 0
+            && !record.legacy_receiver_recovery_disabled()
+            && !record.has_sender_key_state(distribution.id(), distribution.signing_key())
+        {
+            // Old receive rows discarded the companion device. Only an
+            // authenticated redistribution can bind their ratchet to a device;
+            // ciphertext alone must never authorize an address alias.
+            let legacy =
+                make_sender_key_name(group_jid, &sender_jid.to_non_ad().to_protocol_address());
+            let device = self.client.persistence_manager.get_device_snapshot();
+            if self
+                .client
+                .signal_cache
+                .get_sender_key(&legacy, &*device.backend)
+                .await?
+                .is_some()
+            {
+                let legacy_lock = store.sender_key_lock(&legacy).await;
+                let _legacy_guard = legacy_lock.lock().await;
+                if let Some(previous) = self
+                    .client
+                    .signal_cache
+                    .get_sender_key(&legacy, &*device.backend)
+                    .await?
+                {
+                    record.inherit_receiver_state(
+                        &previous,
+                        distribution.id(),
+                        distribution.signing_key(),
+                    );
+                }
+            }
+        }
+        record.process_distribution(&distribution)?;
+        store.store_sender_key(&sender_key_name, record).await?;
         drop(chain_guard);
         Ok(())
     }
@@ -292,19 +429,25 @@ impl<'a> Signal<'a> {
         group_jid: &Jid,
         sender_jid: &Jid,
     ) -> Result<Vec<u8>, SignalError> {
-        let sender_address = sender_jid.to_non_ad().to_protocol_address();
+        let sender_address = sender_jid.to_protocol_address();
         let sender_key_name = make_sender_key_name(group_jid, &sender_address);
-        let mut store = self.client.sender_key_adapter().await;
+        let mut store = self.client.sender_key_adapter();
         let chain_lock = store.sender_key_lock(&sender_key_name).await;
         let chain_guard = chain_lock.lock().await;
-        let distribution = wacore::send::create_sender_key_distribution_message_for_group(
-            &mut store,
-            &sender_key_name,
+        let distribution = wacore::session_engine::publication::PreparedSignal::new(
+            wacore::send::create_sender_key_distribution_message_for_group(
+                &mut store,
+                &sender_key_name,
+            )
+            .await?,
         )
-        .await?;
+        .begin_commit();
         drop(chain_guard);
-        self.client.persist_signal_state_pre_wire().await?;
-        Ok(distribution)
+        let confirmation = self
+            .client
+            .confirm_signal_state_pre_wire_for_sender_key(sender_key_name.cache_key())
+            .await?;
+        Ok(distribution.confirm(confirmation).into_payload())
     }
 
     /// Check whether sender-key state exists for a group and sender.
@@ -313,7 +456,7 @@ impl<'a> Signal<'a> {
         group_jid: &Jid,
         sender_jid: &Jid,
     ) -> Result<bool, SignalError> {
-        let sender_address = sender_jid.to_non_ad().to_protocol_address();
+        let sender_address = sender_jid.to_protocol_address();
         let sender_key_name = make_sender_key_name(group_jid, &sender_address);
         let device = self.client.persistence_manager.get_device_snapshot();
         Ok(self
@@ -321,22 +464,31 @@ impl<'a> Signal<'a> {
             .signal_cache
             .get_sender_key(&sender_key_name, &*device.backend)
             .await?
-            .is_some())
+            .is_some_and(|record| !record.is_empty()))
     }
 
     /// Delete one sender-key chain and make the removal durable before returning.
+    /// Companion resets retain an empty recovery fence so stale legacy rows
+    /// cannot recreate the deleted receive position.
     pub async fn delete_sender_key(
         &self,
         group_jid: &Jid,
         sender_jid: &Jid,
     ) -> Result<(), SignalError> {
-        let sender_address = sender_jid.to_non_ad().to_protocol_address();
+        let sender_address = sender_jid.to_protocol_address();
         let sender_key_name = make_sender_key_name(group_jid, &sender_address);
         let backend = self.client.persistence_manager.backend();
-        self.client
-            .signal_cache
-            .delete_sender_key_durable(&sender_key_name, backend.as_ref())
-            .await?;
+        if sender_jid.device == 0 {
+            self.client
+                .signal_cache
+                .delete_sender_key_durable(&sender_key_name, backend.as_ref())
+                .await?;
+        } else {
+            self.client
+                .signal_cache
+                .clear_sender_key_durable(&sender_key_name, backend.as_ref())
+                .await?;
+        }
         Ok(())
     }
 
@@ -396,26 +548,30 @@ impl<'a> Signal<'a> {
         plaintext: &[u8],
     ) -> Result<(EncType, Vec<u8>), SignalError> {
         let encryption_jid = self.client.resolve_encryption_jid(jid).await;
-        let encrypted = match self.encrypt_pairwise_at(&encryption_jid, plaintext).await {
-            Ok(encrypted) => encrypted,
-            Err(error @ SignalError::Protocol(SignalProtocolError::SessionNotFound(_))) => {
-                if !self
-                    .migrate_legacy_pairwise_state(jid, &encryption_jid)
-                    .await?
-                {
-                    return Err(error);
+        let encrypted = wacore::session_engine::publication::PreparedSignal::new(
+            match self.encrypt_pairwise_at(&encryption_jid, plaintext).await {
+                Ok(encrypted) => encrypted,
+                Err(error @ SignalError::Protocol(SignalProtocolError::SessionNotFound(_))) => {
+                    if !self
+                        .migrate_legacy_pairwise_state(jid, &encryption_jid)
+                        .await?
+                    {
+                        return Err(error);
+                    }
+                    self.encrypt_pairwise_at(&encryption_jid, plaintext).await?
                 }
-                self.encrypt_pairwise_at(&encryption_jid, plaintext).await?
-            }
-            Err(error) => return Err(error),
-        };
+                Err(error) => return Err(error),
+            },
+        )
+        .begin_commit();
 
         // Same pre-wire gate as the send path: the caller transmits these
         // bytes, so a raised lease must be durable before they leave here.
-        self.client.persist_signal_state_pre_wire().await?;
+        let confirmation = self.client.confirm_signal_state_pre_wire(None).await?;
 
-        let (_, is_prekey, bytes) = wacore::send::extract_ciphertext(encrypted)
-            .ok_or_else(|| SignalError::Unsupported("unexpected ciphertext variant".into()))?;
+        let (_, is_prekey, bytes) =
+            wacore::send::extract_ciphertext(encrypted.confirm(confirmation).into_payload())
+                .ok_or_else(|| SignalError::Unsupported("unexpected ciphertext variant".into()))?;
         let enc_type = if is_prekey {
             EncType::PreKeyMessage
         } else {
@@ -424,7 +580,7 @@ impl<'a> Signal<'a> {
         Ok((enc_type, bytes.into_vec()))
     }
 
-    /// Decrypt a Signal protocol message from a sender.
+    /// Decrypt a classic Signal protocol message from a sender.
     ///
     /// Returns raw padded plaintext. Use [`MessageUtils::unpad_message_ref`]
     /// with the stanza's `v` attribute if WhatsApp message unpadding is needed.
@@ -439,7 +595,13 @@ impl<'a> Signal<'a> {
     ) -> Result<Vec<u8>, SignalError> {
         let parsed = match enc_type {
             EncType::PreKeyMessage => {
-                CiphertextMessage::PreKeySignalMessage(PreKeySignalMessage::try_from(ciphertext)?)
+                let message = PreKeySignalMessage::try_from(ciphertext)?;
+                if message.kyber_pre_key_id().is_some() {
+                    return Err(SignalError::Unsupported(
+                        "PQ prekey messages require the scoped message receive path".into(),
+                    ));
+                }
+                CiphertextMessage::PreKeySignalMessage(message)
             }
             EncType::Message => {
                 CiphertextMessage::SignalMessage(SignalMessage::try_from(ciphertext)?)
@@ -491,7 +653,11 @@ impl<'a> Signal<'a> {
         group_jid: &Jid,
         plaintext: &[u8],
     ) -> Result<(Option<Vec<u8>>, Vec<u8>), SignalError> {
-        let own_jid = self.client.get_own_jid_for_group(group_jid).await?;
+        let own_jid = self
+            .client
+            .get_own_jid_for_group(group_jid)
+            .await
+            .map_err(|e| SignalError::Internal(e.into()))?;
         let sender_addr = own_jid.to_protocol_address();
         let sender_key_name = make_sender_key_name(group_jid, &sender_addr);
 
@@ -510,9 +676,9 @@ impl<'a> Signal<'a> {
             .signal_cache
             .get_sender_key(&sender_key_name, &*device_snapshot.backend)
             .await?
-            .is_some();
+            .is_some_and(|record| !record.is_empty());
 
-        let mut store = self.client.sender_key_adapter().await;
+        let mut store = self.client.sender_key_adapter();
         let mut rng = rand::make_rng::<rand::rngs::StdRng>();
 
         let pending_distribution = self
@@ -540,15 +706,31 @@ impl<'a> Signal<'a> {
             None
         };
 
-        let ciphertext =
+        let encrypted = if let Some(provider) = self.client.runtime.crypto_provider() {
+            wacore::libsignal::protocol::group_encrypt_serialized_with_provider(
+                &*provider,
+                &mut store,
+                &sender_key_name,
+                plaintext,
+                &mut rng,
+            )
+            .await?
+        } else {
             wacore::send::encrypt_group_message(&mut store, &sender_key_name, plaintext, &mut rng)
-                .await?;
+                .await?
+        };
+        let ciphertext =
+            wacore::session_engine::publication::PreparedSignal::new(encrypted).begin_commit();
 
         // The durability gate can need the processing permit, whose holder may
         // need this chain lock.
         drop(_chain_guard);
-        self.client.persist_signal_state_pre_wire().await?;
+        let confirmation = self
+            .client
+            .confirm_signal_state_pre_wire_for_sender_key(sender_key_name.cache_key())
+            .await?;
 
+        let ciphertext = ciphertext.confirm(confirmation).into_payload();
         if let Some(distribution) = &skdm_bytes {
             self.client
                 .signal_cache
@@ -556,7 +738,7 @@ impl<'a> Signal<'a> {
                 .await;
         }
 
-        Ok((skdm_bytes, ciphertext.into_serialized().into_vec()))
+        Ok((skdm_bytes, ciphertext.into_serialized()))
     }
 
     /// Decrypt a group (sender-key) message.
@@ -571,16 +753,24 @@ impl<'a> Signal<'a> {
         sender_jid: &Jid,
         ciphertext: &[u8],
     ) -> Result<Vec<u8>, SignalError> {
-        let sender_key_name =
-            make_sender_key_name(group_jid, &sender_jid.to_non_ad().to_protocol_address());
+        let sender_key_name = make_sender_key_name(group_jid, &sender_jid.to_protocol_address());
 
-        let mut store = self.client.sender_key_adapter().await;
+        let mut store = self.client.sender_key_adapter();
         let chain_lock = store.sender_key_lock(&sender_key_name).await;
         let _chain_guard = chain_lock.lock().await;
 
-        let plaintext =
+        let plaintext = if let Some(provider) = self.client.runtime.crypto_provider() {
+            wacore::libsignal::protocol::group_decrypt_shared_with_provider(
+                &*provider,
+                bytes::Bytes::copy_from_slice(ciphertext),
+                &mut store,
+                &sender_key_name,
+            )
+            .await?
+        } else {
             wacore::libsignal::protocol::group_decrypt(ciphertext, &mut store, &sender_key_name)
-                .await?;
+                .await?
+        };
 
         drop(_chain_guard);
         self.client.flush_signal_cache_batch_safe().await?;
@@ -601,7 +791,7 @@ impl<'a> Signal<'a> {
             .signal_cache
             .has_session(&signal_addr, &*device_snapshot.backend)
             .await
-            .map_err(|e| SignalError::Internal(e.context("session check failed")))?;
+            .map_err(SignalError::SessionCheck)?;
         if exists || !self.migrate_legacy_pairwise_state(jid, &resolved).await? {
             return Ok(exists);
         }
@@ -609,7 +799,7 @@ impl<'a> Signal<'a> {
             .signal_cache
             .has_session(&signal_addr, &*device_snapshot.backend)
             .await
-            .map_err(|e| SignalError::Internal(e.context("session check failed")))
+            .map_err(SignalError::SessionCheck)
     }
 
     /// Delete Signal sessions and identity keys for the given JIDs.
@@ -617,6 +807,8 @@ impl<'a> Signal<'a> {
     /// Matches WA Web's `deleteRemoteSession` which removes both session
     /// and identity as a paired operation. Changes are flushed to the
     /// persistent backend before returning.
+    ///
+    /// Eligible LID devices have both their ordinary and PQ state removed.
     ///
     /// When a supplied PN JID resolves to LID, both namespace representations
     /// are removed so legacy PN state cannot be migrated back after deletion.
@@ -649,28 +841,35 @@ impl<'a> Signal<'a> {
 
         // Acquire per-device session locks before encrypting (matches DM send path)
         let lock_jids = self.client.build_session_lock_keys(&device_jids).await;
-        let _session_guards = self.client.session_guards_for(&lock_jids).await;
+        let session_guards = self.client.session_guards_for(&lock_jids).await;
 
         let plaintext = MessageUtils::encode_and_pad(message);
-        let mut adapter = self.client.signal_adapter().await;
         let mediatype = wacore::send::media_type_from_message(message);
         let hide_decrypt_fail = wacore::send::should_hide_decrypt_fail(message);
 
-        let mut stores = adapter.as_signal_stores();
-        let result = wacore::send::encrypt_for_devices(
-            &*self.client.runtime,
-            &mut stores,
-            self.client,
-            &device_jids,
-            &plaintext,
-            hide_decrypt_fail,
-            mediatype,
-        )
-        .await?;
+        let result = {
+            let mut adapter = self
+                .client
+                .signal_adapter()
+                .with_session_fence(session_guards);
+            let mut stores = adapter.as_signal_stores();
+            wacore::session_engine::publication::PreparedSignal::new(
+                wacore::send::encrypt_for_devices(
+                    &*self.client.runtime,
+                    &mut stores,
+                    self.client,
+                    &device_jids,
+                    &plaintext,
+                    hide_decrypt_fail,
+                    mediatype,
+                )
+                .await?,
+            )
+            .begin_commit()
+        };
+        let confirmation = self.client.confirm_signal_state_pre_wire(None).await?;
 
-        drop(_session_guards);
-        self.client.persist_signal_state_pre_wire().await?;
-
+        let result = result.confirm(confirmation).into_payload();
         Ok((result.participant_nodes, result.includes_prekey_message))
     }
 
@@ -693,9 +892,334 @@ impl Client {
     }
 }
 
+/// Identifier convention for a WhatsApp numeric security code.
+pub use wacore::identity_verification::SecurityCodeVersion;
+
+impl Signal<'_> {
+    /// Fetch a complete device list and return the chat's 60-digit security code.
+    ///
+    /// V3 is PN-based and V4 is LID-based. Compare the same version on both
+    /// devices. This performs usync and may establish missing E2E sessions; it
+    /// never marks a contact verified. Missing keys, incomplete device lists,
+    /// hosted accounts and concurrent identity/device changes return an error
+    /// instead of producing a partial code. The result is a point-in-time
+    /// snapshot and must be refreshed after an identity or device-list change.
+    pub async fn security_code(
+        &self,
+        peer: &Jid,
+        version: SecurityCodeVersion,
+    ) -> Result<String, SignalError> {
+        use wacore::identity_verification::numeric_security_code;
+        use wacore::libsignal::protocol::IdentityKey;
+        if !(peer.is_pn() || peer.is_lid()) || peer.is_bot() {
+            return Err(SignalError::InvalidInput(
+                "security codes require a PN or LID contact".into(),
+            ));
+        }
+        let device = self.client.persistence_manager.get_device_snapshot();
+        let own = device
+            .lid
+            .as_ref()
+            .or(device.pn.as_ref())
+            .ok_or_else(|| SignalError::InvalidInput("own account identity is unavailable".into()))?
+            .to_non_ad();
+        let peer = peer.to_non_ad();
+        self.client
+            .refresh_user_devices(vec![own.clone(), peer.clone()])
+            .await?;
+        let topology = self.client.device_topology.current();
+        let own_address = self.client.resolve_encryption_jid(&own).await;
+        let peer_address = self.client.resolve_encryption_jid(&peer).await;
+        let own_devices = self
+            .client
+            .get_devices_from_registry(&own_address)
+            .await
+            .ok_or_else(|| SignalError::InvalidInput("own device list is unavailable".into()))?;
+        let peer_devices = self
+            .client
+            .get_devices_from_registry(&peer_address)
+            .await
+            .ok_or_else(|| SignalError::InvalidInput("peer device list is unavailable".into()))?;
+        if own_devices.iter().chain(&peer_devices).any(Jid::is_hosted) {
+            return Err(SignalError::Unsupported(
+                "hosted account verification".into(),
+            ));
+        }
+        if !own_devices.iter().any(|j| j.device == 0) || !peer_devices.iter().any(|j| j.device == 0)
+        {
+            return Err(SignalError::InvalidInput(
+                "primary device is missing".into(),
+            ));
+        }
+        let is_own_device = |j: &Jid| {
+            device
+                .pn
+                .iter()
+                .chain(device.lid.iter())
+                .any(|own| own.device == j.device && own.is_same_user_as(j))
+        };
+        let mut session_devices: Vec<_> = own_devices
+            .iter()
+            .chain(&peer_devices)
+            .filter(|j| !is_own_device(j))
+            .cloned()
+            .collect();
+        wacore::types::jid::sort_dedup_by_device(&mut session_devices);
+        self.client.ensure_e2e_sessions(&session_devices).await?;
+        let continuity = self.client.signal_cache.identity_continuity.snapshot();
+        let mut own_keys = vec![IdentityKey::new(device.identity_key.public_key)];
+        let mut peer_keys = Vec::with_capacity(peer_devices.len());
+        for (devices, keys, local) in [
+            (&own_devices, &mut own_keys, true),
+            (&peer_devices, &mut peer_keys, false),
+        ] {
+            for jid in devices {
+                if is_own_device(jid) {
+                    if local {
+                        continue;
+                    }
+                    keys.push(IdentityKey::new(device.identity_key.public_key));
+                } else {
+                    let resolved = self.client.resolve_encryption_jid(jid).await;
+                    let address = resolved.to_protocol_address();
+                    let bytes = self
+                        .client
+                        .signal_cache
+                        .get_identity(&address, device.backend.as_ref())
+                        .await?
+                        .ok_or_else(|| {
+                            SignalError::InvalidInput("a device identity key is unavailable".into())
+                        })?;
+                    keys.push(IdentityKey::new(
+                        PublicKey::from_djb_public_key_bytes(&bytes)
+                            .map_err(SignalProtocolError::from)?,
+                    ));
+                }
+            }
+        }
+        if peer_address.is_same_user_as(&own_address) {
+            peer_keys.clone_from(&own_keys);
+        }
+        let local_identifier;
+        let remote_identifier;
+        match version {
+            SecurityCodeVersion::V3 => {
+                local_identifier = device.pn.clone().ok_or_else(|| {
+                    SignalError::InvalidInput("own phone number is unavailable".into())
+                })?;
+                remote_identifier = if peer.is_pn() {
+                    peer.clone()
+                } else {
+                    let phone = self
+                        .client
+                        .lid_pn_cache
+                        .get_phone_number(&peer.user)
+                        .await
+                        .ok_or_else(|| {
+                            SignalError::InvalidInput("peer phone number is unavailable".into())
+                        })?;
+                    if self
+                        .client
+                        .lid_pn_cache
+                        .get_current_lid(&phone)
+                        .await
+                        .as_deref()
+                        != Some(peer.user.as_str())
+                    {
+                        return Err(SignalError::InvalidInput(
+                            "peer phone-number mapping is no longer current".into(),
+                        ));
+                    }
+                    Jid::pn(phone)
+                };
+            }
+            SecurityCodeVersion::V4 => {
+                local_identifier = device
+                    .lid
+                    .clone()
+                    .ok_or_else(|| SignalError::InvalidInput("own LID is unavailable".into()))?;
+                remote_identifier = peer_address.clone();
+                if !remote_identifier.is_lid() {
+                    return Err(SignalError::InvalidInput("peer LID is unavailable".into()));
+                }
+            }
+        }
+        let code = wacore::runtime::blocking(&*self.client.runtime, move || {
+            numeric_security_code(
+                version,
+                &local_identifier,
+                &own_keys,
+                &remote_identifier,
+                &peer_keys,
+            )
+        })
+        .await
+        .map_err(|e| SignalError::InvalidInput(e.to_string()))?;
+        let current_device = self.client.persistence_manager.get_device_snapshot();
+        if current_device.identity_key.public_key != device.identity_key.public_key
+            || current_device.pn != device.pn
+            || current_device.lid != device.lid
+            || self.client.device_topology.current() != topology
+            || !self
+                .client
+                .signal_cache
+                .identity_continuity
+                .unchanged_for(continuity, [&own_address.user[..], &peer_address.user[..]])
+        {
+            return Err(SignalError::InvalidInput(
+                "identities or devices changed during verification; retry".into(),
+            ));
+        }
+        Ok(code)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn direct_pairwise_decrypt_accepts_classic_v4_messages() {
+        use wacore::libsignal::engine::{RustCrypto, codec};
+        use wacore::libsignal::protocol::{IdentityKey, SessionRecord};
+
+        let (sender, _) = crate::test_utils::create_iq_test_client().await;
+        let (receiver, _) = crate::test_utils::create_iq_test_client().await;
+        let peer = Jid::lid("100000000000089");
+        let recipient = Jid::lid("100000000000090");
+        let address = recipient.to_protocol_address();
+        let device = receiver.persistence_manager.get_device_snapshot();
+        let bundle = PreKeyBundle::new(
+            device.registration_id,
+            1.into(),
+            None,
+            device.signed_pre_key_id.into(),
+            device.signed_pre_key.public_key,
+            device.signed_pre_key_signature.to_vec(),
+            IdentityKey::new(device.identity_key.public_key),
+        )
+        .unwrap();
+        sender
+            .signal()
+            .install_prekey_bundle(&recipient, &bundle)
+            .await
+            .unwrap();
+        let stored = sender
+            .persistence_manager
+            .backend_ref()
+            .get_session(address.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut record = codec::decode_session_record(&RustCrypto, &stored).unwrap();
+        record.current.as_mut().unwrap().version = 4;
+        sender
+            .signal_cache
+            .put_session(
+                &address,
+                SessionRecord::deserialize(&codec::encode_session_record(&record)).unwrap(),
+            )
+            .await;
+
+        let (kind, wire) = sender
+            .signal()
+            .encrypt_message(&recipient, b"classic v4")
+            .await
+            .unwrap();
+        assert_eq!(kind, EncType::PreKeyMessage);
+        let plaintext = receiver
+            .signal()
+            .decrypt_message(&peer, kind, &wire)
+            .await
+            .unwrap();
+        assert_eq!(plaintext, b"classic v4");
+
+        let (_, wire) = sender
+            .signal()
+            .encrypt_message(&recipient, b"next")
+            .await
+            .unwrap();
+        let wrapper = PreKeySignalMessage::try_from(wire.as_slice()).unwrap();
+        let plaintext = receiver
+            .signal()
+            .decrypt_message(&peer, EncType::Message, wrapper.message().serialized())
+            .await
+            .unwrap();
+        assert_eq!(plaintext, b"next");
+    }
+
+    /// Gate the real cold session read after encryption/decryption has taken
+    /// its guards, so recovery cannot retire the account during identity writes.
+    #[tokio::test]
+    async fn direct_pairwise_writers_hold_account_before_cold_session_io() {
+        use crate::store::release::tests::ProbeBackend;
+        use std::sync::Arc;
+        use wacore::libsignal::protocol::{IdentityKey, KeyPair};
+        for decrypt in [false, true] {
+            let (mut probe, _) = ProbeBackend::new();
+            let (release, gate) = async_channel::unbounded();
+            let (entered, arrived) = async_channel::unbounded();
+            probe.gate = Some(gate);
+            probe.entered = Some(entered);
+            probe.gate_method = "get_session";
+            let (client, _) =
+                crate::test_utils::create_iq_test_client_with_backend(Arc::new(probe)).await;
+            let user = Jid::pn_device("12025550132", 7);
+            let operation = {
+                let client = client.clone();
+                let user = user.clone();
+                tokio::spawn(async move {
+                    if decrypt {
+                        let key = KeyPair::generate(&mut rand::make_rng::<rand::rngs::StdRng>());
+                        let identity = IdentityKey::new(key.public_key);
+                        let message = SignalMessage::new(
+                            3,
+                            &[0; 32],
+                            key.public_key,
+                            0,
+                            0,
+                            &[0; 16],
+                            &identity,
+                            &identity,
+                        )
+                        .unwrap();
+                        client
+                            .signal()
+                            .decrypt_pairwise_at(&user, &CiphertextMessage::SignalMessage(message))
+                            .await
+                            .map(|_| ())
+                    } else {
+                        client
+                            .signal()
+                            .encrypt_pairwise_at(&user, b"fictitious plaintext")
+                            .await
+                            .map(|_| ())
+                    }
+                })
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), arrived.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let primary = client
+                .session_lock_for(user.with_device(0).to_protocol_address().as_str())
+                .await;
+            assert!(
+                primary.try_lock().is_none(),
+                "direct pairwise writers must fence the account before reading the session"
+            );
+            release.send(()).await.unwrap();
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_secs(5), operation)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .is_err()
+            );
+            assert!(primary.try_lock().is_some());
+            client.signal_shutdown_sync();
+        }
+    }
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
@@ -704,6 +1228,7 @@ mod tests {
     use wacore_binary::Server;
 
     use crate::lid_pn_cache::LearningSource;
+    #[cfg(not(target_arch = "wasm32"))]
     use crate::test_utils::seed_peer_session;
 
     async fn memory_client() -> (Arc<Client>, Arc<InMemoryBackend>) {
@@ -718,11 +1243,998 @@ mod tests {
         (client, backend)
     }
 
+    async fn companion_group_sender(group: &Jid, author: &Jid) -> (Arc<Client>, Vec<u8>) {
+        use wacore::libsignal::protocol::{KeyPair, SenderKeyRecord};
+        let (client, backend) = memory_client().await;
+        client
+            .persistence_manager
+            .process_command(crate::store::commands::DeviceCommand::SetId(Some(
+                author.clone(),
+            )))
+            .await;
+        let pair = KeyPair::generate(&mut rand::make_rng::<rand::rngs::StdRng>());
+        let mut record = SenderKeyRecord::new_empty();
+        record
+            .add_sender_key_state(3, 17, 0, &[7; 32], pair.public_key, Some(pair.private_key))
+            .unwrap();
+        let name = make_sender_key_name(group, &author.to_protocol_address());
+        backend
+            .put_sender_key(name.cache_key(), &record.serialize().unwrap())
+            .await
+            .unwrap();
+        let distribution =
+            SenderKeyDistributionMessage::new(3, 17, 0, [7; 32], pair.public_key).unwrap();
+        (client, distribution.serialize())
+    }
+
+    #[tokio::test]
+    async fn companion_sender_key_addresses_remain_independent() {
+        let group = Jid::new("120363000000000001", Server::Group);
+        let (receiver, backend) = memory_client().await;
+        let mut previous_ciphertext: Option<Vec<u8>> = None;
+        for device in [33, 81] {
+            let author = Jid::pn_device("15550001000", device);
+            let (sender, distribution) = companion_group_sender(&group, &author).await;
+            receiver
+                .signal()
+                .process_sender_key_distribution(&group, &author, &distribution)
+                .await
+                .unwrap();
+            let exact = make_sender_key_name(&group, &author.to_protocol_address());
+            assert!(
+                backend
+                    .get_sender_key(exact.cache_key())
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+            let (_, ciphertext) = sender
+                .signal()
+                .encrypt_group_message(&group, &[device as u8])
+                .await
+                .unwrap();
+            if let Some(previous) = previous_ciphertext.as_ref() {
+                assert!(matches!(
+                    receiver
+                        .signal()
+                        .decrypt_group_message(&group, &author, previous)
+                        .await,
+                    Err(SignalError::Protocol(
+                        SignalProtocolError::SignatureValidationFailed
+                    ))
+                ));
+            }
+            let mut tampered = ciphertext.clone();
+            *tampered.last_mut().unwrap() ^= 1;
+            assert!(matches!(
+                receiver
+                    .signal()
+                    .decrypt_group_message(&group, &author, &tampered)
+                    .await,
+                Err(SignalError::Protocol(
+                    SignalProtocolError::SignatureValidationFailed
+                ))
+            ));
+            assert_eq!(
+                receiver
+                    .signal()
+                    .decrypt_group_message(&group, &author, &ciphertext)
+                    .await
+                    .unwrap(),
+                [device as u8]
+            );
+            assert!(
+                receiver
+                    .signal()
+                    .decrypt_group_message(&group, &author, &ciphertext)
+                    .await
+                    .is_err()
+            );
+            previous_ciphertext = Some(ciphertext);
+        }
+        let bare = make_sender_key_name(&group, &Jid::pn("15550001000").to_protocol_address());
+        assert!(
+            backend
+                .get_sender_key(bare.cache_key())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        for device in [33, 81] {
+            assert!(
+                receiver
+                    .signal()
+                    .has_sender_key(&group, &Jid::pn_device("15550001000", device))
+                    .await
+                    .unwrap()
+            );
+        }
+        receiver
+            .signal()
+            .delete_sender_key(&group, &Jid::pn_device("15550001000", 33))
+            .await
+            .unwrap();
+        assert!(
+            !receiver
+                .signal()
+                .has_sender_key(&group, &Jid::pn_device("15550001000", 33))
+                .await
+                .unwrap()
+        );
+        assert!(
+            receiver
+                .signal()
+                .has_sender_key(&group, &Jid::pn_device("15550001000", 81))
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn companion_lid_sender_key_keeps_its_device() {
+        let group = Jid::new("120363000000000001", Server::Group);
+        let pn = Jid::pn_device("15550001000", 33);
+        let lid = Jid::lid_device("100000000000001", 33);
+        let (sender, distribution) = companion_group_sender(&group, &pn).await;
+        let (receiver, backend) = memory_client().await;
+        receiver
+            .signal()
+            .process_sender_key_distribution(&group, &lid, &distribution)
+            .await
+            .unwrap();
+        let exact = make_sender_key_name(&group, &lid.to_protocol_address());
+        let bare = make_sender_key_name(&group, &lid.to_non_ad().to_protocol_address());
+        assert!(
+            backend
+                .get_sender_key(exact.cache_key())
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            backend
+                .get_sender_key(bare.cache_key())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let (_, ciphertext) = sender
+            .signal()
+            .encrypt_group_message(&group, b"LID companion")
+            .await
+            .unwrap();
+        assert_eq!(
+            receiver
+                .signal()
+                .decrypt_group_message(&group, &lid, &ciphertext)
+                .await
+                .unwrap(),
+            b"LID companion"
+        );
+    }
+
+    #[tokio::test]
+    async fn companion_distribution_preserves_legacy_replay_and_skipped_keys() {
+        let group = Jid::new("120363000000000001", Server::Group);
+        let author = Jid::pn_device("15550001000", 33);
+        let bare_author = author.to_non_ad();
+        let (sender, distribution) = companion_group_sender(&group, &author).await;
+        let (receiver, backend) = memory_client().await;
+        receiver
+            .signal()
+            .process_sender_key_distribution(&group, &bare_author, &distribution)
+            .await
+            .unwrap();
+        let mut ciphertexts = Vec::new();
+        for value in 0..3u8 {
+            ciphertexts.push(
+                sender
+                    .signal()
+                    .encrypt_group_message(&group, &[value])
+                    .await
+                    .unwrap()
+                    .1,
+            );
+        }
+        for index in [0, 2] {
+            assert_eq!(
+                receiver
+                    .signal()
+                    .decrypt_group_message(&group, &bare_author, &ciphertexts[index])
+                    .await
+                    .unwrap(),
+                [index as u8]
+            );
+        }
+        let legacy = make_sender_key_name(&group, &bare_author.to_protocol_address());
+        let before = backend
+            .get_sender_key(legacy.cache_key())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            receiver
+                .signal()
+                .decrypt_group_message(&group, &author, &ciphertexts[1])
+                .await,
+            Err(SignalError::Protocol(
+                SignalProtocolError::NoSenderKeyState(_)
+            ))
+        ));
+        receiver
+            .signal()
+            .process_sender_key_distribution(&group, &author, &distribution)
+            .await
+            .unwrap();
+        assert_eq!(
+            backend
+                .get_sender_key(legacy.cache_key())
+                .await
+                .unwrap()
+                .unwrap(),
+            before
+        );
+        for index in [0, 2] {
+            assert!(
+                receiver
+                    .signal()
+                    .decrypt_group_message(&group, &author, &ciphertexts[index])
+                    .await
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            receiver
+                .signal()
+                .decrypt_group_message(&group, &author, &ciphertexts[1])
+                .await
+                .unwrap(),
+            [1]
+        );
+        receiver.signal_shutdown_sync();
+        let restarted = crate::test_utils::create_test_client_with_backend(backend).await;
+        restarted
+            .signal()
+            .process_sender_key_distribution(&group, &author, &distribution)
+            .await
+            .unwrap();
+        assert!(
+            restarted
+                .signal()
+                .decrypt_group_message(&group, &author, &ciphertexts[1])
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn companion_distribution_does_not_inherit_another_signing_identity() {
+        let group = Jid::new("120363000000000001", Server::Group);
+        let author = Jid::pn_device("15550001000", 33);
+        let (old_sender, old_distribution) = companion_group_sender(&group, &author).await;
+        let (receiver, _) = memory_client().await;
+        receiver
+            .signal()
+            .process_sender_key_distribution(&group, &author.to_non_ad(), &old_distribution)
+            .await
+            .unwrap();
+        let (_, old_ciphertext) = old_sender
+            .signal()
+            .encrypt_group_message(&group, b"old")
+            .await
+            .unwrap();
+        receiver
+            .signal()
+            .decrypt_group_message(&group, &author.to_non_ad(), &old_ciphertext)
+            .await
+            .unwrap();
+        let (new_sender, new_distribution) = companion_group_sender(&group, &author).await;
+        receiver
+            .signal()
+            .process_sender_key_distribution(&group, &author, &new_distribution)
+            .await
+            .unwrap();
+        let (_, ciphertext) = new_sender
+            .signal()
+            .encrypt_group_message(&group, b"new")
+            .await
+            .unwrap();
+        assert_eq!(
+            receiver
+                .signal()
+                .decrypt_group_message(&group, &author, &ciphertext)
+                .await
+                .unwrap(),
+            b"new"
+        );
+    }
+
+    #[tokio::test]
+    async fn companion_deletion_does_not_restore_stale_legacy_counters() {
+        for restart in [false, true] {
+            let group = Jid::new("120363000000000001", Server::Group);
+            let author = Jid::pn_device("15550001000", 33);
+            let (sender, distribution) = companion_group_sender(&group, &author).await;
+            let (mut receiver, backend) = memory_client().await;
+            receiver
+                .signal()
+                .process_sender_key_distribution(&group, &author.to_non_ad(), &distribution)
+                .await
+                .unwrap();
+            let (_, first) = sender
+                .signal()
+                .encrypt_group_message(&group, b"before upgrade")
+                .await
+                .unwrap();
+            receiver
+                .signal()
+                .decrypt_group_message(&group, &author.to_non_ad(), &first)
+                .await
+                .unwrap();
+            receiver
+                .signal()
+                .process_sender_key_distribution(&group, &author, &distribution)
+                .await
+                .unwrap();
+            let (_, second) = sender
+                .signal()
+                .encrypt_group_message(&group, b"after upgrade")
+                .await
+                .unwrap();
+            receiver
+                .signal()
+                .decrypt_group_message(&group, &author, &second)
+                .await
+                .unwrap();
+            let current_distribution = sender
+                .signal()
+                .sender_key_distribution(&group, &author)
+                .await
+                .unwrap();
+            receiver
+                .signal()
+                .delete_sender_key(&group, &author)
+                .await
+                .unwrap();
+            if restart {
+                receiver.signal_shutdown_sync();
+                receiver = crate::test_utils::create_test_client_with_backend(backend).await;
+            }
+            assert!(
+                !receiver
+                    .signal()
+                    .has_sender_key(&group, &author)
+                    .await
+                    .unwrap()
+            );
+            let (_, replacement_distribution) = companion_group_sender(&group, &author).await;
+            receiver
+                .signal()
+                .process_sender_key_distribution(&group, &author, &replacement_distribution)
+                .await
+                .unwrap();
+            receiver
+                .signal()
+                .process_sender_key_distribution(&group, &author, &current_distribution)
+                .await
+                .unwrap();
+            assert!(
+                receiver
+                    .signal()
+                    .decrypt_group_message(&group, &author, &second)
+                    .await
+                    .is_err(),
+                "a current redistribution must not resurrect an already consumed ciphertext; restart={restart}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn companion_sender_can_encrypt_after_a_durable_clear() {
+        let group = Jid::new("120363000000000001", Server::Group);
+        let author = Jid::pn_device("15550001000", 33);
+        let (sender, _) = companion_group_sender(&group, &author).await;
+        sender
+            .signal()
+            .delete_sender_key(&group, &author)
+            .await
+            .unwrap();
+        assert!(
+            !sender
+                .signal()
+                .has_sender_key(&group, &author)
+                .await
+                .unwrap()
+        );
+        let (distribution, ciphertext) = sender
+            .signal()
+            .encrypt_group_message(&group, b"fresh chain")
+            .await
+            .unwrap();
+        let (receiver, _) = memory_client().await;
+        receiver
+            .signal()
+            .process_sender_key_distribution(
+                &group,
+                &author,
+                &distribution.expect("fresh distribution"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            receiver
+                .signal()
+                .decrypt_group_message(&group, &author, &ciphertext)
+                .await
+                .unwrap(),
+            b"fresh chain"
+        );
+    }
+
+    #[tokio::test]
+    async fn companion_clear_reports_write_failure_and_retains_its_fence() {
+        let group = Jid::new("120363000000000001", Server::Group);
+        let author = Jid::pn_device("15550001000", 33);
+        let (_, distribution) = companion_group_sender(&group, &author).await;
+        let (receiver, backend) = memory_client().await;
+        receiver
+            .signal()
+            .process_sender_key_distribution(&group, &author, &distribution)
+            .await
+            .unwrap();
+        backend.set_fail_sender_key_writes(true);
+        assert!(
+            receiver
+                .signal()
+                .delete_sender_key(&group, &author)
+                .await
+                .is_err()
+        );
+        assert!(
+            !receiver
+                .signal()
+                .has_sender_key(&group, &author)
+                .await
+                .unwrap()
+        );
+        backend.set_fail_sender_key_writes(false);
+        receiver
+            .signal()
+            .delete_sender_key(&group, &author)
+            .await
+            .unwrap();
+        receiver.signal_shutdown_sync();
+        let restarted = crate::test_utils::create_test_client_with_backend(backend).await;
+        assert!(
+            !restarted
+                .signal()
+                .has_sender_key(&group, &author)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn serialized_signal_output_uses_the_provider_and_rolls_back_failed_callbacks() {
+        use crate::test_utils::{create_test_client_with_runtime, crypto::CountingCrypto};
+        use wacore::libsignal::protocol::{SessionStore, message_encrypt_serialized_with_provider};
+        use wacore::runtime::CryptoRuntime;
+        let provider = Arc::new(CountingCrypto::default());
+        let client = create_test_client_with_runtime(
+            "serialized-crypto",
+            Arc::new(CryptoRuntime::new(
+                Arc::new(crate::TokioRuntime),
+                provider.clone(),
+            )),
+        )
+        .await;
+        let peer = Jid::pn_device("15550003004", 1);
+        seed_peer_session(&client, &peer).await;
+        let address = peer.to_protocol_address();
+        let mut stores = client.signal_adapter();
+        let output = message_encrypt_serialized_with_provider(
+            &*provider,
+            &[7; 4096],
+            &address,
+            &mut stores.session_store,
+            &mut stores.identity_store,
+        )
+        .await
+        .unwrap();
+        assert!(!output.serialized().is_empty());
+        assert_eq!(provider.encrypts.load(Ordering::Relaxed), 1);
+        assert!(provider.macs.load(Ordering::Relaxed) > 0);
+        let before = stores
+            .session_store
+            .load_session(&address)
+            .await
+            .unwrap()
+            .unwrap()
+            .serialize()
+            .unwrap();
+        for fail_mac in [false, true] {
+            provider.fail_encrypt.store(!fail_mac, Ordering::Relaxed);
+            provider.fail_mac.store(fail_mac, Ordering::Relaxed);
+            assert!(
+                message_encrypt_serialized_with_provider(
+                    &*provider,
+                    b"failed callback",
+                    &address,
+                    &mut stores.session_store,
+                    &mut stores.identity_store
+                )
+                .await
+                .is_err()
+            );
+            assert_eq!(
+                stores
+                    .session_store
+                    .load_session(&address)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .serialize()
+                    .unwrap(),
+                before
+            );
+        }
+        provider.fail_encrypt.store(false, Ordering::Relaxed);
+        provider.fail_mac.store(false, Ordering::Relaxed);
+        client.signal_shutdown_sync();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn device_fanout_forwards_the_runtime_provider_inline_and_in_spawned_chunks() {
+        use crate::test_utils::{create_test_client_with_runtime, crypto::CountingCrypto};
+        use wacore::runtime::CryptoRuntime;
+        use wacore::send::{SessionPlan, encrypt_for_devices_with_sessions};
+        let provider = Arc::new(CountingCrypto::default());
+        let client = create_test_client_with_runtime(
+            "fanout-provider",
+            Arc::new(CryptoRuntime::new(
+                Arc::new(crate::TokioRuntime),
+                provider.clone(),
+            )),
+        )
+        .await;
+        for count in [5, 6] {
+            let devices: Vec<_> = (1..=count)
+                .map(|id| Jid::pn_device("15550003004", id))
+                .collect();
+            for peer in &devices {
+                seed_peer_session(&client, peer).await;
+            }
+            let before = provider.encrypts.load(Ordering::Relaxed);
+            let macs = provider.macs.load(Ordering::Relaxed);
+            let mut adapter = client.signal_adapter();
+            let result = encrypt_for_devices_with_sessions(
+                &*client.runtime,
+                &mut adapter.as_signal_stores(),
+                &devices,
+                b"fanout provider contract",
+                false,
+                None,
+                SessionPlan::assume_ready(devices.len()),
+            )
+            .await;
+            assert_eq!(result.encrypted_devices.len(), devices.len());
+            assert_eq!(
+                provider.encrypts.load(Ordering::Relaxed) - before,
+                devices.len()
+            );
+            assert!(provider.macs.load(Ordering::Relaxed) > macs);
+        }
+        client.signal_shutdown_sync();
+    }
+
+    #[tokio::test]
+    async fn explicit_crypto_provider_executes_signal_callbacks_and_rolls_back_failures() {
+        use crate::test_utils::{create_test_client_with_runtime, crypto::CountingCrypto};
+        use wacore::libsignal::protocol::SessionStore;
+        use wacore::runtime::CryptoRuntime;
+        let first = Arc::new(CountingCrypto::default());
+        let second = Arc::new(CountingCrypto::default());
+        let alice = create_test_client_with_runtime(
+            "crypto-alice",
+            Arc::new(CryptoRuntime::new(
+                Arc::new(crate::TokioRuntime),
+                first.clone(),
+            )),
+        )
+        .await;
+        let bob = create_test_client_with_runtime(
+            "crypto-bob",
+            Arc::new(CryptoRuntime::new(
+                Arc::new(crate::TokioRuntime),
+                second.clone(),
+            )),
+        )
+        .await;
+        let alice_jid = Jid::new("15550003001", Server::Pn);
+        for (client, jid) in [
+            (&alice, alice_jid.clone()),
+            (&bob, Jid::new("15550003002", Server::Pn)),
+        ] {
+            client
+                .persistence_manager
+                .process_command(crate::store::commands::DeviceCommand::SetId(Some(jid)))
+                .await;
+        }
+        let peer = Jid::pn_device("15550003003", 1);
+        seed_peer_session(&alice, &peer).await;
+        alice
+            .signal()
+            .encrypt_message(&peer, &vec![7; 4096])
+            .await
+            .unwrap();
+        assert_eq!(first.encrypts.load(Ordering::Relaxed), 1);
+        assert!(first.macs.load(Ordering::Relaxed) > 0);
+        assert_eq!(second.encrypts.load(Ordering::Relaxed), 0);
+        let address = peer.to_protocol_address();
+        let before = alice
+            .signal_adapter()
+            .session_store
+            .load_session(&address)
+            .await
+            .unwrap()
+            .unwrap()
+            .serialize()
+            .unwrap();
+        first.fail_encrypt.store(true, Ordering::Relaxed);
+        assert!(
+            alice
+                .signal()
+                .encrypt_message(&peer, b"failed callback")
+                .await
+                .is_err()
+        );
+        let after = alice
+            .signal_adapter()
+            .session_store
+            .load_session(&address)
+            .await
+            .unwrap()
+            .unwrap()
+            .serialize()
+            .unwrap();
+        assert_eq!(before, after);
+        first.fail_encrypt.store(false, Ordering::Relaxed);
+        first.fail_mac.store(true, Ordering::Relaxed);
+        assert!(
+            alice
+                .signal()
+                .encrypt_message(&peer, b"failed MAC callback")
+                .await
+                .is_err()
+        );
+        let after = alice
+            .signal_adapter()
+            .session_store
+            .load_session(&address)
+            .await
+            .unwrap()
+            .unwrap()
+            .serialize()
+            .unwrap();
+        assert_eq!(before, after);
+        first.fail_mac.store(false, Ordering::Relaxed);
+        // Exercise checkout cancellation when the failed operation would have
+        // extended the durable reservation, not just a lease-covered index.
+        for _ in 1..wacore::libsignal::protocol::consts::SENDER_CHAIN_RESERVATION_BATCH {
+            alice
+                .signal()
+                .encrypt_message(&peer, b"advance to lease boundary")
+                .await
+                .unwrap();
+        }
+        let before_boundary = alice
+            .signal_adapter()
+            .session_store
+            .load_session(&address)
+            .await
+            .unwrap()
+            .unwrap()
+            .serialize()
+            .unwrap();
+        first.fail_mac.store(true, Ordering::Relaxed);
+        assert!(
+            alice
+                .signal()
+                .encrypt_message(&peer, b"failed reservation extension")
+                .await
+                .is_err()
+        );
+        let after_boundary = alice
+            .signal_adapter()
+            .session_store
+            .load_session(&address)
+            .await
+            .unwrap()
+            .unwrap()
+            .serialize()
+            .unwrap();
+        assert_eq!(before_boundary, after_boundary);
+        first.fail_mac.store(false, Ordering::Relaxed);
+        let group = Jid::new("120363000000000003", Server::Group);
+        let plaintext = vec![9; 4096];
+        let (distribution, ciphertext) = alice
+            .signal()
+            .encrypt_group_message(&group, &plaintext)
+            .await
+            .unwrap();
+        bob.signal()
+            .process_sender_key_distribution(&group, &alice_jid, &distribution.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            bob.signal()
+                .decrypt_group_message(&group, &alice_jid, &ciphertext)
+                .await
+                .unwrap(),
+            plaintext
+        );
+        assert_eq!(second.decrypts.load(Ordering::Relaxed), 1);
+        assert!(second.macs.load(Ordering::Relaxed) > 0);
+        assert_eq!(second.encrypts.load(Ordering::Relaxed), 0);
+        alice.signal_shutdown_sync();
+        bob.signal_shutdown_sync();
+    }
+
+    #[tokio::test]
+    async fn security_code_rejects_non_contact_and_offline_partial_state() {
+        let (client, _) = memory_client().await;
+        let invalid: Jid = "12345@g.us".parse().unwrap();
+        assert!(matches!(
+            client
+                .signal()
+                .security_code(&invalid, SecurityCodeVersion::V3)
+                .await,
+            Err(SignalError::InvalidInput(_))
+        ));
+        let peer = Jid::pn("15551234567");
+        for user in ["15550001000", peer.user.as_str()] {
+            client
+                .update_device_list(DeviceListRecord {
+                    user: user.into(),
+                    devices: [DeviceInfo::new(0, None)].into(),
+                    timestamp: wacore::time::now_secs(),
+                    phash: None,
+                    raw_id: None,
+                })
+                .await
+                .unwrap();
+        }
+        assert!(
+            matches!(
+                client
+                    .signal()
+                    .security_code(&peer, SecurityCodeVersion::V3)
+                    .await,
+                Err(SignalError::Internal(_))
+            ),
+            "a cached primary-only record must not substitute for a failed authoritative refresh"
+        );
+    }
+
+    async fn security_code_success(version: SecurityCodeVersion) {
+        use wacore::identity_verification::numeric_security_code;
+        use wacore::libsignal::protocol::{IdentityKey, IdentityKeyPair, PrivateKey};
+        use wacore_binary::builder::NodeBuilder;
+
+        let (client, transport) =
+            crate::test_utils::create_iq_test_client_with_backend(Arc::new(InMemoryBackend::new()))
+                .await;
+        let own_pn = Jid::pn("15550001000");
+        let peer_pn = Jid::pn("15550002000");
+        let own_lid = Jid::lid("100000000000001");
+        let peer_lid = Jid::lid("100000000000002");
+        for command in [
+            crate::store::commands::DeviceCommand::SetId(Some(own_pn.clone())),
+            crate::store::commands::DeviceCommand::SetLid(Some(own_lid.clone())),
+        ] {
+            client.persistence_manager.process_command(command).await;
+        }
+        client
+            .lid_pn_cache
+            .warm_up([
+                crate::lid_pn_cache::LidPnEntry::new(
+                    own_lid.user.to_string(),
+                    own_pn.user.to_string(),
+                    LearningSource::Other,
+                ),
+                crate::lid_pn_cache::LidPnEntry::new(
+                    peer_lid.user.to_string(),
+                    peer_pn.user.to_string(),
+                    LearningSource::Other,
+                ),
+            ])
+            .await;
+        let device = client.persistence_manager.get_device_snapshot();
+        // The usync lists are authenticated by each account's primary identity.
+        // Keep both signers so this fixture can supply complete signed lists.
+        let own_primary = device.identity_key.clone();
+        client
+            .signal_cache
+            .put_identity(
+                &own_lid.to_protocol_address(),
+                own_primary.public_key.public_key_bytes(),
+            )
+            .await;
+        let peer_private = PrivateKey::deserialize(&[73; 32]).unwrap();
+        let peer_primary = IdentityKeyPair::new(
+            IdentityKey::new(peer_private.public_key().unwrap()),
+            peer_private,
+        );
+        let mut own_keys = vec![IdentityKey::new(device.identity_key.public_key)];
+        let mut peer_keys = Vec::new();
+        for (jid, local) in [
+            (own_lid.with_device(2), true),
+            (peer_lid.clone(), false),
+            (peer_lid.with_device(3), false),
+        ] {
+            let bundle = if jid == peer_lid {
+                peer_prekey_bundle_with_identity(4242, u32::from(jid.device), &peer_primary)
+            } else {
+                peer_prekey_bundle(4242, u32::from(jid.device))
+            };
+            let keys = if local { &mut own_keys } else { &mut peer_keys };
+            keys.push(*bundle.identity_key().unwrap());
+            client
+                .signal()
+                .install_prekey_bundle(&jid, &bundle)
+                .await
+                .unwrap();
+        }
+        // A warm primary-only snapshot must still be replaced by the response.
+        for user in [&own_lid, &peer_lid] {
+            client
+                .update_device_list(DeviceListRecord {
+                    user: user.user.as_str().into(),
+                    devices: [DeviceInfo::new(0, None)].into(),
+                    timestamp: wacore::time::now_secs(),
+                    phash: None,
+                    raw_id: None,
+                })
+                .await
+                .unwrap();
+        }
+
+        let signal = client.signal();
+        let request = signal.security_code(&peer_lid, version);
+        let server = async {
+            let request = crate::test_utils::decode_sent_iq(&transport, 0).await;
+            let request = request.get();
+            assert_eq!(
+                request.attrs().optional_string("xmlns").as_deref(),
+                Some("usync")
+            );
+            let users = request
+                .get_optional_child("usync")
+                .unwrap()
+                .get_optional_child("list")
+                .unwrap();
+            let mut requested: Vec<_> = users
+                .children()
+                .unwrap()
+                .iter()
+                .map(|user| user.attrs().optional_jid("jid").unwrap())
+                .collect();
+            requested.sort_by(|a, b| a.user.cmp(&b.user));
+            assert_eq!(requested, [own_lid.clone(), peer_lid.clone()]);
+            let id = request.attrs().optional_string("id").unwrap();
+            let response = NodeBuilder::new("iq")
+                .attr("type", "result")
+                .attr("id", id.as_ref())
+                .attr("from", Jid::pn(""))
+                .children([NodeBuilder::new("usync")
+                    .children([NodeBuilder::new("list")
+                        .children([(&own_lid, 2u16), (&peer_lid, 3u16)].into_iter().map(
+                            |(jid, companion)| {
+                                let mut indexes = waproto::whatsapp::ADVKeyIndexList::default();
+                                indexes.raw_id = Some(1);
+                                indexes.timestamp = Some(1000);
+                                indexes.current_index = Some(u32::from(companion));
+                                indexes.valid_indexes = vec![0, u32::from(companion)];
+                                let mut signed =
+                                    waproto::whatsapp::ADVSignedKeyIndexList::default();
+                                let details = waproto::codec::adv_key_index_list_to_vec(&indexes);
+                                let signing_key = if jid == &own_lid {
+                                    &own_primary.private_key
+                                } else {
+                                    peer_primary.private_key()
+                                };
+                                signed.account_signature_key = Some(
+                                    signing_key.public_key().unwrap().public_key_bytes().to_vec(),
+                                );
+                                signed.account_signature = Some(
+                                    signing_key
+                                        .calculate_signature(
+                                            &[&[6, 2], details.as_slice()].concat(),
+                                            &mut rand::make_rng::<rand::rngs::StdRng>(),
+                                        )
+                                        .expect("synthetic primary key-index signature")
+                                        .to_vec(),
+                                );
+                                signed.details = Some(details);
+                                NodeBuilder::new("user")
+                                    .attr("jid", jid)
+                                    .children([NodeBuilder::new("devices")
+                                        .children([
+                                            NodeBuilder::new("device-list")
+                                                .children([0, companion].map(|id| {
+                                                    NodeBuilder::new("device")
+                                                        .attr("id", id.to_string())
+                                                        .attr("key-index", id.to_string())
+                                                        .build()
+                                                }))
+                                                .build(),
+                                            NodeBuilder::new("key-index-list")
+                                                .attr("ts", "1000")
+                                                .bytes(waproto::codec::adv_signed_key_index_list_to_vec(&signed))
+                                                .build(),
+                                        ])
+                                        .build()])
+                                    .build()
+                            },
+                        ))
+                        .build()])
+                    .build()])
+                .build();
+            crate::test_utils::answer_iq(&client, &id, &response).await;
+        };
+        let (code, ()) = tokio::join!(request, server);
+        let code = code.expect("complete authoritative refresh must produce a security code");
+        assert_eq!(code.len(), 60);
+        assert!(code.bytes().all(|byte| byte.is_ascii_digit()));
+        let (own, peer) = match version {
+            SecurityCodeVersion::V3 => (&own_pn, &peer_pn),
+            SecurityCodeVersion::V4 => (&own_lid, &peer_lid),
+        };
+        assert_eq!(
+            code,
+            numeric_security_code(version, own, &own_keys, peer, &peer_keys).unwrap()
+        );
+        for user in [&own_lid, &peer_lid] {
+            assert_eq!(
+                client.get_devices_from_registry(user).await.unwrap().len(),
+                2
+            );
+        }
+        assert_eq!(
+            transport.sent().len(),
+            1,
+            "seeded sessions must not need an encrypt IQ"
+        );
+    }
+
+    #[tokio::test]
+    async fn security_code_v3_succeeds_after_complete_refresh() {
+        security_code_success(SecurityCodeVersion::V3).await;
+    }
+
+    #[tokio::test]
+    async fn security_code_v4_succeeds_after_complete_refresh() {
+        security_code_success(SecurityCodeVersion::V4).await;
+    }
+
     fn peer_prekey_bundle(registration_id: u32, device_id: u32) -> PreKeyBundle {
-        use wacore::libsignal::protocol::{IdentityKeyPair, KeyPair};
+        use wacore::libsignal::protocol::IdentityKeyPair;
 
         let mut rng = rand::make_rng::<rand::rngs::StdRng>();
         let identity = IdentityKeyPair::generate(&mut rng);
+        peer_prekey_bundle_with_identity(registration_id, device_id, &identity)
+    }
+
+    fn peer_prekey_bundle_with_identity(
+        registration_id: u32,
+        device_id: u32,
+        identity: &wacore::libsignal::protocol::IdentityKeyPair,
+    ) -> PreKeyBundle {
+        use wacore::libsignal::protocol::KeyPair;
+
+        let mut rng = rand::make_rng::<rand::rngs::StdRng>();
         let signed_prekey = KeyPair::generate(&mut rng);
         let prekey = KeyPair::generate(&mut rng);
         let signature = identity
@@ -735,7 +2247,7 @@ mod tests {
             Some((7u32.into(), prekey.public_key)),
             9u32.into(),
             signed_prekey.public_key,
-            signature.to_vec(),
+            signature,
             *identity.identity_key(),
         )
         .expect("prekey bundle")
@@ -895,28 +2407,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delete_sessions_removes_legacy_and_resolved_namespaces() {
+    async fn delete_sessions_removes_legacy_resolved_and_scoped_state() {
         let (client, backend) = memory_client().await;
         let pn = Jid::pn_device("15550002005", 5);
         let lid = Jid::lid_device("100000000000005", 5);
         seed_legacy_pn_session_with_mapping(&client, &pn, &lid, 4247).await;
         let pn_address = pn.to_protocol_address();
         let lid_address = lid.to_protocol_address();
-
-        assert!(
+        let pq_address = pq_session_address(&lid_address).unwrap();
+        let session = backend
+            .get_session(pn_address.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        let identity = backend
+            .load_identity(pn_address.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        let addresses = [pn_address, lid_address, pq_address];
+        for address in &addresses[1..] {
             backend
-                .get_session(pn_address.as_str())
+                .put_session(address.as_str(), &session)
                 .await
-                .unwrap()
-                .is_some()
-        );
-        assert!(
+                .unwrap();
             backend
-                .load_identity(pn_address.as_str())
+                .put_identity(address.as_str(), identity)
                 .await
-                .unwrap()
-                .is_some()
-        );
+                .unwrap();
+        }
 
         client
             .signal()
@@ -924,13 +2443,14 @@ mod tests {
             .await
             .expect("delete both known namespaces");
 
-        for address in [&pn_address, &lid_address] {
+        for address in &addresses {
             assert!(
                 backend
                     .get_session(address.as_str())
                     .await
                     .unwrap()
-                    .is_none()
+                    .is_none(),
+                "session remained at {address:?}"
             );
             assert!(
                 backend
@@ -1264,14 +2784,15 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[tokio::test]
     async fn participant_fanout_reuses_durable_session_leases() {
         let (client, backend) = memory_client().await;
         let recipient = Jid::new("15550002000", Server::Pn);
         client
             .update_device_list(DeviceListRecord {
-                user: recipient.user.to_string(),
-                devices: vec![DeviceInfo::new(0, None), DeviceInfo::new(1, None)],
+                user: recipient.user.as_str().into(),
+                devices: [DeviceInfo::new(0, None), DeviceInfo::new(1, None)].into(),
                 timestamp: wacore::time::now_secs(),
                 phash: None,
                 raw_id: None,
@@ -1293,9 +2814,10 @@ mod tests {
         client
             .signal_flush_test_block
             .store(true, Ordering::Release);
-        let message = waproto::whatsapp::Message {
-            conversation: Some("fanout".into()),
-            ..Default::default()
+        let message = {
+            let mut proto_ = waproto::whatsapp::Message::default();
+            proto_.conversation = Some("fanout".into());
+            proto_
         };
         let (nodes, _) = client
             .signal()
@@ -1311,5 +2833,107 @@ mod tests {
         client
             .signal_flush_test_block
             .store(false, Ordering::Release);
+    }
+
+    /// Holds down the unframed encoding described on
+    /// [`decode_sender_key_distribution`], which nothing covered before.
+    #[tokio::test]
+    async fn unframed_sender_key_distribution_is_still_accepted() {
+        use wacore::libsignal::protocol::KeyPair;
+
+        let mut rng = rand::make_rng::<rand::rngs::StdRng>();
+        let signing = KeyPair::generate(&mut rng);
+
+        // Hand-encoded, because this shape has no constructor: id, iteration,
+        // chain_key, then the signing key with no type prefix.
+        let mut unframed = vec![0x08, 7, 0x10, 0];
+        unframed.extend_from_slice(&[0x1A, 32]);
+        unframed.extend_from_slice(&[0x11; 32]);
+        unframed.extend_from_slice(&[0x22, 32]);
+        unframed.extend_from_slice(signing.public_key.public_key_bytes());
+
+        assert!(
+            matches!(
+                SenderKeyDistributionMessage::try_from(&unframed[..]),
+                Err(SignalProtocolError::LegacyCiphertextVersion(0))
+            ),
+            "the primary reads the leading protobuf tag as a version, which is \
+             how this shape reaches the fallback at all"
+        );
+
+        let decoded = decode_sender_key_distribution(&unframed)
+            .expect("the unframed encoding must keep decoding");
+        assert_eq!(decoded.chain_id(), 7);
+        assert_eq!(decoded.chain_key(), &[0x11u8; 32]);
+        assert_eq!(decoded.signing_key(), &signing.public_key);
+    }
+
+    /// The shortest byte string either accepted encoding can produce: the
+    /// unframed one, with both varint fields at their one-byte minimum. It is
+    /// what makes `MIN_SENDER_KEY_DISTRIBUTION_LEN` a floor rather than a
+    /// guess, so the guard can never reject a distribution the fallback would
+    /// otherwise have accepted.
+    fn shortest_unframed_distribution() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&[0x08, 0x00]); // id = 0
+        bytes.extend_from_slice(&[0x10, 0x00]); // iteration = 0
+        bytes.extend_from_slice(&[0x1a, 0x20]); // chain_key, 32 bytes
+        bytes.extend_from_slice(&[7u8; 32]);
+        bytes.extend_from_slice(&[0x22, 0x20]); // signing_key, bare 32 bytes
+        bytes.extend_from_slice(&[9u8; 32]);
+        bytes
+    }
+
+    #[tokio::test]
+    async fn shortest_accepted_distribution_sits_exactly_on_the_minimum() {
+        let bytes = shortest_unframed_distribution();
+        assert_eq!(bytes.len(), MIN_SENDER_KEY_DISTRIBUTION_LEN);
+
+        let decoded = decode_sender_key_distribution(&bytes).expect("shortest unframed encoding");
+        assert_eq!(decoded.chain_id(), 0);
+        assert_eq!(decoded.iteration(), 0);
+        assert_eq!(decoded.chain_key(), &[7u8; 32]);
+    }
+
+    #[tokio::test]
+    async fn undersized_distribution_names_the_minimum_instead_of_two_parser_errors() {
+        // 64 bytes is what a live peer sends: below the floor, and below it by
+        // enough that no framing recovers it. The message has to say that, or
+        // the two decoders' incidental protobuf errors read as a parser bug.
+        let error = decode_sender_key_distribution(&[0xab; 64])
+            .expect_err("64 bytes cannot hold a distribution");
+        let text = error.to_string();
+        assert!(text.contains("64"), "{text}");
+        assert!(
+            text.contains(&MIN_SENDER_KEY_DISTRIBUTION_LEN.to_string()),
+            "{text}"
+        );
+        assert!(!text.contains("wire type"), "{text}");
+    }
+
+    /// The framed encoding keeps working through the primary, unchanged.
+    #[tokio::test]
+    async fn framed_sender_key_distribution_decodes_through_the_primary() {
+        use wacore::libsignal::protocol::KeyPair;
+
+        let mut rng = rand::make_rng::<rand::rngs::StdRng>();
+        let signing = KeyPair::generate(&mut rng);
+        let framed = SenderKeyDistributionMessage::new(
+            SENDERKEY_MESSAGE_CURRENT_VERSION,
+            7,
+            0,
+            [0x11; 32],
+            signing.public_key,
+        )
+        .expect("distribution")
+        .into_serialized();
+
+        assert!(
+            SenderKeyDistributionMessage::try_from(&framed[..]).is_ok(),
+            "the framed shape must decode through the primary, not by falling back"
+        );
+        let decoded = decode_sender_key_distribution(&framed).expect("framed distribution");
+        assert_eq!(decoded.chain_id(), 7);
+        assert_eq!(decoded.signing_key(), &signing.public_key);
     }
 }

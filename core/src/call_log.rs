@@ -136,6 +136,7 @@ fn entry(r: &wa::CallLogRecord) -> Option<CallEntry> {
         Some(CallResult::MISSED) | Some(CallResult::UNAVAILABLE) => "missed",
         Some(CallResult::FAILED) | Some(CallResult::INVALID) => "failed",
         Some(CallResult::UPCOMING) => return None,   // a scheduled call, not one that happened
+        Some(_) => if duration > 0 { "connected" } else { "missed" },
         None => if duration > 0 { "connected" } else { "missed" },
     };
     let bare = |jid: &str| jid.parse::<Jid>().map(|j| j.to_non_ad_string()).unwrap_or_else(|_| jid.to_string());
@@ -208,7 +209,7 @@ pub(crate) fn request_history_once(ctx: &Ctx, client: &Arc<Client>) {
     let (ctx, client) = (ctx.clone(), Arc::clone(client));
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(12)).await;
-        match client.fetch_full_history(365).await {
+        match client.request_full_history_sync(None, Some(365)).await {
             Ok(_) => {
                 info!("call history: asked the phone for a full history sync");
                 ctx.db().set_flag(FLAG);

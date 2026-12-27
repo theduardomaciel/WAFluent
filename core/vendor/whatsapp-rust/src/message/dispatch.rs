@@ -1,5 +1,6 @@
 //! Post-decrypt dispatch: event emission, acks and delivery receipts.
 
+use super::edit_revoke::same_user;
 use super::*;
 
 #[inline]
@@ -12,7 +13,345 @@ fn delivery_receipt_burst_warning(
     }
 }
 
+fn alternate_spelling(
+    sender: &Jid,
+    sender_alt: Option<&Jid>,
+    own: [Option<&Jid>; 2],
+    user: &Jid,
+) -> Option<Jid> {
+    let stanza = if same_user(sender, user) {
+        sender_alt
+    } else if sender_alt.is_some_and(|alt| same_user(alt, user)) {
+        Some(sender)
+    } else {
+        None
+    };
+    stanza
+        .filter(|alt| !same_user(alt, user))
+        .or_else(|| {
+            // A group stanza can name our own account as sender without
+            // carrying sender_alt; the own PN/LID pair is then the only
+            // authenticated alias, and skipping it reads a parent
+            // retained under the other spelling as unknown.
+            if !own.into_iter().flatten().any(|own| same_user(own, user)) {
+                return None;
+            }
+            own.into_iter().flatten().find(|own| !same_user(own, user))
+        })
+        .cloned()
+}
+
 impl Client {
+    fn with_message_dispatch(
+        &self,
+        info: &Arc<MessageInfo>,
+        pdo: bool,
+        mut update: impl FnMut(&mut DispatchClaim) -> bool,
+    ) -> bool {
+        self.with_message_dispatch_inner(info, pdo, &mut update)
+    }
+
+    #[inline(never)]
+    fn with_message_dispatch_inner(
+        &self,
+        info: &Arc<MessageInfo>,
+        pdo: bool,
+        update: &mut dyn FnMut(&mut DispatchClaim) -> bool,
+    ) -> bool {
+        let key = Self::dispatch_key(info);
+        self.dispatched_messages
+            .with(|cache| Self::update_dispatch_claim(cache, key, info, pdo, update))
+    }
+
+    // All callers return a claim decision. Erase only their stack callback,
+    // sharing the locked lookup without allocating or extending the guard.
+    #[inline(never)]
+    fn update_dispatch_claim(
+        cache: &mut crate::portable_cache::SyncTtlGuard<'_, DispatchKey, DispatchClaim>,
+        key: DispatchKey,
+        info: &Arc<MessageInfo>,
+        pdo: bool,
+        update: &mut dyn FnMut(&mut DispatchClaim) -> bool,
+    ) -> bool {
+        let empty = match cache.get(&key) {
+            Some(claim) => {
+                claim.prune();
+                if !claim.payloads.is_empty() {
+                    if !pdo && claim.alias.is_none() {
+                        claim.alias = Self::dispatch_alias(info);
+                    }
+                    return update(claim);
+                }
+                true
+            }
+            None => false,
+        };
+        if empty {
+            cache.remove(&key);
+        }
+        let mut alias = None;
+        let recovery_key = if pdo {
+            // Only PDO misses scan. A claim's alias is the identity its
+            // message carries under the alternate spelling, so naming this
+            // recovery is the whole match. Two claims naming it are
+            // ambiguous, so neither may suppress the recovered event.
+            cache.find_unique_key(|_, claim| claim.has_deliveries() && claim.alias == Some(key))
+        } else {
+            alias = Self::dispatch_alias(info);
+            alias.and_then(|alternate| {
+                let claim = cache.get(&alternate)?;
+                claim.prune();
+                if !claim.has_recovery() || claim.alias.is_some_and(|bound| bound != key) {
+                    return None;
+                }
+                // Bind only the direct evidence in this stanza. A later
+                // conflicting primary cannot reuse the PDO claim.
+                claim.alias.get_or_insert(key);
+                Some(alternate)
+            })
+        };
+        if let Some(claim) = recovery_key.as_ref().and_then(|key| cache.get(key)) {
+            claim.prune();
+            return update(claim);
+        }
+        let mut claim = DispatchClaim {
+            alias: alias.or_else(|| Self::dispatch_alias(info)),
+            ..Default::default()
+        };
+        let result = update(&mut claim);
+        if !claim.payloads.is_empty() {
+            cache.insert_absent(key, claim);
+        }
+        result
+    }
+
+    pub(crate) fn complete_dispatch_publication<'a>(
+        &self,
+        publication: PublicationGuard,
+        messages: impl IntoIterator<Item = &'a Arc<MessageInfo>>,
+        pdo: bool,
+    ) {
+        let tracked = publication.owner.is_some();
+        publication.complete();
+        if tracked && self.dispatch_gate_enabled() {
+            self.dispatched_messages.with_metadata(|cache| {
+                for info in messages {
+                    let key = Self::dispatch_key(info);
+                    if let Some(claim) = cache.get_mut(&key) {
+                        claim.prune();
+                    } else if pdo {
+                        cache.for_each_mut(|_, claim| {
+                            if claim.alias == Some(key) {
+                                claim.prune();
+                            }
+                        });
+                    } else if let Some(alias) = Self::dispatch_alias(info)
+                        && let Some(claim) = cache.get_mut(&alias)
+                    {
+                        claim.prune();
+                    }
+                }
+            });
+        }
+    }
+
+    pub(crate) fn admit_message_dispatch(
+        &self,
+        info: &Arc<MessageInfo>,
+        pdo: bool,
+        fingerprint: Option<DispatchFingerprint>,
+        hook_committed: bool,
+        publication: &mut PublicationGuard,
+    ) -> bool {
+        self.admit_producer_dispatch(info, pdo, fingerprint, hook_committed, None, publication)
+    }
+
+    pub(crate) fn admit_producer_dispatch(
+        &self,
+        info: &Arc<MessageInfo>,
+        pdo: bool,
+        fingerprint: Option<DispatchFingerprint>,
+        hook_committed: bool,
+        producer: Option<DispatchKey>,
+        publication: &mut PublicationGuard,
+    ) -> bool {
+        let Some(fingerprint) = fingerprint else {
+            return false;
+        };
+        self.with_message_dispatch(info, pdo, |claim| {
+            claim.admit(fingerprint, pdo, hook_committed, producer, publication)
+        })
+    }
+
+    pub(super) fn completed_hook_publication(
+        &self,
+        info: &Arc<MessageInfo>,
+        fingerprint: &DispatchFingerprint,
+    ) -> bool {
+        self.with_message_dispatch(info, false, |claim| {
+            claim.payloads.iter().any(|payload| {
+                payload.fingerprint == *fingerprint
+                    && payload.hook_committed
+                    && payload.publication.state() == PUBLICATION_COMPLETE
+            })
+        })
+    }
+
+    pub(super) fn hook_publication_from_producer(
+        &self,
+        info: &Arc<MessageInfo>,
+        origin: raw_pending::StanzaOrigin,
+    ) -> bool {
+        let producer = Some(DispatchKey::new(origin));
+        self.with_message_dispatch(info, false, |claim| {
+            claim.payloads.iter().any(|payload| {
+                payload.producer == producer
+                    && payload.hook_committed
+                    && payload.publication.state() == PUBLICATION_COMPLETE
+            })
+        })
+    }
+
+    pub(crate) async fn probe_message_dispatch(
+        self: &Arc<Self>,
+        info: &Arc<MessageInfo>,
+        message: &wa::Message,
+        producer: Option<DispatchKey>,
+    ) -> ProbeOutcome {
+        if !self.dispatch_gate_enabled()
+            || !self.with_message_dispatch(info, false, |claim| claim.has_deliveries())
+        {
+            return ProbeOutcome::Proceed { decrypted: None };
+        }
+        // A message we cannot materialize compares as its envelope; dispatch
+        // retries the lookup after capturing, so an undecryptable probe must
+        // not suppress.
+        let decrypted = if crate::features::message_edit::carries_secret_encrypted(message) {
+            match self
+                .materialize_secret_encrypted_message(message, info)
+                .await
+            {
+                Ok(Some(inner)) => Some(inner),
+                Ok(None) => return ProbeOutcome::Proceed { decrypted: None },
+                Err(_) => return ProbeOutcome::Rejected,
+            }
+        } else {
+            None
+        };
+        let candidate = decrypted.as_ref().map_or(message, |inner| inner);
+        let fingerprint = MessageDispatch::fingerprint(candidate);
+        if self.with_message_dispatch(info, false, |claim| {
+            let sibling = self.inbound_journal_enabled()
+                && producer.is_some()
+                && claim.payloads.iter().any(|payload| {
+                    payload.fingerprint == fingerprint
+                        && payload.producer == producer
+                        && payload.state == MessageDispatch::Decrypted
+                        && payload.publication.state() == PUBLICATION_COMPLETE
+                });
+            !sibling
+                && claim.state(&fingerprint).is_some_and(|state| {
+                    state != MessageDispatch::Recovered || !self.inbound_journal_enabled()
+                })
+        }) {
+            ProbeOutcome::Suppress { decrypted }
+        } else {
+            ProbeOutcome::Proceed { decrypted }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn message_already_dispatched(&self, info: &Arc<MessageInfo>) -> bool {
+        self.dispatched_messages
+            .get(&Self::dispatch_key(info))
+            .is_some_and(|claim| claim.has_deliveries())
+    }
+
+    /// Whether the dispatch-once gate is on. Capacity 0 is its documented off
+    /// switch, and it has to turn off the batch collapse too, or the switch
+    /// would restore the old behaviour for live traffic only.
+    pub(crate) fn dispatch_gate_enabled(&self) -> bool {
+        self.dispatched_messages.configured_capacity() != Some(0)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn mark_message_dispatched(
+        &self,
+        info: &Arc<MessageInfo>,
+        message: &wa::Message,
+    ) {
+        let mut publication = PublicationGuard::default();
+        self.admit_message_dispatch(
+            info,
+            false,
+            Some(MessageDispatch::fingerprint(message)),
+            false,
+            &mut publication,
+        );
+        self.complete_dispatch_publication(publication, [info], false);
+    }
+
+    /// The message's identity includes direction and, outside DMs, its author.
+    ///
+    /// Dropping the device matches WA Web, whose `MsgKey` for a group message
+    /// takes `participant: asUserWidOrThrow(author)`, a device-less wid. It
+    /// also has to: the server sends `skmsg` with a bare participant and
+    /// `pkmsg` with a device-qualified one, so a resend bundling a rotated
+    /// SKDM would otherwise be spelled differently from the delivery it
+    /// repeats and slip past the gate.
+    ///
+    /// The PN/LID namespace stays as it arrived, deliberately unresolved, for
+    /// the reasons [`Self::dispatch_undecryptable_event`] states at length.
+    /// PDO alternate evidence is stored beside the claim, never folded into
+    /// this primary key or followed through another claim.
+    pub(crate) fn dispatch_key(info: &Arc<MessageInfo>) -> DispatchKey {
+        let source = &info.source;
+        let participant = Self::dispatch_participant(info);
+        DispatchKey::new((&source.chat, &info.id, &participant, source.is_from_me))
+    }
+
+    /// The author an identity carries outside DMs, device dropped.
+    fn dispatch_participant(info: &Arc<MessageInfo>) -> Option<Jid> {
+        let chat = &info.source.chat;
+        (chat.is_group() || chat.is_broadcast_list() || chat.is_status_broadcast())
+            .then(|| info.source.sender.to_non_ad())
+    }
+
+    /// The identity this same message carries under the alternate PN/LID
+    /// spelling, when the stanza spelled both out.
+    ///
+    /// Substituting the spelling here rather than retaining the alternate
+    /// `Jid` is what lets every later comparison be one identity equality: the
+    /// PDO scan asks whether a claim names the recovery it is holding, and the
+    /// ordinary path asks whether the claim it found names this stanza. Both
+    /// asked the same question of a `Jid` before, spelled out field by field.
+    fn dispatch_alias(info: &Arc<MessageInfo>) -> Option<DispatchKey> {
+        let source = &info.source;
+        let participant = Self::dispatch_participant(info);
+        let (primary, alternate) = if let Some(participant) = &participant {
+            (participant, source.sender_alt.as_ref()?)
+        } else if source.is_from_me {
+            (&source.chat, source.recipient_alt.as_ref()?)
+        } else {
+            let alternate = source.sender_alt.as_ref()?;
+            if source.sender.to_non_ad() != source.chat {
+                return None;
+            }
+            (&source.chat, alternate)
+        };
+        if !(primary.server.is_pn_family() && alternate.server.is_lid_family()
+            || primary.server.is_lid_family() && alternate.server.is_pn_family())
+        {
+            return None;
+        }
+        let alternate = alternate.to_non_ad();
+        Some(if participant.is_some() {
+            DispatchKey::new((&source.chat, &info.id, &Some(alternate), source.is_from_me))
+        } else {
+            DispatchKey::new((&alternate, &info.id, &None::<Jid>, source.is_from_me))
+        })
+    }
+
     /// Dispatches a successfully parsed message to the event bus and sends a delivery receipt.
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "wa.recv.dispatch", level = "debug", skip_all, fields(chat = %info.source.chat.observe(), sender = %info.source.sender.observe(), msg_id = %info.id)))]
     pub(crate) async fn dispatch_parsed_message(
@@ -21,75 +360,374 @@ impl Client {
         info: &Arc<MessageInfo>,
         track_commit: bool,
     ) -> InboundCommitState {
-        use wacore::proto_helpers::MessageExt;
-        wacore::telemetry::recv("decrypted");
-        self.stats.record_message_received();
+        self.dispatch_shared_message_with_decrypted(Arc::new(msg), info, track_commit, None)
+            .await
+    }
 
-        let mut info = Arc::clone(info);
-        if info.ephemeral_expiration.is_none()
-            && let Some(exp) = msg.get_base_message().get_ephemeral_expiration()
-        {
-            Arc::make_mut(&mut info).ephemeral_expiration = Some(exp);
+    /// Ordinary messages do not need this state machine: resolving a secret
+    /// envelope holds a decoded Message across storage/resolver awaits. Keep
+    /// that state off the inline receive future, allocating only for envelopes
+    /// and returning the final event handle rather than a large value.
+    pub(super) async fn materialize_secret_encrypted_message(
+        self: &Arc<Self>,
+        message: &wa::Message,
+        info: &Arc<MessageInfo>,
+    ) -> Result<Option<Arc<wa::Message>>, edit_revoke::RejectReason> {
+        if !crate::features::message_edit::carries_secret_encrypted(message) {
+            return Ok(None);
         }
+        let Some(envelope) = crate::features::message_edit::extract_secret_encrypted(message)
+        else {
+            return Ok(None);
+        };
+        let inner = Box::pin(self.decrypt_secret_envelope(message, info, envelope)).await?;
+        Ok(inner.map(Arc::new))
+    }
 
-        // Keep this ordered with dispatch; add-on messages can immediately
-        // reference the secret from the stanza just processed.
-        self.maybe_capture_inbound_msg_secret(&msg, &info).await;
-        let decrypted = self
-            .maybe_decrypt_secret_encrypted_message(&msg, &info)
-            .await;
-        // A decrypted comment surfaces as its inner body Message, which has no
-        // slot for the parent post key; carry the threading link on the info.
-        if decrypted.is_some()
-            && let Some(target) = msg
-                .enc_comment_message
-                .as_option()
-                .and_then(|c| c.target_message_key.as_option().cloned())
-        {
-            Arc::make_mut(&mut info).comment_target = Some(target);
-        }
-        let dispatch_msg = Arc::new(decrypted.unwrap_or(msg));
+    /// Dispatch an already-shared plaintext, reusing any envelope the duplicate
+    /// probe materialized instead of resolving the parent secret a second time.
+    pub(crate) async fn dispatch_shared_message_with_decrypted(
+        self: &Arc<Self>,
+        msg: Arc<wa::Message>,
+        info: &Arc<MessageInfo>,
+        track_commit: bool,
+        pre_decrypted: Option<Arc<wa::Message>>,
+    ) -> InboundCommitState {
+        self.dispatch_shared_message_with_carrier(
+            msg,
+            info,
+            track_commit,
+            pre_decrypted,
+            None,
+            (None, None),
+        )
+        .await
+    }
 
-        // Newsletters never enter the commit pipeline: the plaintext stanza
-        // was already transport-acked at enqueue and the server never
-        // redelivers it, so a hook failure (or a batcher reset) would lose
-        // the message for good instead of trading on redelivery. They also
-        // reach here without the processing permit, so enqueueing could
-        // straddle the drain→live transition.
+    pub(super) async fn dispatch_shared_message_with_carrier(
+        self: &Arc<Self>,
+        msg: Arc<wa::Message>,
+        info: &Arc<MessageInfo>,
+        track_commit: bool,
+        pre_decrypted: Option<Arc<wa::Message>>,
+        carrier: Option<(Option<u32>, bytes::Bytes)>,
+        (origin, receipt): (
+            Option<raw_pending::DeliveryOrigin>,
+            Option<Arc<live_retention::ReceiptScope>>,
+        ),
+    ) -> InboundCommitState {
+        let Some(item) = self
+            .prepare_shared_inbound_message(msg, info, pre_decrypted)
+            .await
+        else {
+            self.drop_rejected_edit_revoke(info, origin, receipt.as_ref());
+            return InboundCommitState::Durable;
+        };
+        // Newsletters dispatch event-only here, with no durability hook gate
+        // (see types::durability_hook). Their transport ack is owned by the
+        // classification branch, after this dispatch returns.
         if info.source.chat.is_newsletter() {
             self.core.event_bus.dispatch(Event::Messages(
                 wacore::types::events::MessageBatch::builder()
-                    .messages(Arc::from([wacore::types::events::InboundMessage::builder(
-                    )
-                    .message(dispatch_msg)
-                    .info(info)
-                    .build()]))
+                    .messages(Arc::from([item]))
                     .origin(wacore::types::events::BatchOrigin::Live)
                     .build(),
             ));
             return InboundCommitState::Durable;
         }
-
-        // Live traffic commits (and acks) as a batch of one; during the
-        // offline drain the message joins the accumulating commit batch and
-        // the event/ack fire only after its batch commits. Either way the
-        // hook (when registered) gates everything observable.
-        self.commit_or_batch_inbound(
-            wacore::types::events::InboundMessage::builder()
-                .message(dispatch_msg)
-                .info(info)
-                .build(),
+        self.commit_or_batch_pending(
+            raw_pending::PendingDelivery {
+                item,
+                carrier,
+                origin,
+                retention: None,
+                receipt,
+                storage_sender: None,
+                consumer_claimed: false,
+                receipt_pending: false,
+            },
             track_commit,
         )
         .await
     }
 
-    /// Acknowledge a received message so the server drops it from the offline
-    /// queue: a delivery receipt when applicable (incl. the `type="sender"`
-    /// receipt for own-account self-fanouts), else a transport ack. status is
-    /// acked by the `should_ack` gate, newsletters/empty ids need nothing here.
+    /// Unauthorized legacy edit/revoke: dropped before dispatch, as WA
+    /// Web drops it in its DB processors; nothing reaches the consumer.
+    /// This is terminal protocol-only processing, so retire the staged
+    /// raw slot exactly as the SKDM-only path does — bypassing the
+    /// commit path must not leak bounded retention one rejected stanza
+    /// at a time. The commit path also owns the stanza's ack, and the
+    /// caller counts the Durable return as dispatched, so no
+    /// protocol-only fallback will ask for one: request it here through
+    /// the existing receipt scope, whose failed/withheld state still
+    /// suppresses it when a sibling owns the stanza's response.
+    /// Outlined cold: this tail must not grow the dispatch poll frame
+    /// every receive lane carries.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn drop_rejected_edit_revoke(
+        self: &Arc<Self>,
+        info: &Arc<MessageInfo>,
+        origin: Option<raw_pending::DeliveryOrigin>,
+        receipt: Option<&Arc<live_retention::ReceiptScope>>,
+    ) {
+        if let Some(origin) = origin {
+            self.finish_retained_raw(origin);
+        }
+        match receipt {
+            Some(scope) if scope.defer() => {}
+            Some(_) => self.ack_received_message_unscoped(info),
+            None => self.ack_received_message(info),
+        }
+    }
+
+    /// Prepare the consumer projection before entering the existing commit path.
+    pub(crate) async fn prepare_shared_inbound_message(
+        self: &Arc<Self>,
+        msg: Arc<wa::Message>,
+        info: &Arc<MessageInfo>,
+        pre_decrypted: Option<Arc<wa::Message>>,
+    ) -> Option<wacore::types::events::InboundMessage> {
+        use wacore::proto_helpers::MessageExt;
+        wacore::telemetry::recv("decrypted");
+        self.stats.record_message_received();
+
+        // Both ride on the `InboundMessage`, not the shared `MessageInfo`:
+        // writing them into the `Arc` every `<enc>` of the stanza holds
+        // deep-copied the whole info on every disappearing-chat message.
+        let base = msg.get_base_message();
+        let ephemeral_expiration = base.get_ephemeral_expiration();
+        // The gate verdict for the undecrypted projection, from the base
+        // just resolved: re-walking the wrappers after materialization
+        // would tax every ordinary message for a rare candidate.
+        let plain_needs_authorization = edit_revoke::needs_authorization_with_base(&msg, base);
+
+        // Keep this ordered with dispatch; add-on messages can immediately
+        // reference the secret from the stanza just processed.
+        self.maybe_capture_inbound_msg_secret(&msg, info).await;
+        let decrypted = match pre_decrypted {
+            Some(inner) => Some(inner),
+            None => self
+                .materialize_secret_encrypted_message(&msg, info)
+                .await
+                .ok()?,
+        };
+        // A decrypted comment surfaces as its inner body Message, which has no
+        // slot for the parent post key; carry the threading link beside it.
+        let comment_target = if decrypted.is_some() {
+            msg.enc_comment_message
+                .as_option()
+                .and_then(|c| c.target_message_key.as_option().cloned())
+                .map(Box::new)
+        } else {
+            None
+        };
+        let edit_origin = if decrypted.is_some() || plain_needs_authorization {
+            match self
+                .establish_edit_origin(&msg, decrypted.as_deref(), info)
+                .await
+            {
+                Ok(origin) => origin,
+                Err(reason) => {
+                    log::debug!(
+                        "[msg:{}] dropping unauthorized edit/revoke: {reason:?}",
+                        info.id
+                    );
+                    return None;
+                }
+            }
+        } else {
+            None
+        };
+        let dispatch_msg = decrypted.unwrap_or(msg);
+
+        Some(
+            wacore::types::events::InboundMessage::builder()
+                .message(dispatch_msg)
+                .info(Arc::clone(info))
+                .maybe_ephemeral_expiration(ephemeral_expiration)
+                .maybe_comment_target(comment_target)
+                .maybe_edit_origin(edit_origin)
+                .build(),
+        )
+    }
+
+    /// Each arrival needs its own authorization even if its content matches
+    /// an edit we already dispatched. Only store the origin after validation.
+    pub(super) async fn establish_edit_origin(
+        &self,
+        msg: &wa::Message,
+        decrypted: Option<&wa::Message>,
+        info: &MessageInfo,
+    ) -> Result<Option<wacore::types::message::MessageEditOrigin>, edit_revoke::RejectReason> {
+        let projection = decrypted.unwrap_or(msg);
+        if !edit_revoke::needs_authorization(projection) {
+            if decrypted.is_some()
+                && crate::features::message_edit::extract_secret_encrypted(msg).is_some_and(|env| {
+                    env.kind == crate::features::message_edit::SecretEncKind::MessageEdit
+                })
+            {
+                return Err(edit_revoke::RejectReason::DivergentSecretEdit);
+            }
+            return Ok(None);
+        }
+        let authorize: wacore::runtime::BoxFuture<'_, _> =
+            Box::pin(self.authorize_edit_revoke(msg, decrypted, info));
+        authorize.await
+    }
+
+    async fn authorize_edit_revoke(
+        &self,
+        msg: &wa::Message,
+        decrypted: Option<&wa::Message>,
+        info: &MessageInfo,
+    ) -> Result<Option<wacore::types::message::MessageEditOrigin>, edit_revoke::RejectReason> {
+        let projection = decrypted.unwrap_or(msg);
+        let alias = if edit_revoke::needs_group_alias(info)
+            && edit_revoke::protocol_kind(projection) == Some(edit_revoke::EditRevokeKind::Edit)
+        {
+            self.known_history_recipient_alias(&info.source.sender)
+                .await
+        } else {
+            None
+        };
+        let sender_alt = info.source.sender_alt.as_ref().or(alias.as_ref());
+        let device = self.persistence_manager.get_device_snapshot();
+        let own = [device.pn.as_ref(), device.lid.as_ref()];
+        if let Some(inner) = decrypted {
+            match edit_revoke::secret_edit_verdict(msg, inner, info, sender_alt, own) {
+                edit_revoke::SecretEditVerdict::Divergent => {
+                    return Err(edit_revoke::RejectReason::DivergentSecretEdit);
+                }
+                edit_revoke::SecretEditVerdict::Validated => {
+                    return Ok(edit_revoke::established_origin(inner, true));
+                }
+                edit_revoke::SecretEditVerdict::NotApplicable => {}
+            }
+        }
+        let target = match edit_revoke::authorize(projection, info, sender_alt, own) {
+            edit_revoke::Verdict::NotApplicable => return Ok(None),
+            edit_revoke::Verdict::Accept(target) => target,
+            edit_revoke::Verdict::Reject(reason) => return Err(reason),
+        };
+        let chat = &info.source.chat;
+        let note_to_self = own.into_iter().flatten().any(|own| same_user(own, chat));
+        // The parent was retained under the addressing family its own
+        // stanza arrived in, which need not be this stanza's: an edit
+        // naming the author's LID alternate must still find the row a
+        // PN-addressed parent left, or its window check reads a known
+        // parent time as unknown and stays permissive. Only spellings
+        // verified for this sender may alias the lookup.
+        let author_alt = alternate_spelling(&info.source.sender, sender_alt, own, &target.author);
+        let chat_alt =
+            alternate_spelling(&info.source.sender, sender_alt, own, chat).or_else(|| {
+                info.source
+                    .is_from_me
+                    .then(|| info.source.recipient_alt.clone())
+                    .flatten()
+                    .filter(|alt| !same_user(alt, chat))
+            });
+        drop(device);
+        let parent_ts = self
+            .retained_parent_ts(
+                chat,
+                chat_alt.as_ref(),
+                &target.author,
+                author_alt.as_ref(),
+                target.id,
+            )
+            .await;
+        if let Some(parent_ts) = parent_ts.filter(|ts| *ts > 0) {
+            let (window, forever) = match target.kind {
+                edit_revoke::EditRevokeKind::Edit => self.edit_window(chat, note_to_self).await,
+                edit_revoke::EditRevokeKind::Revoke => (0, false),
+            };
+            target.within_window(chat, Some(parent_ts), window, forever)?;
+        }
+        Ok(edit_revoke::established_origin(projection, false))
+    }
+
+    pub(super) async fn edit_window(&self, chat: &Jid, note_to_self: bool) -> (i64, bool) {
+        use wacore::iq::abprops::web::{
+            MESSAGE_EDIT_WINDOW_DURATION_SECONDS, MESSAGE_YOURSELF_EDIT_WINDOW_IS_FOREVER_ENABLED,
+        };
+        // Only notes to self need a consistent snapshot of both properties.
+        if note_to_self {
+            let props = self.ab_props.snapshot().await;
+            return (
+                edit_revoke::edit_window_secs(
+                    chat,
+                    props.get_int(MESSAGE_EDIT_WINDOW_DURATION_SECONDS),
+                ),
+                props.is_enabled(MESSAGE_YOURSELF_EDIT_WINDOW_IS_FOREVER_ENABLED),
+            );
+        }
+        let seconds = self
+            .ab_props
+            .get_int(MESSAGE_EDIT_WINDOW_DURATION_SECONDS)
+            .await;
+        (edit_revoke::edit_window_secs(chat, Some(seconds)), false)
+    }
+
+    async fn retained_parent_ts(
+        &self,
+        chat: &Jid,
+        chat_alt: Option<&Jid>,
+        author: &Jid,
+        author_alt: Option<&Jid>,
+        id: &str,
+    ) -> Option<i64> {
+        // Primary spelling first; the alternate families only on a miss,
+        // so a parent retained under this stanza's own addressing costs
+        // exactly the lookup it did before.
+        for chat in [Some(chat), chat_alt].into_iter().flatten() {
+            let chat = chat.to_non_ad_string();
+            for author in [Some(author), author_alt].into_iter().flatten() {
+                let author = author.to_non_ad_string();
+                if let Some(ts) = self
+                    .msg_secret_buffer
+                    .lookup_stored(&chat, &author, id)
+                    .and_then(|stored| stored.message_ts)
+                {
+                    return Some(ts);
+                }
+                if let Some(ts) = self
+                    .persistence_manager
+                    .backend()
+                    .get_stored_msg_secret(&chat, &author, id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|stored| stored.message_ts)
+                {
+                    return Some(ts);
+                }
+            }
+        }
+        None
+    }
+
+    /// Respond with a delivery receipt when applicable (including the
+    /// `type="sender"` receipt for own-account self-fanouts), else a transport
+    /// ACK. Status responses are owned here; newsletters are acked by the
+    /// classification owner after dispatch, and empty ids need nothing.
     pub(crate) fn ack_received_message(self: &Arc<Self>, info: &Arc<MessageInfo>) {
+        if self.inbound_journal_enabled()
+            && self.inbound_commit_batch.live_retention.defer_receipt(info)
+        {
+            return;
+        }
+        self.ack_received_message_unscoped(info);
+    }
+
+    pub(super) fn ack_received_message_unscoped(self: &Arc<Self>, info: &Arc<MessageInfo>) {
         if info.id.is_empty() || info.source.chat.is_newsletter() {
+            return;
+        }
+        if (info.is_status_stanza || info.source.chat.is_status_broadcast())
+            && info.r#type == Some(wacore::types::message::StanzaMessageType::MediaNotify)
+        {
+            self.spawn_message_ack(info);
             return;
         }
         // WA Web `sendAggregateReceipts`: for a DELIVERY where the chat is NOT
@@ -104,7 +742,7 @@ impl Client {
         }
         if Self::should_send_delivery_receipt(info) {
             self.spawn_delivery_receipt(info);
-        } else if !info.source.chat.is_status_broadcast() {
+        } else {
             self.spawn_message_ack(info);
         }
     }
@@ -116,10 +754,9 @@ impl Client {
     /// [`crate::flush_scope::FlushGuard`], and `flush()` still waits because
     /// the guard rides the queue until the send completes.
     ///
-    /// Offline-drained messages are buffered instead and flushed as aggregate
-    /// `<receipt>` stanzas when the offline sync completes, collapsing a
-    /// reconnect backlog of N receipts into ~1 stanza per (chat, author)
-    /// (WA Web `sendAggregateOfflineReceipts`). Live messages stay 1:1.
+    /// Offline-drained messages are buffered until a durable drain flush.
+    /// Ordinary receipts aggregate per (chat, author) (WA Web
+    /// `sendAggregateOfflineReceipts`); peer receipts and live messages stay 1:1.
     fn spawn_delivery_receipt(self: &Arc<Self>, info: &Arc<MessageInfo>) {
         if info.is_offline && self.try_buffer_offline_receipt(info) {
             return;
