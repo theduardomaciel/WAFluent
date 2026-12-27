@@ -189,7 +189,8 @@
             <helpers:MessageTemplateSelector x:Key="MessageTemplates">
                 <helpers:MessageTemplateSelector.Text>
                     <DataTemplate x:DataType="models:Message">
-                        <Grid Tag="{x:Bind}" ContextRequested="Message_ContextRequested" Margin="-28,0,-28,0" Padding="28,1,28,1"
+                        <Grid Tag="{x:Bind}" ContextRequested="Message_ContextRequested" Margin="-28,0,-28,0"
+                              Padding="{x:Bind helpers:Ui.FloatPadding(RoomAbove)}"
                               Background="{x:Bind helpers:Ui.SelectionTint(IsSelected), Mode=OneWay}">
                             <!-- Select mode: a circle in the left gutter, ticked when picked. -->
                             <Grid x:Name="SelectCircle" Width="20" Height="20" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="-24,0,0,0"

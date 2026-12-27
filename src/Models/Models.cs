@@ -224,6 +224,12 @@ public sealed class Message : Observable
     /// <summary>Voice note (with the sender's picture) rather than an audio file (headphones).</summary>
     public bool IsVoiceNote { get; set; } = true;
 
+    /// <summary>
+    /// A floating message (a sticker) with a bubble directly above it: the row gives it a little
+    /// more room than two bubbles give each other (see <see cref="Helpers.Ui.FloatPadding"/>).
+    /// </summary>
+    public bool RoomAbove { get; set; }
+
     /// <summary>Videos: a looping GIF, or a round video message.</summary>
     public bool IsGif { get; set; }
 

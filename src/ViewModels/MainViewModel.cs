@@ -873,6 +873,7 @@ public sealed partial class MainViewModel : Observable
             var first = i == 0 || !SameRun(list[i - 1], m);
             m.StartsRun = first;
             m.HasTail = first || (!m.Floats && list[i - 1].Floats);
+            m.RoomAbove = m.Floats && i > 0 && !list[i - 1].Floats;
         }
     }
 
