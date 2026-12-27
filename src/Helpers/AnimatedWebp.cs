@@ -124,7 +124,36 @@ public static class AnimatedWebp
     private static readonly List<PausedWant> Paused = [];
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Image, Slot> Slots = new();
     private static DispatcherTimer? _ticker;
+    private static bool _awake = true;   // the window's own state, set from MainWindow
     private static DispatcherQueue? _ui;   // captured on the UI thread; workers use it to call back
+
+    /// <summary>
+    /// Whether the window is somewhere the eye can be. Asleep, the ticker stops — and that alone
+    /// stops the decoding with it: a worker publishes one frame ahead and then parks until the
+    /// ticker presents it, so a window behind another one, minimized or in the tray costs
+    /// nothing. Waking re-anchors every timeline to now, so the frames that came due while it
+    /// was out of sight aren't rushed through on the way back in.
+    /// </summary>
+    public static void SetAwake(bool awake)
+    {
+        if (_awake == awake) return;
+        _awake = awake;
+        if (!awake) { _ticker?.Stop(); return; }
+        var now = DateTime.UtcNow;
+        foreach (var player in Playing)
+        {
+            player.LastPublish = now;   // a worker parked on purpose is not a hung one
+            if (player.Due < now) player.Due = now;
+        }
+        Wake();
+    }
+
+    /// <summary>Starts the ticker for whatever wants it, unless the window is out of sight.</summary>
+    private static void Wake()
+    {
+        if (!_awake) return;
+        (_ticker ??= NewTicker()).Start();
+    }
 
     /// <summary>Whether <paramref name="path"/> holds an animation at all (a cheap look at its header).</summary>
     public static bool LooksAnimated(string path)
@@ -224,7 +253,7 @@ public static class AnimatedWebp
             Playing.Add(player);
             stream = null;   // the player owns it now
             StartWorker(player);
-            (_ticker ??= NewTicker()).Start();
+            Wake();
             return true;
         }
         catch (Exception e)
@@ -238,7 +267,7 @@ public static class AnimatedWebp
             if (errors >= MaxErrors) return false;
             var retryAt = DateTime.UtcNow;
             Paused.Add(new PausedWant { Image = new(image), Path = path, Errors = errors, Since = retryAt, RetryAfter = retryAt.AddMilliseconds(Backoff(errors)) });
-            (_ticker ??= NewTicker()).Start();   // the ticker promotes paused wants too
+            Wake();   // the ticker promotes paused wants too
             return false;
         }
     }

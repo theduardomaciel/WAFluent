@@ -179,6 +179,7 @@ public sealed partial class MainWindow
     private void HideToTray()
     {
         _hiddenToTray = true;
+        Helpers.AnimatedWebp.SetAwake(false);   // nothing of it is on screen
         this.Hide(false);   // no Efficiency Mode while hidden: messages keep arriving at full speed
     }
 
@@ -188,6 +189,7 @@ public sealed partial class MainWindow
         this.Show(false);
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter) presenter.Restore();
         Activate();
+        Helpers.AnimatedWebp.SetAwake(_windowActive);   // Activate() doesn't always say so
     }
 
     /// <summary>The tray icon takes commands for clicks.</summary>

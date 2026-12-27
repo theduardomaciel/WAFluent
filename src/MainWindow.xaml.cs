@@ -112,6 +112,9 @@ public sealed partial class MainWindow : Window
         {
             _windowActive = e.WindowActivationState != WindowActivationState.Deactivated;
             ViewModel.SetPresence(_windowActive);
+            // A sticker nobody can see isn't animated: behind another window, minimized or in the
+            // tray, its ticker stops and its workers park on the frame they already have.
+            AnimatedWebp.SetAwake(_windowActive && !_hiddenToTray);
             if (_windowActive && ViewModel.SelectedChat is { } open) Notifications.Clear(open.Id);
         };
         SetupNotifications();
