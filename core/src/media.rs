@@ -152,6 +152,12 @@ async fn fetch(ctx: &Ctx, client: &Arc<Client>, req: &Request) -> Result<String,
                 if let Some(path) = recover_favorite(ctx, client, req, &media).await {
                     return Ok(path);
                 }
+                // The CDN answered but the file failed validation: the reference is dead (an
+                // expired link serves an error page that decrypts to garbage). Remember it so
+                // the next ask goes straight to copy recovery instead of trying every host again.
+                if req.chat_id == crate::store::FAVORITES && detail.contains("media_validation: true") {
+                    ctx.db().set_media_path(&req.chat_id, &req.message_id, GONE);
+                }
                 return Err(detail);
             }
         }

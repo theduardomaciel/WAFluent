@@ -3219,6 +3219,48 @@ mod tests {
         assert!(s.sticker_copy(b"nobody-has-this").is_none());
     }
 
+    /// A favourite whose key is a file's hash is re-filed when a message carrying that file
+    /// arrives (the star came first, or the file came back from the phone's favourites tray).
+    #[test]
+    fn a_sticker_message_heals_the_favourite_keyed_by_its_hash() {
+        use base64::Engine as _;
+        let s = store();
+        let chat_id = "5511999990003@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        let hash = [7u8; 32];
+        let key = base64::engine::general_purpose::STANDARD.encode(hash);
+        s.set_favorite(
+            &key,
+            &Media {
+                media_type: "sticker".into(),
+                mimetype: "image/webp".into(),
+                ..Default::default()
+            },
+            100,
+        );
+        let fresh = Media {
+            media_type: "sticker".into(),
+            direct_path: "/cdn/fresh".into(),
+            file_sha256: hash.to_vec(),
+            mimetype: "image/webp".into(),
+            ..Default::default()
+        };
+        // An unrelated hash heals nothing.
+        let other = Media {
+            media_type: "sticker".into(),
+            direct_path: "/cdn/fresh".into(),
+            file_sha256: [9u8; 32].to_vec(),
+            mimetype: "image/webp".into(),
+            ..Default::default()
+        };
+        assert!(s.heal_favorite_from_copy(&other).is_empty());
+        // The message carrying the favourite's file re-files it under the message's details.
+        assert_eq!(s.heal_favorite_from_copy(&fresh), vec![key.clone()]);
+        let (media, _) = s.media(FAVORITES, &key).expect("the favourite's row");
+        assert_eq!(media.direct_path, "/cdn/fresh");
+        assert_eq!(media.file_sha256, hash.to_vec());
+    }
+
     /// One person has two addresses (a number and a LID) and a name is kept under whichever
     /// was to hand, so a name is found from either.
     #[test]
