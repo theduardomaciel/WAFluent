@@ -14,13 +14,11 @@ use std::time::Duration;
 use log::{info, warn};
 use tokio::sync::{Notify, mpsc};
 use whatsapp_rust::ErrorChainExt;
-use whatsapp_rust::NodeFilter;
 use whatsapp_rust::download::{ClientDownloadError, DownloadCause, DownloadLimits, DownloadParams, MediaType};
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::wacore::error::BoxedErrorSource;
-use whatsapp_rust::wacore::media_retry::{
-    MediaRetryResult, build_media_retry_receipt, encrypt_media_retry_receipt, parse_media_retry_notification,
-};
+use whatsapp_rust::wacore::media_retry::MediaRetryResult;
+use whatsapp_rust::{MediaReuploadError, MediaReuploadRequest};
 
 use crate::Ctx;
 use crate::extract::Media;
@@ -253,77 +251,64 @@ async fn download(client: &Client, media: &Media) -> Result<Vec<u8>, ClientDownl
 }
 
 enum Reupload {
-    /// The phone doesn't have the file any more.
+    /// The phone doesn't have the file any more, or turned the request down.
     Gone,
     /// No answer (phone offline, not linked...); a later retry may work.
     NoAnswer,
 }
 
-/// Asks the phone to upload an expired attachment again; the new CDN path is stored.
-/// 1:1 chats are known by number and by LID; if the phone doesn't find the message
-/// under one, the other is tried.
+/// Asks the phone to upload an expired attachment again; the new CDN path is stored. 1:1 chats are
+/// known by number and by LID; if the phone doesn't find the message under one, the other is tried.
+///
+/// The receipt and its answer are the library's (`Client::media_reupload`): 0.9 addresses it to the
+/// account's own LID, where 0.7 used this device's `number:device@…`, which never reached the phone
+/// — every request timed out, and this file built the stanza by hand to get round it. The library
+/// also settles the phone's `server-error` ACK before waiting for the `mediaretry` notification,
+/// and shares one request between callers that ask for the same message.
 async fn reupload(ctx: &Ctx, client: &Client, req: &Request, media_key: &[u8]) -> Result<String, Reupload> {
     let (message, jids) = {
         let db = ctx.db();
         (db.message(&req.chat_id, &req.message_id), db.chat_jids(&req.chat_id))
     };
     let message = message.ok_or(Reupload::Gone)?;
+    // WhatsApp's media key is 32 bytes; anything else is not the key of a file that can be fetched.
+    let Ok(media_key) = <[u8; 32]>::try_from(media_key) else { return Err(Reupload::Gone) };
     let is_group = req.chat_id.ends_with("@g.us");
     let participant: Option<Jid> = (is_group && !message.from_me).then(|| message.sender.parse().ok()).flatten();
 
     let mut refused = false;
     for jid in jids.iter().filter_map(|j| j.parse::<Jid>().ok()) {
-        match ask_phone(client, &req.message_id, &jid, media_key, message.from_me, participant.as_ref()).await {
+        // Not an id the wire can address (a malformed one): there is nothing to ask the phone about.
+        let Some(target) = crate::actions::msg_ref(&jid, &req.message_id, participant.as_ref(), message.from_me) else {
+            continue;
+        };
+        let request = MediaReuploadRequest { target, media_key: &media_key };
+        match client.media_reupload().request(&request).await {
             Ok(MediaRetryResult::Success { direct_path, .. }) => {
                 info!("phone re-uploaded {}/{}", req.chat_id, req.message_id);
                 ctx.db().set_direct_path(&req.chat_id, &req.message_id, &direct_path);
                 return Ok(direct_path);
             }
+            // A receipt the phone turned down: it doesn't have the file any more.
+            Err(MediaReuploadError::Rejected { code, .. }) => {
+                warn!("re-upload of {}/{} under {jid} refused (code {code:?})", req.chat_id, req.message_id);
+                refused = true;
+            }
             Ok(other) => {
                 warn!("re-upload of {}/{} under {jid}: {other:?}", req.chat_id, req.message_id);
                 refused = true;
             }
-            // Phone offline: asking under another id won't help now.
-            Err(Asked::Timeout) => {
-                warn!("re-upload of {}/{} timed out", req.chat_id, req.message_id);
+            // The phone never answered (offline, not linked): asking under its other id now would
+            // only wait again.
+            Err(error @ (MediaReuploadError::Timeout { .. } | MediaReuploadError::Cancelled { .. })) => {
+                warn!("re-upload of {}/{} under {jid}: {error}", req.chat_id, req.message_id);
                 return Err(Reupload::NoAnswer);
             }
-            Err(Asked::Failed(e)) => warn!("re-upload of {}/{} failed: {e}", req.chat_id, req.message_id),
+            // A store or transport failure says nothing about the file: another id may still work.
+            Err(error) => warn!("re-upload of {}/{} under {jid} failed: {error}", req.chat_id, req.message_id),
         }
     }
     Err(if refused { Reupload::Gone } else { Reupload::NoAnswer })
-}
-
-enum Asked {
-    Timeout,
-    Failed(String),
-}
-
-/// The media-retry request, WhatsApp Web style: a `server-error` receipt addressed to our
-/// own account (the phone answers it) and a wait for its `mediaretry` notification.
-///
-/// Built here rather than with `client.media_reupload()`: whatsapp-rust 0.7 addresses that
-/// receipt to this device's own JID (`number:device@…`), so it never reaches the phone and
-/// every request times out. Its history-sync twin uses the account JID, which is right.
-async fn ask_phone(
-    client: &Client,
-    msg_id: &str,
-    chat: &Jid,
-    media_key: &[u8],
-    from_me: bool,
-    participant: Option<&Jid>,
-) -> Result<MediaRetryResult, Asked> {
-    let own = client.pn().ok_or_else(|| Asked::Failed("not logged in".into()))?.to_non_ad();
-    let (ciphertext, iv) = encrypt_media_retry_receipt(media_key, msg_id).map_err(|e| Asked::Failed(e.to_string()))?;
-    // Listen before sending, so a quick answer isn't missed.
-    let waiter = client.wait_for_node(NodeFilter::tag("notification").attr("type", "mediaretry").attr("id", msg_id));
-    let receipt = build_media_retry_receipt(&own, msg_id, chat, from_me, participant, &ciphertext, &iv);
-    client.send_node(receipt).await.map_err(|e| Asked::Failed(e.to_string()))?;
-    let answer = tokio::time::timeout(Duration::from_secs(30), waiter)
-        .await
-        .map_err(|_| Asked::Timeout)?
-        .map_err(|_| Asked::Failed("cancelled".into()))?;
-    parse_media_retry_notification(answer.get(), media_key).map_err(|e| Asked::Failed(e.to_string()))
 }
 
 fn extension(mime: &str, media_type: &str) -> &'static str {

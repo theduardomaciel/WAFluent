@@ -48,7 +48,7 @@ fn message_key(client: &Client, chat: &Jid, chat_id: &str, m: &StoredMessage) ->
 }
 
 /// The message as the library's reference type: chat, id, author and own-ness together.
-fn msg_ref<'a>(jid: &'a Jid, message_id: &str, who: Option<&'a Jid>, from_me: bool) -> Option<MessageRef<'a>> {
+pub(crate) fn msg_ref<'a>(jid: &'a Jid, message_id: &str, who: Option<&'a Jid>, from_me: bool) -> Option<MessageRef<'a>> {
     MessageRef::new(jid, MessageId::new(message_id).ok()?, who, from_me).ok()
 }
 
