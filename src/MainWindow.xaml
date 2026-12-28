@@ -3134,14 +3134,15 @@
                 </Border.OpacityTransition>
             </Border>
 
-            <!-- The photo: Ctrl+wheel / pinch / double-click to zoom, drag to pan when zoomed. -->
+            <!-- The photo: the wheel / pinch / double-click to zoom, drag to pan when zoomed
+                 (MainWindow.Lightbox.cs wires the mouse, which a ScrollViewer leaves to touch). -->
             <ScrollViewer x:Name="LightboxScroller" Grid.Row="0"
                           ZoomMode="Enabled" MinZoomFactor="1" MaxZoomFactor="8"
                           HorizontalScrollMode="Auto" VerticalScrollMode="Auto"
-                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"
                           SizeChanged="LightboxScroller_SizeChanged">
                 <Image x:Name="LightboxImage" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
-                       DoubleTapped="LightboxImage_DoubleTapped" Tapped="LightboxEat_Tapped"
+                       DoubleTapped="LightboxImage_DoubleTapped" Tapped="LightboxEat_Tapped" helpers:HandCursor.On="True"
                        AutomationProperties.Name="{x:Bind helpers:Loc.T('text.photo')}">
                     <!-- Right-click actions; shortcuts are handled in MainWindow.Lightbox.cs. -->
                     <Image.ContextFlyout>

@@ -16,8 +16,9 @@ namespace WhatsAppNative;
 /// <summary>
 /// Full-window photo viewer. Opens like macOS Quick Look: the picture springs out of its
 /// chat bubble to full size while the background dims, and flies back in on close.
-/// Zoom: Ctrl+wheel, pinch, double-click, Ctrl+/Ctrl-; right-click for zoom/copy/save/open;
-/// ←/→ step through the chat's pictures; Esc or a click outside closes.
+/// Zoom: the wheel around the pointer, a pinch, a double-click, Ctrl+/Ctrl-; drag to pan once
+/// zoomed; right-click for zoom/copy/save/open; ←/→ step through the chat's pictures; Esc or a
+/// click outside closes.
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -28,6 +29,10 @@ public sealed partial class MainWindow
     private BitmapImage? _viewerBitmap;        // the still the viewer is showing — what flies
     private int _viewerFlight;                 // the opening or closing under way; older ones ignore themselves
     private bool _viewerClosing;
+    private bool _viewerPanning;               // a drag is moving a zoomed picture
+    private Point _viewerPanFrom;              // where the drag began,
+    private double _viewerPanX, _viewerPanY;   // and the offsets it began at
+    private bool _viewerPanned;                // this gesture moved the picture, so it is not a click
 
     // ───────────── Open / close ─────────────
 
@@ -100,6 +105,8 @@ public sealed partial class MainWindow
         fly.StopAnimation("Translation");
         _viewerBitmap = null;
         _viewerSource = null;
+        _viewerPanning = false;
+        _viewerPanned = false;
         _viewerClosing = false;
     }
 
@@ -124,7 +131,9 @@ public sealed partial class MainWindow
         var bitmap = new BitmapImage();
         _viewerBitmap = bitmap;
         LightboxImage.Source = bitmap;
-        LightboxScroller.ChangeView(0, 0, 1, disableAnimation: true);
+        LightboxScroller.ChangeView(0, 0, 1, disableAnimation: true);   // every picture opens at its own size
+        _viewerPanning = false;
+        _viewerPanned = false;
 
         LightboxCaption.Text = m.Kind == MessageKind.Image ? m.Text : "";
         LightboxCaption.Visibility = LightboxCaption.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -436,11 +445,101 @@ public sealed partial class MainWindow
         ShowViewerItem();
     }
 
-    private void Zoom(double factor)
+    private void Zoom(double factor) =>
+        ZoomAt(new Point(LightboxScroller.ViewportWidth / 2, LightboxScroller.ViewportHeight / 2), factor);
+
+    /// <summary>
+    /// Zooms to <paramref name="factor"/> times the current zoom, keeping whatever is under
+    /// <paramref name="at"/> where it is — the point the wheel or the double-click is on, or the
+    /// middle of the viewer for the menu and the keyboard, where there is no pointer to hold.
+    /// </summary>
+    private void ZoomAt(Point at, double factor)
     {
-        var target = Math.Clamp(LightboxScroller.ZoomFactor * factor, LightboxScroller.MinZoomFactor, LightboxScroller.MaxZoomFactor);
-        LightboxScroller.ChangeView(null, null, (float)target);
+        var from = LightboxScroller.ZoomFactor;
+        var to = Math.Clamp(from * factor, LightboxScroller.MinZoomFactor, LightboxScroller.MaxZoomFactor);
+        if (Math.Abs(to - from) < 0.001) return;
+        // An offset is the zoomed picture's top-left corner below the view: the point that must not
+        // move sits at (offset + at) / from in the picture, and has to be at the same place at the
+        // new zoom, which is where these offsets put it.
+        var scale = to / from;
+        ZoomTo((LightboxScroller.HorizontalOffset + at.X) * scale - at.X,
+               (LightboxScroller.VerticalOffset + at.Y) * scale - at.Y, to);
     }
+
+    /// <summary>The view put there at once: a wheel notch should land, not glide after it.</summary>
+    private void ZoomTo(double x, double y, double? factor) =>
+        LightboxScroller.ChangeView(x, y, factor is { } f ? (float)f : null, disableAnimation: true);
+
+    // ───────────── Zoom and pan with the mouse ─────────────
+
+    /// <summary>
+    /// The wheel zooms, around the pointer. It is heard on the picture rather than on the viewer
+    /// because the bubbling starts at the picture: handled there, the ScrollViewer never sees the
+    /// notch and does not also scroll — at its own zoom the picture fits its box, so a notch has no
+    /// other meaning here anyway.
+    /// </summary>
+    private void LightboxImage_WheelChanged(object sender, PointerRoutedEventArgs e) => WheelZoom(e);
+
+    /// <summary>The same notch over the dimmed area beside the picture, which the picture never sees.</summary>
+    private void LightboxScroller_WheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        // Not by e.Handled: the ScrollViewer marks the notch handled itself whether or not there was
+        // anything to scroll, so only where it came from says whether the picture has already zoomed.
+        if (ReferenceEquals(e.OriginalSource, LightboxImage)) return;
+        WheelZoom(e);
+    }
+
+    private void WheelZoom(PointerRoutedEventArgs e)
+    {
+        if (Lightbox.Visibility != Visibility.Visible || _viewerClosing) return;
+        var point = e.GetCurrentPoint(LightboxScroller);
+        var delta = point.Properties.MouseWheelDelta;
+        if (delta == 0) return;
+        ZoomAt(point.Position, delta > 0 ? 1.15 : 1 / 1.15);   // a notch is 15 per cent
+        e.Handled = true;
+    }
+
+    /// <summary>A drag moves the picture, which is only possible once it is bigger than the viewer.</summary>
+    private void LightboxScroller_Pressed(object sender, PointerRoutedEventArgs e)
+    {
+        _viewerPanned = false;   // a new gesture: whether it ends as a click is decided from here
+        _viewerPanning = false;
+        if (Lightbox.Visibility != Visibility.Visible || _viewerClosing) return;
+        if (LightboxScroller.ZoomFactor < 1.01) return;   // it is all on screen: nothing to reach
+        var point = e.GetCurrentPoint(LightboxScroller);
+        if (!point.Properties.IsLeftButtonPressed) return;
+        _viewerPanning = true;
+        _viewerPanFrom = point.Position;
+        _viewerPanX = LightboxScroller.HorizontalOffset;
+        _viewerPanY = LightboxScroller.VerticalOffset;
+    }
+
+    private void LightboxScroller_Moved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_viewerPanning) return;
+        var at = e.GetCurrentPoint(LightboxScroller).Position;
+        var dx = at.X - _viewerPanFrom.X;
+        var dy = at.Y - _viewerPanFrom.Y;
+        if (!_viewerPanned)
+        {
+            // It has to move first: a click or a double-click on the picture is not a drag, and
+            // capturing the pointer on the press would take those away from it.
+            if (Math.Abs(dx) <= 2 && Math.Abs(dy) <= 2) return;
+            _viewerPanned = true;
+            LightboxScroller.CapturePointer(e.Pointer);
+        }
+        // The picture follows the hand: dragging it right brings in what was off to the left.
+        ZoomTo(_viewerPanX - dx, _viewerPanY - dy, null);
+    }
+
+    private void LightboxScroller_Released(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_viewerPanning) return;
+        _viewerPanning = false;
+        if (_viewerPanned) LightboxScroller.ReleasePointerCapture(e.Pointer);
+    }
+
+    private void LightboxScroller_Lost(object sender, PointerRoutedEventArgs e) => _viewerPanning = false;
 
     private bool CanZoomIn => LightboxScroller.ZoomFactor < LightboxScroller.MaxZoomFactor - 0.01;
     private bool CanZoomOut => LightboxScroller.ZoomFactor > LightboxScroller.MinZoomFactor + 0.01;
@@ -455,14 +554,28 @@ public sealed partial class MainWindow
     private bool _viewerReady;
 
     /// <summary>
-    /// One-time setup: rounded corners that follow the picture's size, and the shortcuts
-    /// Ctrl+/Ctrl- (main row or numpad), Ctrl+0, Ctrl+C, Ctrl+S while the viewer is open.
+    /// One-time setup: rounded corners that follow the picture's size, the mouse's zoom and pan
+    /// (which the ScrollViewer does not do), and the shortcuts Ctrl+/Ctrl- (main row or numpad),
+    /// Ctrl+0, Ctrl+C, Ctrl+S while the viewer is open.
     /// </summary>
     private void EnsureViewerSetup()
     {
         if (_viewerReady) return;
         _viewerReady = true;
         LightboxImage.SizeChanged += (_, e) => RoundCorners(LightboxImage, e.NewSize.Width, e.NewSize.Height);
+
+        // A ScrollViewer zooms under a pinch and pans under a finger; with a mouse it takes the
+        // wheel as a scroll and drags nothing, so the picture could not be zoomed or moved from a
+        // desktop at all. The wheel goes on the picture, ahead of the viewer in the bubbling, so the
+        // notch zooms instead of scrolling; the drag is heard on the viewer with handledEventsToo,
+        // since the ScrollViewer has seen — and often handled — those by the time they are routed.
+        LightboxImage.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(LightboxImage_WheelChanged), handledEventsToo: true);
+        LightboxScroller.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(LightboxScroller_WheelChanged), handledEventsToo: true);
+        LightboxScroller.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(LightboxScroller_Pressed), handledEventsToo: true);
+        LightboxScroller.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(LightboxScroller_Moved), handledEventsToo: true);
+        LightboxScroller.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(LightboxScroller_Released), handledEventsToo: true);
+        LightboxScroller.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(LightboxScroller_Lost), handledEventsToo: true);
+        LightboxScroller.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(LightboxScroller_Lost), handledEventsToo: true);
 
         void Add(VirtualKey key, Action action)
         {
@@ -499,6 +612,8 @@ public sealed partial class MainWindow
 
     private void Lightbox_BackgroundTapped(object sender, TappedRoutedEventArgs e)
     {
+        // A drag that ends over the dimmed area is not a click to close it.
+        if (_viewerPanned) return;
         // Stepping onto the first or last picture hides the arrow that was clicked, and the same
         // click then lands on the background behind it: that isn't a click to close.
         if ((DateTime.UtcNow - _viewerSteppedAt).TotalMilliseconds < 400) return;
@@ -515,11 +630,7 @@ public sealed partial class MainWindow
             LightboxScroller.ChangeView(0, 0, 1);
             return;
         }
-        // Zoom in around the point that was double-clicked.
-        const float zoom = 2.5f;
-        var p = e.GetPosition(LightboxScroller);
-        LightboxScroller.ChangeView(p.X * zoom - LightboxScroller.ViewportWidth / 2,
-                                    p.Y * zoom - LightboxScroller.ViewportHeight / 2, zoom);
+        ZoomAt(e.GetPosition(LightboxScroller), 2.5);   // around the point that was double-clicked
     }
 
     private void LightboxZoomIn_Click(object sender, RoutedEventArgs e) => Zoom(1.5);
