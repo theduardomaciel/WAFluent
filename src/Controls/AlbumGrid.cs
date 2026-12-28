@@ -191,7 +191,7 @@ public sealed partial class AlbumGrid : Grid
         if (item.MediaPath is { } path && item.Kind == MessageKind.Image && File.Exists(path))
             return new BitmapImage(new Uri(path)) { DecodePixelWidth = decodeWidth };
         if (Ui.Thumb(item.Thumb) is { } preview) return preview;
-        return item.Kind == MessageKind.Video && item.MediaPath is { } video && File.Exists(video) ? VideoPoster.Cached(video) : null;
+        return item.Kind == MessageKind.Video && item.MediaPath is { } video && File.Exists(video) ? VideoPoster.Cached(video)?.Picture : null;
     }
 
     private static void Put(Grid tile, ImageSource picture) =>
@@ -202,7 +202,7 @@ public sealed partial class AlbumGrid : Grid
 
     private static async Task PosterLaterAsync(Grid tile, string video)
     {
-        if (await VideoPoster.GetAsync(video) is not { } poster) return;
+        if (await VideoPoster.GetAsync(video) is not { Picture: { } poster }) return;
         // The tile may have been drawn again meanwhile — the download landed, the theme changed.
         if (!HasPicture(tile)) Put(tile, poster);
     }

@@ -3099,6 +3099,12 @@
                     </Grid>
                 </Grid>
             </Grid>
+            <!-- The picture in flight between its cell and the viewer (MainWindow.Video.cs): the
+                 player takes a moment to open, and the frame it stops on is not the picture the cell
+                 holds, so the still is what moves. Above the video, under the close button. -->
+            <Canvas IsHitTestVisible="False">
+                <Image x:Name="VideoFlyImage" Stretch="Fill" Visibility="Collapsed" Opacity="0" />
+            </Canvas>
             <Button x:Name="VideoCloseButton" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="12" Style="{StaticResource IconButtonStyle}"
                     Click="VideoClose_Click" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.closeEsc')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.closeVideo')}">
                 <FontIcon Glyph="&#xE711;" />
