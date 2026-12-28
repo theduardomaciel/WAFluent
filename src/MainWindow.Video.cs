@@ -6,20 +6,22 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
+using Windows.Foundation;
 using Windows.Media.Core;
 using Windows.Media.Playback;
+using WhatsAppNative.Helpers;
 using WhatsAppNative.Models;
 using WhatsAppNative.Services;
 
 namespace WhatsAppNative;
 
 /// <summary>
-/// The video lightbox, like the photo one: the video springs out of its bubble to its own
-/// shape (rounded, no black bars, at most 75% of the window's height) while the chat dims,
-/// and flies back in on close. A click outside closes it, a click on it plays/pauses, a
-/// double-click (or the button, or F) goes full screen. Our own bar replaces Windows'
-/// controls: play on the left, seek, volume always shown and full screen on the right.
-/// GIFs loop, muted, without the bar.
+/// The video lightbox, like the photo one: the picture in the cell springs out of the cell to
+/// the video's own shape (rounded, no black bars, at most 75% of the window's height) while the
+/// chat dims, and flies back in on close. A click outside closes it, a click on it plays/pauses, a
+/// double-click (or the button, or F) goes full screen. Our own bar replaces Windows' controls:
+/// play on the left, seek, volume always shown and full screen on the right. GIFs loop, muted,
+/// without the bar.
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -28,7 +30,13 @@ public sealed partial class MainWindow
     private bool _videoIsGif;
     private bool _videoFullScreen;
     private bool _videoClosing;
-    private FrameworkElement? _videoSource;   // the bubble it came out of
+    private FrameworkElement? _videoSource;   // the cell it came out of
+    private VideoPoster.Still? _videoStill;   // the picture that cell holds: what flies, both ways
+    private int _videoFlight;                 // the flight under way; older ones ignore themselves
+    private bool _videoFlying;                // a still is on its way out of its cell
+    private bool _videoLanded;                // ...and it has got there
+    private bool _videoOpened;                // the player has a frame to show
+    private bool _videoShown;                 // the player is up (the still has handed over)
 
     private void OpenVideo(Message m, FrameworkElement? from = null)
     {
@@ -37,12 +45,16 @@ public sealed partial class MainWindow
         _videoIsGif = m.IsGif;
         _videoSource = from;
         _videoClosing = false;
+        // The still is the cell's own picture only when the cell has none of the sender's: with
+        // one, the cell shows that, and the flight would start and end on a picture it doesn't hold.
+        _videoStill = string.IsNullOrEmpty(m.Thumb) ? VideoPoster.Cached(path) : null;
         var player = new MediaPlayer
         {
             Source = MediaSource.CreateFromUri(new Uri(path)),
             IsLoopingEnabled = m.IsGif,
             IsMuted = m.IsGif,
-            AutoPlay = true,
+            // A still starts the video where the still is (frame zero): it runs from the handover.
+            AutoPlay = _videoStill is null,
             Volume = VideoVolume.Value / 100,
         };
         player.MediaOpened += (_, _) => DispatcherQueue.TryEnqueue(VideoOpened);
@@ -52,11 +64,20 @@ public sealed partial class MainWindow
         VideoBar.Visibility = m.IsGif ? Visibility.Collapsed : Visibility.Visible;
         VideoFullScreenIcon.Glyph = "\uE740";
 
-        // Hidden until it knows its shape; then it flies out of the bubble.
-        VideoFrame.Opacity = 0;
+        // Nothing shows until it knows its shape. The still's shape is the video's own (it was
+        // taken from the file), so the box can be built before the player opens — which is what
+        // lets the picture in the cell start flying at the click instead of after a black beat.
+        Settle(VideoFrame, false);
+        Settle(VideoFlyImage, false);
         VideoViewer.Visibility = Visibility.Visible;
-        FitVideo(m.MediaWidth, m.MediaHeight);
+        // Measured now, so the box (and the flight that lands on it) is worked out from the size it
+        // will really have: the viewer was hidden until this line, and a hidden element measures
+        // nothing — which left FitVideo with nothing to size the player against.
+        VideoViewer.UpdateLayout();
+        if (_videoStill is { Width: > 0, Height: > 0 } still) FitVideo(still.Width, still.Height);
+        else FitVideo(m.MediaWidth, m.MediaHeight);
         VideoScrim.Opacity = 1;
+        if (_videoStill is not null && from is { IsLoaded: true } cell && IsOnScreen(cell)) FlyStillOut(cell);
         _videoTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         _videoTimer.Tick -= VideoTimer_Tick;
         _videoTimer.Tick += VideoTimer_Tick;
@@ -66,12 +87,30 @@ public sealed partial class MainWindow
 
     private void VideoOpened()
     {
-        if (VideoViewer.Visibility != Visibility.Visible || _videoClosing || VideoFrame.Opacity > 0) return;
-        FitVideo();
-        VideoViewer.UpdateLayout();
-        VideoFrame.Opacity = 1;
-        if (_videoSource is { IsLoaded: true } from && IsOnScreen(from)) FlyVideo(from, opening: true);
-        else PopVideo(opening: true);
+        if (VideoViewer.Visibility != Visibility.Visible || _videoClosing) return;
+        _videoOpened = true;
+        if (_videoStill is null)
+        {
+            // No picture to fly (a video Windows can't take a frame from, or a cell that has no
+            // still yet): the player itself comes out of the cell, as it did before.
+            FitVideo();
+            VideoViewer.UpdateLayout();
+            Settle(VideoFrame, true);
+            _videoShown = true;
+            if (_videoSource is { IsLoaded: true } from && IsOnScreen(from)) FlyVideo(from, opening: true);
+            else PopVideo(opening: true);
+            return;
+        }
+        // The box came from the file's own shape, so the frames agree with it: no re-fit under the
+        // still, which would move the picture the user is already watching.
+        if (!_videoFlying)
+        {
+            _videoShown = true;   // nowhere to fly from: it just comes up, as it did before
+            VideoBar.Opacity = 1;
+            Play();
+            PopVideo(opening: true);
+        }
+        else if (_videoLanded) HandOver();
     }
 
     private void CloseVideo()
@@ -82,7 +121,9 @@ public sealed partial class MainWindow
         _videoTimer?.Stop();
         VideoPlayer.MediaPlayer?.Pause();
         VideoScrim.Opacity = 0;
-        if (VideoFrame.Opacity > 0 && _videoSource is { IsLoaded: true } to && IsOnScreen(to)) FlyVideo(to, opening: false);
+        var home = _videoSource is { IsLoaded: true } cell && IsOnScreen(cell) ? _videoSource : null;
+        if (home is not null && _videoStill is not null) FlyStillHome(home);
+        else if (home is not null && _videoShown) FlyVideo(home, opening: false);
         else PopVideo(opening: false);
     }
 
@@ -97,8 +138,18 @@ public sealed partial class MainWindow
         visual.Scale = Vector3.One;
         visual.Properties.InsertVector3("Translation", Vector3.Zero);
         VideoBar.Opacity = 1;
+        Settle(VideoFlyImage, false);
+        VideoFlyImage.Source = null;
+        VideoFlyImage.Visibility = Visibility.Collapsed;
+        VideoFrame.Visibility = Visibility.Visible;
+        Settle(VideoFrame, false);
         if (_videoSource is not null) _videoSource.Opacity = 1;
         _videoSource = null;
+        _videoStill = null;
+        _videoFlying = false;
+        _videoLanded = false;
+        _videoOpened = false;
+        _videoShown = false;
         VideoViewer.Visibility = Visibility.Collapsed;
         _videoClosing = false;
     }
@@ -106,11 +157,11 @@ public sealed partial class MainWindow
     // ───── The flight, as the photos' (MainWindow.Lightbox.cs) ─────
 
     /// <summary>
-    /// The video grows out of (or shrinks back into) its tile, cropped as the tile shows it: the
-    /// whole frame is scaled to cover the tile, and a rounded window opens from the tile's crop of
-    /// it to the whole video. A tile crops every item of an album to its cell, so a video that
-    /// only scaled out of it showed its whole frame at once, over the cells around it — and a
-    /// video sent with no preview at all grew out of an empty rectangle. The bar fades after.
+    /// For a video with no still to fly: the player itself grows out of (or shrinks back into) its
+    /// cell, cropped as the cell shows it — the whole frame scaled to cover the cell, and a rounded
+    /// window opening from the cell's crop of it to the whole video. A cell crops every item of an
+    /// album to its shape, so a player that only scaled out of it showed its whole frame at once,
+    /// over the cells around it. The bar fades after.
     /// </summary>
     private void FlyVideo(FrameworkElement bubble, bool opening)
     {
@@ -121,13 +172,6 @@ public sealed partial class MainWindow
             if (opening) PopVideo(true); else FinishCloseVideo();
             return;
         }
-
-        // The tile's own curve, taken as the roundest of its corners (a window has one radius;
-        // an album's outer corners are rounder than its inner ones).
-        var corner = bubble is Grid cell
-            ? Math.Max(Math.Max(cell.CornerRadius.TopLeft, cell.CornerRadius.TopRight),
-                       Math.Max(cell.CornerRadius.BottomLeft, cell.CornerRadius.BottomRight))
-            : BubbleCornerRadius;
 
         bubble.Opacity = 0;   // the video has "left" its tile
         VideoBar.Opacity = 0;
@@ -140,7 +184,7 @@ public sealed partial class MainWindow
         visual.StopAnimation("Translation");
         visual.CenterPoint = new Vector3((float)full.Width / 2, (float)full.Height / 2, 0);
         var clip = ClipOf(visual);
-        var tile = BubblePose(from, full, cropped: true, corner: corner);
+        var tile = BubblePose(from, full, cropped: true, corner: CornerOf(bubble));
         if (opening)
         {
             visual.Scale = new Vector3(tile.Scale, tile.Scale, 1);
@@ -165,6 +209,190 @@ public sealed partial class MainWindow
                 FinishCloseVideo();
             }
         });
+    }
+
+    // ───── The flight: the cell's picture, out of its cell and back ─────
+
+    // The still is what moves, not the player, and it is the picture the cell itself holds (a
+    // frame of the video, of the video's own shape — Helpers/VideoPoster.cs). It is there at the
+    // click, so the flight starts at once instead of after the player opens, leaving no black beat
+    // between the dimming and the picture; and it is the same picture at both ends, so the return
+    // lands on the cell it belongs to rather than on some frame minutes away from it. The player
+    // is on the screen only while it is the picture: a frame it has presented is not something an
+    // ancestor's opacity takes away, so it is taken out of the tree for both flights and put back
+    // when the still lands, with its first frame (the still's own) ready under it.
+
+    /// <summary>The cell's picture springs out of the cell and lands on the box the video opens into.</summary>
+    private void FlyStillOut(FrameworkElement cell)
+    {
+        if (_videoStill is not { Aspect: > 0 } still) return;
+        VideoViewer.UpdateLayout();
+        var box = VideoBox();
+        var canvas = Cover(box, still.Aspect);
+        if (canvas.Width < 1)
+        {
+            // Left in app.log: a flight that never happens is worth a line to look at.
+            AppLog.Write($"no open flight: box {box.Width}x{box.Height} from player {VideoPlayer.Width}x{VideoPlayer.Height}, viewer {VideoViewer.ActualWidth}x{VideoViewer.ActualHeight}");
+            return;   // too small to fly: the frames appear when the player opens
+        }
+        _videoFlying = true;
+        _videoLanded = false;
+        VideoFrame.Visibility = Visibility.Collapsed;   // it comes back when the still lands
+
+        var flight = ++_videoFlight;
+        var (visual, clip) = StillFlight(still, canvas, BubblePose(BoundsIn(cell, VideoViewer), canvas, cropped: true, corner: CornerOf(cell)));
+        Settle(VideoFlyImage, true);   // it is the cell's own picture: it starts where that one was
+        cell.Opacity = 0;   // the picture has "left" its cell
+        VideoBar.Opacity = 0;
+        var batch = visual.Compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        AnimateTo(visual, clip, BubblePose(box, canvas, cropped: true, corner: CornerRadius), spring: true);
+        batch.End();
+        batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (flight != _videoFlight || _videoClosing) return;
+            _videoLanded = true;
+            if (_videoOpened) HandOver();
+        });
+    }
+
+    /// <summary>The cell's picture takes the video's place and shrinks back into its cell.</summary>
+    private void FlyStillHome(FrameworkElement cell)
+    {
+        if (_videoStill is not { Aspect: > 0 } still)
+        {
+            FinishCloseVideo();
+            return;
+        }
+        var box = VideoBox();
+        var canvas = Cover(box, still.Aspect);
+        if (canvas.Width < 1)
+        {
+            AppLog.Write($"no close flight: box {box.Width}x{box.Height} from player {VideoPlayer.Width}x{VideoPlayer.Height}, viewer {VideoViewer.ActualWidth}x{VideoViewer.ActualHeight}");
+            FinishCloseVideo();
+            return;
+        }
+
+        // A player that has frames is taken off the screen outright, not faded: what it presents is
+        // not the element's to hide — a video that had started went on showing at full size over the
+        // picture shrinking beneath it, so only a close before it started ever looked right. The
+        // still is the picture the cell holds, and it takes the video's place where the flight
+        // begins; its first frame is the video's own, so it is usually the same picture as well.
+        VideoFrame.Visibility = Visibility.Collapsed;
+
+        // A still that has landed starts this one from the box; one still on its way out of the
+        // cell keeps its place and goes home from there, so closing mid-flight doesn't jump.
+        var (visual, clip) = StillFlight(still, canvas,
+            _videoLanded ? BubblePose(box, canvas, cropped: true, corner: CornerRadius) : null);
+        Settle(VideoFlyImage, true);
+
+        var flight = ++_videoFlight;
+        var batch = visual.Compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        AnimateTo(visual, clip, BubblePose(BoundsIn(cell, VideoViewer), canvas, cropped: true, corner: CornerOf(cell)), spring: false);
+        batch.End();
+        batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (flight == _videoFlight) FinishCloseVideo();
+        });
+    }
+
+    /// <summary>
+    /// The still, laid out to cover <paramref name="canvas"/> and set to <paramref name="pose"/> at
+    /// once (where a flight starts). Without a pose it is left where it is, mid-flight.
+    /// </summary>
+    private (Visual Visual, CompositionRoundedRectangleGeometry Clip) StillFlight(VideoPoster.Still still, Rect canvas, Pose? pose)
+    {
+        VideoFlyImage.Source = still.Picture;
+        VideoFlyImage.Width = canvas.Width;
+        VideoFlyImage.Height = canvas.Height;
+        Canvas.SetLeft(VideoFlyImage, canvas.X);
+        Canvas.SetTop(VideoFlyImage, canvas.Y);
+        VideoFlyImage.Visibility = Visibility.Visible;
+        // The picture's own size is known here (a Canvas keeps its child's last measured size).
+        VideoFlyImage.UpdateLayout();
+
+        ElementCompositionPreview.SetIsTranslationEnabled(VideoFlyImage, true);
+        var visual = ElementCompositionPreview.GetElementVisual(VideoFlyImage);
+        var clip = ClipOf(visual);
+        if (pose is not { } at) return (visual, clip);
+
+        // A flight that has finished stays bound to what it moved, so the next one would start
+        // where the last ended: the old ones come off first, then this one's first pose goes in.
+        visual.StopAnimation("Scale");
+        visual.StopAnimation("Translation");
+        visual.CenterPoint = new Vector3((float)canvas.Width / 2, (float)canvas.Height / 2, 0);
+        visual.Scale = new Vector3(at.Scale, at.Scale, 1);
+        visual.Properties.InsertVector3("Translation", at.Translation);
+        clip.Offset = at.ClipOffset;
+        clip.Size = at.ClipSize;
+        clip.CornerRadius = new Vector2(at.Radius);
+        return (visual, clip);
+    }
+
+    /// <summary>The still has landed and the video has a frame: the video comes in under it.</summary>
+    private void HandOver()
+    {
+        if (_videoShown || _videoClosing) return;
+        _videoShown = true;
+        VideoFrame.Visibility = Visibility.Visible;
+        Settle(VideoFrame, true);   // directly under the still, which covers the same box
+        VideoBar.Opacity = 1;
+        Play();
+        FadeTo(VideoFlyImage, 0);   // so only the still fades, and the video is what's left
+    }
+
+    /// <summary>
+    /// The video runs once it is the picture on screen: it waited on its first frame, which is the
+    /// frame the still carries, so what the still dissolves into is the picture it already was.
+    /// </summary>
+    private void Play() => VideoPlayer.MediaPlayer?.Play();
+
+    /// <summary>
+    /// Where the video sits in the viewer: it is centred there, at the size <see cref="FitVideo"/>
+    /// gave it, so this is known even with the player off the screen for a flight (a collapsed
+    /// element measures nothing, and a flight takes the player off the screen).
+    /// </summary>
+    private Rect VideoBox() => new(
+        (VideoViewer.ActualWidth - VideoPlayer.Width) / 2,
+        (VideoViewer.ActualHeight - VideoPlayer.Height) / 2,
+        VideoPlayer.Width,
+        VideoPlayer.Height);
+
+    /// <summary>The picture laid out to cover <paramref name="box"/>, keeping its own proportions.</summary>
+    private static Rect Cover(Rect box, double aspect)
+    {
+        if (aspect <= 0 || box.Width <= 0 || box.Height <= 0) return box;
+        // Wider than the box: it fills the height. Taller: it fills the width.
+        var (width, height) = aspect >= box.Width / box.Height ? (box.Height * aspect, box.Height) : (box.Width, box.Width / aspect);
+        return new Rect(box.X + (box.Width - width) / 2, box.Y + (box.Height - height) / 2, width, height);
+    }
+
+    /// <summary>The roundest corner of a cell (a window has one radius; a group's outer corners are rounder).</summary>
+    private static double CornerOf(FrameworkElement cell) => cell is Grid grid
+        ? Math.Max(Math.Max(grid.CornerRadius.TopLeft, grid.CornerRadius.TopRight),
+                   Math.Max(grid.CornerRadius.BottomLeft, grid.CornerRadius.BottomRight))
+        : BubbleCornerRadius;
+
+    /// <summary>A picture shown (or hidden) at once, taking off a fade that is still running.</summary>
+    private static void Settle(UIElement element, bool shown)
+    {
+        var visual = ElementCompositionPreview.GetElementVisual(element);
+        visual.StopAnimation("Opacity");
+        // Both, and the visual after the element: a fade that has finished leaves the visual where
+        // it ended and is still bound to the property, and writing the element's own Opacity to the
+        // value it already has (which is what it is when only a fade moved it) pushes nothing —
+        // which left the still of the closing flight invisible, at the 0 the hand-over faded it to.
+        element.Opacity = shown ? 1 : 0;
+        visual.Opacity = shown ? 1 : 0;
+    }
+
+    /// <summary>A straight fade, for handing one picture over to another.</summary>
+    private static void FadeTo(UIElement element, float to)
+    {
+        var visual = ElementCompositionPreview.GetElementVisual(element);
+        var fade = visual.Compositor.CreateScalarKeyFrameAnimation();
+        fade.InsertKeyFrame(1f, to);
+        fade.Duration = TimeSpan.FromMilliseconds(140);
+        visual.StartAnimation("Opacity", fade);
     }
 
     /// <summary>No bubble to fly from or to: a small zoom and fade.</summary>
