@@ -143,6 +143,9 @@ public sealed partial class ChatLayout : VirtualizingLayout
         public int Buffered;       // rows it arranged only in the cache around it
         public int Count;          // rows in the conversation at that point
         public bool Rebuilt;       // the sums were rebuilt in this pass (something changed before it)
+        public double CoveredPx;   // how much of the viewport its rows cover
+        public double BlankPx;     // what is left of the viewport after them (not at either end)
+        public int VisibleBuilt;   // rows it had to build that are on screen already
     }
 
     /// <summary>
@@ -221,6 +224,9 @@ public sealed partial class ChatLayout : VirtualizingLayout
         var (viewportTop, viewportHeight) = Viewport;
         var visible = 0;
         var buffered = 0;
+        var covered = 0.0;
+        var visibleBuilt = 0;
+        var total = Prefix(count);
 
         var arranging = _arranging;
         arranging.Clear();
@@ -242,6 +248,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
             var y = Prefix(i);
             var before = _heights[i];
             var height = double.IsNaN(before) ? estimate : before;
+            var wasBuilt = built;
             var ticking = Passes is not null || Profile is not null;   // the self-test's stopwatches
             var began = ticking ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             var element = context.GetOrCreateElementAt(i);
@@ -271,7 +278,13 @@ public sealed partial class ChatLayout : VirtualizingLayout
             Remember(i, height);
             arranging.Add((element, y, height));
             _kept.Add(element);
-            if (viewportHeight > 0 && y + height > viewportTop && y < viewportTop + viewportHeight) visible++;
+            var inView = viewportHeight > 0 && y + height > viewportTop && y < viewportTop + viewportHeight;
+            if (inView)
+            {
+                visible++;
+                covered += Math.Min(y + height, viewportTop + viewportHeight) - Math.Max(y, viewportTop);
+                if (built > wasBuilt) visibleBuilt++;
+            }
             else buffered++;
             // It came out a different height than the one it was placed at.
             replant |= !double.IsNaN(before) && Math.Abs(before - height) > 0.5;
@@ -325,6 +338,10 @@ public sealed partial class ChatLayout : VirtualizingLayout
                 Buffered = buffered,
                 Count = count,
                 Rebuilt = rebuilt,
+                CoveredPx = covered,
+                BlankPx = viewportHeight > 0 && viewportTop > 1 && viewportTop + viewportHeight < total - 1
+                    ? Math.Max(0, viewportHeight - covered) : 0,
+                VisibleBuilt = visibleBuilt,
             });
             _passIndex = passes.Count - 1;
         }
@@ -411,6 +428,24 @@ public sealed partial class ChatLayout : VirtualizingLayout
         var s = 0.0;
         for (var x = i; x > 0; x -= x & -x) s += _bit[x];
         return s;
+    }
+
+    /// <summary>
+    /// How much of the viewport the rows placed leave uncovered, after the fact (the self-test
+    /// reads it): the gap between the arranged rows and what the eye is looking at, measured
+    /// against the viewport as it stands now rather than the rect the pass was handed.
+    /// </summary>
+    internal double BlankIn(double top, double height)
+    {
+        if (height <= 0) return 0;
+        var covered = 0.0;
+        foreach (var (_, y, h) in _arranged)
+        {
+            var a = Math.Max(y, top);
+            var b = Math.Min(y + h, top + height);
+            if (b > a) covered += b - a;
+        }
+        return Math.Max(0, height - covered);
     }
 
     /// <summary>Row <paramref name="index"/>'s slot grew by <paramref name="delta"/> — one point update.</summary>

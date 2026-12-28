@@ -53,6 +53,7 @@ public sealed partial class MainWindow
         public double GcMs;       // time the GC had the process paused inside this frame
         public double AllocMb;    // managed bytes this frame allocated
         public double PassAllocMb; // of those, inside the layout's measure passes
+        public double BlankPx;    // the viewport the rows leave uncovered once the frame is drawn
         public int Rows;          // rows in the conversation at that point
     }
 
@@ -80,6 +81,10 @@ public sealed partial class MainWindow
         await Task.Delay(7000);
 
         if (longHistory) await LoadHistoryAsync(chat, lines);
+
+        // How far past the viewport the list realizes and keeps rows: its cache, in viewports.
+        if (double.TryParse(Environment.GetEnvironmentVariable("WAFLUENT_TEST_CACHE"), out var cacheLength))
+            Messages.VerticalCacheLength = cacheLength;
 
         // Start from the end of the conversation, the way it is read.
         MessagesScroller.ChangeView(null, MessagesScroller.ScrollableHeight, null, disableAnimation: true);
@@ -137,6 +142,13 @@ public sealed partial class MainWindow
                     sample.ArrangeMs += pass.ArrangeMs;
                     sample.PassAllocMb += pass.AllocBytes / 1048576.0;
                 }
+                // What the eye would find empty after this frame: the rows placed against the
+                // viewport as it stands, not the rect the passes were handed (which lags a step).
+                var viewportTop = MessagesScroller.VerticalOffset;
+                var viewportHeight = MessagesScroller.ViewportHeight;
+                var totalHeight = MessagesScroller.ScrollableHeight;
+                sample.BlankPx = viewportTop > 1 && viewportTop + viewportHeight < totalHeight - 1
+                    && Messages.Layout is ChatLayout layout ? layout.BlankIn(viewportTop, viewportHeight) : 0;
                 var pages = ViewModels.MainViewModel.PageLog!;
                 for (; pageAt < pages.Count; pageAt++) sample.PageMs += pages[pageAt].TotalMs;
                 frames.Add(sample);
@@ -226,6 +238,15 @@ public sealed partial class MainWindow
                       + $"built >0 in {busy.Count}, mean {busy.Average(p => p.AllocBytes) / 1048576.0:0.000} MB each (mean {busy.Average(p => p.Built):0.0} rows, max {busy.Max(p => p.Built)})");
         // The passes that build many rows at once: how much of what they built is on screen, how
         // much is only in the list's cache around it, and what the pass was handed.
+        if (passes.Count > 0)
+        {
+            var gaps = passes.Where(p => p.BlankPx > 5).ToList();
+            var blanks = frames.Where(f => f.BlankPx > 5).ToList();
+            lines.Add($"cache length {Messages.VerticalCacheLength:0.#} viewport(s): {blanks.Count} of {frames.Count} frames left a gap in the viewport "
+                      + $"(max {(blanks.Count == 0 ? 0 : blanks.Max(f => f.BlankPx)):0} px, mean {(blanks.Count == 0 ? 0 : blanks.Average(f => f.BlankPx)):0} px); "
+                      + $"rows built while already on screen: mean {passes.Average(p => (double)p.VisibleBuilt):0.0} a pass; "
+                      + $"{gaps.Count} passes saw the rect fall short of the viewport");
+        }
         foreach (var p in passes.Where(p => p.Built > 8).OrderByDescending(p => p.Built).Take(6))
             lines.Add($"  heavy pass: {p.Built} built of {p.Rows} arranged — {p.Visible} in the viewport, {p.Buffered} only in the cache; "
                       + $"rect {p.RectY:0}..{p.RectY + p.RectH:0} px ({p.RectH:0} tall), viewport {p.ViewportY:0}..{p.ViewportY + p.ViewportH:0} px ({p.ViewportH:0} tall); "
