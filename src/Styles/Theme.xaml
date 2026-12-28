@@ -8,8 +8,11 @@
     <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Light">
             <SolidColorBrush x:Key="ChatPaneBackgroundBrush" Color="#F0EFED" />
-            <!-- WhatsApp green for pings and chat content (badges, unread times, sender names...);
-                 stays green with "Use Windows accent colour", which only recolours controls. -->
+            <!-- The accent the app paints chats in: pings, unread dots and times, the pins' bars,
+                 mentions. WhatsApp green unless Settings › Use Windows accent colour is on, in which
+                 case Helpers/AppColors recolours these two brushes in place — they are the same
+                 objects every row holds, so nothing has to be built again. This shade is what the
+                 light theme's #008069 is, in the accent's own colour (its dark1). -->
             <SolidColorBrush x:Key="ChatAccentBrush" Color="#008069" />
             <SolidColorBrush x:Key="ChatAccentTextBrush" Color="#017561" />
             <!-- Block / Clear / Delete: bright red. -->
@@ -64,6 +67,8 @@
 
         <ResourceDictionary x:Key="Dark">
             <SolidColorBrush x:Key="ChatPaneBackgroundBrush" Color="#1C1C1C" />
+            <!-- The chat's accent, recoloured in place by Helpers/AppColors (see the light theme);
+                 #25D366 is the accent's light2 there, the weight this green had on a dark window. -->
             <SolidColorBrush x:Key="ChatAccentBrush" Color="#25D366" />
             <SolidColorBrush x:Key="ChatAccentTextBrush" Color="#21C063" />
             <SolidColorBrush x:Key="DangerBrush" Color="#FF3B3B" />
