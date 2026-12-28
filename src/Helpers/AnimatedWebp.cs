@@ -66,8 +66,6 @@ public static class AnimatedWebp
         public required Image Target;
         public required string Path;
         public required Animation Animation;
-        public required BitmapDecoder Decoder;
-        public required IRandomAccessStream Stream;
         public required byte[] Canvas;   // premultiplied BGRA, the size the sticker is shown at; frames accumulate on it
         public required WriteableBitmap Picture;   // what the Image shows; written on the UI thread only
         public ImageSource? Still;                 // what the Image showed before the frames took over
@@ -238,8 +236,6 @@ public static class AnimatedWebp
                 Target = image,
                 Path = path,
                 Animation = animation,
-                Stream = stream,
-                Decoder = decoder,
                 Canvas = new byte[animation.Width * animation.Height * 4],
                 OutWidth = outWidth,
                 OutHeight = outHeight,
@@ -251,8 +247,10 @@ public static class AnimatedWebp
                 LastUsed = now,
             };
             Playing.Add(player);
-            stream = null;   // the player owns it now
-            StartWorker(player);
+            // The first worker takes over the file this was set up from, and closes it when it
+            // ends; a worker replacing it opens its own.
+            StartWorker(player, stream, decoder);
+            stream = null;
             Wake();
             return true;
         }
@@ -350,7 +348,11 @@ public static class AnimatedWebp
         player.Stopped = true;
         player.WorkerToken++;   // an in-flight worker frame is stale now
         player.Cts.Cancel();    // wakes a worker parked on Consumed or on a backoff
-        player.Stream.Dispose();
+        // No stream is closed here: the worker that is reading the file closes it itself when it
+        // ends. Closing it from here, while a decode on it was in flight, is a native read of a
+        // stream that is already gone — damage that turns up later, anywhere (a scrambled XAML
+        // call, an access violation inside coreclr), with the release itself showing up on the
+        // finalizer thread. Cancelling is all this can safely do.
         // Back to the still the Image had before the frames took over, so a paused sticker looks
         // like a sticker and not like one frozen mid-animation — unless the Image moved on
         // meanwhile and already shows something else.
@@ -391,7 +393,7 @@ public static class AnimatedWebp
     /// frames ahead of their time. Fresh buffers each time, so a worker being replaced can never
     /// write into what its replacement reads.
     /// </summary>
-    private static void StartWorker(Player player)
+    private static void StartWorker(Player player, IRandomAccessStream? stream = null, BitmapDecoder? decoder = null)
     {
         var token = ++player.WorkerToken;
         player.Cts.Cancel();
@@ -407,7 +409,7 @@ public static class AnimatedWebp
         player.PresentedFrame = -1;
         player.Due = DateTime.UtcNow;
         player.LastPublish = DateTime.UtcNow;
-        _ = Task.Run(() => RunWorker(player, token, output));
+        _ = Task.Run(() => RunWorker(player, token, output, stream, decoder));
     }
 
     /// <summary>
@@ -416,12 +418,22 @@ public static class AnimatedWebp
     /// published frames into the bitmap, so decoding never jitters the window. Paced by the
     /// UI's presentation (one frame ahead), which is what keeps a slow decode from piling up.
     /// </summary>
-    private static async Task RunWorker(Player player, int token, byte[][] output)
+    private static async Task RunWorker(Player player, int token, byte[][] output,
+                                        IRandomAccessStream? stream = null, BitmapDecoder? decoder = null)
     {
         var cancel = player.Cts.Token;
         var writeIndex = 0;
         try
         {
+            // This worker's own view of the file, closed by this worker when it ends. A worker
+            // replacing another one gets its own rather than sharing a decoder that the other may
+            // still be reading from, and no decode here is ever reading a stream somebody closed.
+            if (decoder is null)
+            {
+                stream ??= await (await Windows.Storage.StorageFile.GetFileFromPathAsync(player.Path))
+                    .OpenAsync(Windows.Storage.FileAccessMode.Read);
+                decoder = await BitmapDecoder.CreateAsync(stream);
+            }
             while (true)
             {
                 if (player.Stopped || token != player.WorkerToken) return;
@@ -437,7 +449,7 @@ public static class AnimatedWebp
                             Array.Clear(player.Canvas, ((gone.Y + y) * animation.Width + gone.X) * 4, gone.Width * 4);
                     }
 
-                    var frame = await player.Decoder.GetFrameAsync((uint)index);
+                    var frame = await decoder.GetFrameAsync((uint)index);
                     if (player.Stopped || token != player.WorkerToken) return;
                     // The decoder hands every frame back canvas-sized, its content already sitting at
                     // the frame's own place, so the transform scales the whole canvas to the
@@ -496,6 +508,10 @@ public static class AnimatedWebp
             if (player.Stopped || token != player.WorkerToken) return;
             AppLog.Write($"A sticker worker crashed: {player.Path}", e);
             _ui?.TryEnqueue(() => GiveUp(player, "its worker crashed"));
+        }
+        finally
+        {
+            stream?.Dispose();   // nothing is reading it now: this is the only place it is closed
         }
     }
 
