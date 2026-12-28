@@ -67,6 +67,8 @@ public static class AnimatedWebp
         public required string Path;
         public required Animation Animation;
         public required byte[] Canvas;   // premultiplied BGRA, the size the sticker is shown at; frames accumulate on it
+        public int Workers;              // workers alive for this player: the canvas goes back when the last ends
+        public bool CanvasReturned;
         public required WriteableBitmap Picture;   // what the Image shows; written on the UI thread only
         public ImageSource? Still;                 // what the Image showed before the frames took over
         public required Slot Slot;
@@ -244,7 +246,7 @@ public static class AnimatedWebp
                 Target = image,
                 Path = path,
                 Animation = animation,
-                Canvas = new byte[animation.Width * animation.Height * 4],
+                Canvas = Buffers.Lease(animation.Width * animation.Height * 4),
                 OutWidth = outWidth,
                 OutHeight = outHeight,
                 Picture = new WriteableBitmap(outWidth, outHeight),
@@ -366,7 +368,24 @@ public static class AnimatedWebp
         // meanwhile and already shows something else.
         if (player.Still is not null && ReferenceEquals(player.Target.Source, player.Picture))
             player.Target.Source = player.Still;
+        ReturnCanvas(player);
         if (Playing.Count == 0 && Paused.Count == 0) _ticker?.Stop();
+    }
+
+    /// <summary>
+    /// Hands a player's canvas back to the pool, but only once no worker of its own can still be
+    /// compositing into it: a stopped player's worker may be parked in a decode, and its last act
+    /// before leaving is to say so. Called from both sides — whoever gets there after the last
+    /// worker has ended does the returning, and the flag makes sure of one return.
+    /// </summary>
+    private static void ReturnCanvas(Player player)
+    {
+        lock (player.Gate)
+        {
+            if (player.CanvasReturned || player.Workers > 0) return;
+            player.CanvasReturned = true;
+            Buffers.Release(player.Canvas);
+        }
     }
 
     /// <summary>Leaves a sticker as a still for good (until a view asks again) and logs why.</summary>
@@ -407,7 +426,10 @@ public static class AnimatedWebp
         player.Cts.Cancel();
         player.Cts = new CancellationTokenSource();
         while (player.Consumed.Wait(0)) { }   // drop releases nobody consumed
-        var output = new[] { new byte[player.OutWidth * player.OutHeight * 4], new byte[player.OutWidth * player.OutHeight * 4] };
+        // From the pool, and this worker's own for its whole life: the pair only goes back when this
+        // worker's loop has ended, so a worker replacing it can never be handed a buffer this one
+        // may still be writing into.
+        var output = new[] { Buffers.Lease(player.OutWidth * player.OutHeight * 4), Buffers.Lease(player.OutWidth * player.OutHeight * 4) };
         lock (player.Gate)
         {
             player.Ready = null;
@@ -417,6 +439,7 @@ public static class AnimatedWebp
         player.PresentedFrame = -1;
         player.Due = DateTime.UtcNow;
         player.LastPublish = DateTime.UtcNow;
+        lock (player.Gate) player.Workers++;
         _ = Task.Run(() => RunWorker(player, token, output, stream, decoder));
     }
 
@@ -521,6 +544,15 @@ public static class AnimatedWebp
         {
             Helpers.NativeAudit.Hit("webp.stream-close");
             stream?.Dispose();   // nothing is reading it now: this is the only place it is closed
+            Buffers.Release(output[0]);
+            Buffers.Release(output[1]);
+            bool last;
+            lock (player.Gate)
+            {
+                player.Workers--;
+                last = player.Stopped && player.Workers == 0;
+            }
+            if (last) ReturnCanvas(player);
         }
     }
 
