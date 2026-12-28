@@ -99,7 +99,7 @@ public sealed partial class MainWindow
         {
             if (e.PropertyName == nameof(ViewModel.UnreadChats) && _tray is not null) _tray.ToolTipText = TrayToolTip();
         };
-        Closed += (_, _) => _tray?.Dispose();
+        Closed += (_, _) => Helpers.NativeAudit.Hit("tray.dispose"); _tray?.Dispose();
         Closed += (_, _) => VideoPreload.Drop();
         UpdateTrayIcon();
     }
@@ -109,7 +109,7 @@ public sealed partial class MainWindow
         if (!_ui.MinimizeToTray)
         {
             if (_hiddenToTray) ShowFromTray();
-            _tray?.Dispose();
+            Helpers.NativeAudit.Hit("tray.dispose"); _tray?.Dispose();
             _tray = null;
             return;
         }
@@ -163,7 +163,7 @@ public sealed partial class MainWindow
         quit.Click += (_, _) =>
         {
             _quitting = true;
-            _tray?.Dispose();
+            Helpers.NativeAudit.Hit("tray.dispose"); _tray?.Dispose();
             _tray = null;
             Close();
         };

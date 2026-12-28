@@ -36,6 +36,7 @@ public static class VideoPoster
     /// <summary>The file's still, made once. Null when Windows can't read the video.</summary>
     public static Task<Still?> GetAsync(string path)
     {
+        Helpers.NativeAudit.Hit("videoposter.getasync");
         if (Made.TryGetValue(path, out var kept)) return Task.FromResult(kept);
         if (Pending.TryGetValue(path, out var going)) return going;
         var still = MakeAsync(path);

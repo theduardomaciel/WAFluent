@@ -22,7 +22,13 @@ public sealed partial class MainWindow
     {
         Messages.ElementClearing += (_, e) =>
         {
-            if (e.Element is not FrameworkElement { DataContext: Message m } row) return;
+            // Probe: does the event fire at all, and does the DataContext still hold the message?
+            Helpers.NativeAudit.Hit("memory.clearing");
+            if (e.Element is not FrameworkElement { DataContext: Message m } row)
+            {
+                Helpers.NativeAudit.Hit("memory.clearing-nomatch");
+                return;
+            }
             Release(row);
             _released.AddOrUpdate(row, m);
         };
@@ -44,6 +50,7 @@ public sealed partial class MainWindow
 
     private static void Release(DependencyObject parent)
     {
+        Helpers.NativeAudit.Hit("memory.release");
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
         {
             switch (VisualTreeHelper.GetChild(parent, i))
@@ -73,6 +80,7 @@ public sealed partial class MainWindow
 
     private static void Restore(DependencyObject parent)
     {
+        Helpers.NativeAudit.Hit("memory.restore");
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
         {
             var child = VisualTreeHelper.GetChild(parent, i);

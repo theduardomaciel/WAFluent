@@ -59,6 +59,7 @@ public static partial class FileIcons
     /// <summary>BGRA, premultiplied, top-down.</summary>
     private static byte[]? IconPixels(int list, int index, out int size)
     {
+        WhatsAppNative.Helpers.NativeAudit.Hit("fileicons.iconpixels");
         size = 0;
         var iid = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");   // IImageList
         if (SHGetImageList(list, ref iid, out var imageList) != 0 || imageList == IntPtr.Zero) return null;
@@ -66,6 +67,7 @@ public static partial class FileIcons
         {
             // IImageList::GetIcon is vtable slot 3 (IUnknown) + 7.
             var vtable = Marshal.ReadIntPtr(imageList);
+            WhatsAppNative.Helpers.NativeAudit.Hit("fileicons.vtable-geticon");
             var getIcon = Marshal.GetDelegateForFunctionPointer<GetIconFn>(Marshal.ReadIntPtr(vtable, 10 * IntPtr.Size));
             if (getIcon(imageList, index, ILD_TRANSPARENT, out var icon) != 0 || icon == IntPtr.Zero) return null;
             try
@@ -74,12 +76,12 @@ public static partial class FileIcons
             }
             finally
             {
-                DestroyIcon(icon);
+                WhatsAppNative.Helpers.NativeAudit.Hit("fileicons.destroyicon"); DestroyIcon(icon);
             }
         }
         finally
         {
-            Marshal.Release(imageList);
+            WhatsAppNative.Helpers.NativeAudit.Hit("fileicons.release-imagelist"); Marshal.Release(imageList);
         }
     }
 
@@ -104,6 +106,7 @@ public static partial class FileIcons
             var dc = GetDC(IntPtr.Zero);
             try
             {
+                WhatsAppNative.Helpers.NativeAudit.Hit("fileicons.getdibits");
                 if (GetDIBits(dc, ii.hbmColor, 0, (uint)height, pixels, ref header, 0) == 0) return null;
             }
             finally
@@ -125,8 +128,8 @@ public static partial class FileIcons
         }
         finally
         {
-            if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
-            if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
+            if (ii.hbmColor != IntPtr.Zero) WhatsAppNative.Helpers.NativeAudit.Hit("fileicons.deleteobject"); DeleteObject(ii.hbmColor);
+            if (ii.hbmMask != IntPtr.Zero) WhatsAppNative.Helpers.NativeAudit.Hit("fileicons.deleteobject"); DeleteObject(ii.hbmMask);
         }
     }
 

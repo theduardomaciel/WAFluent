@@ -14,6 +14,7 @@ public static unsafe class MemoryBuffers
     /// <summary>The buffer's memory, valid until <paramref name="reference"/> is disposed.</summary>
     public static Span<byte> Bytes(IMemoryBufferReference reference)
     {
+        WhatsAppNative.Helpers.NativeAudit.Hit("memorybuffers.bytes");
         var unknown = WinRT.MarshalInterface<IMemoryBufferReference>.FromManaged(reference);
         try
         {

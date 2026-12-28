@@ -511,6 +511,7 @@ public static class AnimatedWebp
         }
         finally
         {
+            Helpers.NativeAudit.Hit("webp.stream-close");
             stream?.Dispose();   // nothing is reading it now: this is the only place it is closed
         }
     }

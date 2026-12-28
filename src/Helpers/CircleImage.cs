@@ -17,6 +17,7 @@ public static class CircleImage
         try
         {
             var file = await StorageFile.GetFileFromPathAsync(path);
+            Helpers.NativeAudit.Hit("circleimage.stream");
             using var stream = await file.OpenReadAsync();
             var decoder = await BitmapDecoder.CreateAsync(stream);
             var transform = new BitmapTransform

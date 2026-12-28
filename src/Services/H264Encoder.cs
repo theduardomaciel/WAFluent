@@ -138,7 +138,7 @@ public sealed unsafe class H264Encoder : IDisposable
                 SetUInt32On(output, Mpeg2Profile, 66);
                 hr = Call(_transform, SetOutputType, 0u, output, 0u);
             }
-            Marshal.Release(output);
+            WhatsAppNative.Helpers.NativeAudit.Hit("h264.release"); Marshal.Release(output);
             Check(hr, "setting the encoder's output");
 
             Check(MFCreateMediaType(out var input), "creating the input type");
@@ -149,7 +149,7 @@ public sealed unsafe class H264Encoder : IDisposable
             SetUInt64On(input, PixelAspectRatio, (1UL << 32) | 1);
             SetUInt32On(input, InterlaceMode, 2);
             hr = Call(_transform, SetInputType, 0u, input, 0u);
-            Marshal.Release(input);
+            WhatsAppNative.Helpers.NativeAudit.Hit("h264.release"); Marshal.Release(input);
             Check(hr, "setting the encoder's input");
 
             StreamInfo info;
@@ -176,6 +176,7 @@ public sealed unsafe class H264Encoder : IDisposable
     /// </summary>
     public byte[]? Encode(ReadOnlySpan<byte> nv12)
     {
+        WhatsAppNative.Helpers.NativeAudit.Hit("h264.encode");
         if (_transform == 0) throw new ObjectDisposedException(nameof(H264Encoder));
         if (nv12.Length < _frameBytes) throw new ArgumentException("the picture is smaller than the encoder's size", nameof(nv12));
         if (_wantKeyFrame && _codec != 0)
@@ -201,8 +202,8 @@ public sealed unsafe class H264Encoder : IDisposable
         }
         finally
         {
-            Marshal.Release(sample);
-            Marshal.Release(buffer);
+            WhatsAppNative.Helpers.NativeAudit.Hit("h264.release"); Marshal.Release(sample);
+            WhatsAppNative.Helpers.NativeAudit.Hit("h264.release"); Marshal.Release(buffer);
         }
         return Drain();
     }
@@ -237,10 +238,10 @@ public sealed unsafe class H264Encoder : IDisposable
             }
             finally
             {
-                if (whole != 0) Marshal.Release(whole);
-                if (output.Events != 0) Marshal.Release(output.Events);
-                if (output.Sample != 0) Marshal.Release(output.Sample);
-                if (buffer != 0) Marshal.Release(buffer);
+                if (whole != 0) WhatsAppNative.Helpers.NativeAudit.Hit("h264.release"); Marshal.Release(whole);
+                if (output.Events != 0) WhatsAppNative.Helpers.NativeAudit.Hit("h264.release"); Marshal.Release(output.Events);
+                if (output.Sample != 0) WhatsAppNative.Helpers.NativeAudit.Hit("h264.release"); Marshal.Release(output.Sample);
+                if (buffer != 0) WhatsAppNative.Helpers.NativeAudit.Hit("h264.release"); Marshal.Release(buffer);
             }
         }
         return unit?.ToArray();
@@ -279,8 +280,9 @@ public sealed unsafe class H264Encoder : IDisposable
 
     public void Dispose()
     {
-        if (_codec != 0) Marshal.Release(_codec);
-        if (_transform != 0) Marshal.Release(_transform);
+        WhatsAppNative.Helpers.NativeAudit.Hit("h264.dispose");
+        if (_codec != 0) WhatsAppNative.Helpers.NativeAudit.Hit("h264.release"); Marshal.Release(_codec);
+        if (_transform != 0) WhatsAppNative.Helpers.NativeAudit.Hit("h264.release"); Marshal.Release(_transform);
         _codec = _transform = 0;
     }
 }

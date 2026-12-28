@@ -235,6 +235,8 @@ public sealed partial class MainWindow
                           + $"(max {group.Max(p => p.Get):0.0}), measure {group.Average(p => p.Measure):0.0} ms (max {group.Max(p => p.Measure):0.0})");
 
         lines.Add($"pictures: {PhotoCache.Decoded - decoded} decoded, {PhotoCache.Hits - hits} taken from the cache, {PhotoCache.Misses - misses} asked for and not held");
+        lines.Add("native paths that ran:");
+        lines.AddRange(Helpers.NativeAudit.Lines());
         Save();
 
         // Put every instrument back, so the app runs as it does without any of this.
@@ -282,11 +284,96 @@ public sealed partial class MainWindow
         lines.Add($"history: {chat.Messages.Count} rows loaded before scrolling (asked for {target}; complete: {chat.HistoryComplete})");
     }
 
+    /// <summary>
+    /// WAFLUENT_SELFTEST=churn: the crash reproducer. The chat named in the id file is opened and a
+    /// little history loaded, then scrolled up and down in cycles while a second task forces a full
+    /// GC with finalization every 150 ms — so a native object released by the finalizer thread while
+    /// the UI thread is still using it is forced into the open, quickly, instead of once in a blue
+    /// moon. Progress (and the native paths that ran) go to the file every second, so a crash says
+    /// how far it got. WAFLUENT_TEST_SECS bounds it, 120 by default.
+    /// </summary>
+    internal async Task ChurnAsync()
+    {
+        var lines = new List<string>();
+        void Save() => File.WriteAllLines(Path.Combine(Path.GetTempPath(), "wafluent-selftest.txt"), lines);
+
+        // One chat from wafluent-test-chat.txt, or several (one id per line) from
+        // wafluent-test-chats.txt to churn across chat switches, the way the crash shows up.
+        var multiFile = Path.Combine(Path.GetTempPath(), "wafluent-test-chats.txt");
+        var idFile = Path.Combine(Path.GetTempPath(), "wafluent-test-chat.txt");
+        var ids = File.Exists(multiFile)
+            ? File.ReadAllLines(multiFile).Select(l => l.Trim()).Where(l => l.Length > 0).ToList()
+            : File.Exists(idFile) ? [File.ReadAllText(idFile).Trim()] : [];
+        if (ids.Count == 0) { lines.Add($"no chat: {idFile} is missing"); Save(); return; }
+        var chats = new List<Chat>();
+        foreach (var id in ids)
+        {
+            for (var i = 0; i < 60 && ViewModel.ChatById(id) is null; i++) await Task.Delay(500);
+            if (ViewModel.ChatById(id) is { } found) chats.Add(found);
+            else lines.Add($"the chat isn't listed: {id}");
+        }
+        if (chats.Count == 0) { Save(); return; }
+        var chat = chats[0];
+        ViewModel.SelectedChat = chat;
+        await Task.Delay(6000);
+        foreach (var c in chats) await LoadHistoryAsync(c, lines);
+        MessagesScroller.ChangeView(null, MessagesScroller.ScrollableHeight, null, disableAnimation: true);
+        await Task.Delay(1000);
+
+        var seconds = int.TryParse(Environment.GetEnvironmentVariable("WAFLUENT_TEST_SECS"), out var want) ? want : 120;
+        lines.Add($"churn: {seconds} s, {chats.Count} chat(s) {string.Join(", ", chats.Select(c => c.Messages.Count + " rows"))}, a full GC with finalizers every 150 ms while scrolling");
+        Save();
+        var stop = DateTime.UtcNow.AddSeconds(seconds);
+        var churning = true;
+        var churn = Task.Run(async () =>
+        {
+            while (churning && DateTime.UtcNow < stop)
+            {
+                GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                await Task.Delay(150);
+            }
+        });
+        var cycle = 0;
+        while (DateTime.UtcNow < stop)
+        {
+            // Every cycle moves to the next chat, the way the crash shows up: change chats a lot
+            // while scrolling up a little down and repeating.
+            if (chats.Count > 1)
+            {
+                chat = chats[cycle % chats.Count];
+                ViewModel.SelectedChat = chat;
+                await Task.Delay(1200);
+                MessagesScroller.ChangeView(null, MessagesScroller.ScrollableHeight, null, disableAnimation: true);
+                await Task.Delay(300);
+            }
+            for (var notch = 0; notch < 30; notch++) { SmoothScroll.Nudge(MessagesScroller, -110); await Task.Delay(50); }
+            for (var notch = 0; notch < 8; notch++) { SmoothScroll.Nudge(MessagesScroller, 110); await Task.Delay(50); }
+            cycle++;
+            lines.Add($"cycle {cycle}: chat {chats.IndexOf(chat)} {chat.Messages.Count} rows, offset {MessagesScroller.VerticalOffset:0}/{MessagesScroller.ScrollableHeight:0}, heap {GC.GetTotalMemory(false) / 1048576.0:0} MB, gen2 {GC.CollectionCount(2)}");
+            Save();
+        }
+        churning = false;
+        await churn;
+        lines.Add("churn finished without crashing");
+        lines.Add("native paths that ran:");
+        lines.AddRange(Helpers.NativeAudit.Lines());
+        Save();
+    }
+
     /// <summary>The report for the mode the environment asks for, or nothing.</summary>
     internal void StartScrollReportIfAsked()
     {
         var mode = Environment.GetEnvironmentVariable("WAFLUENT_SELFTEST");
-        if (mode is not ("scroll-live" or "scroll-long")) return;
-        Root.Loaded += async (_, _) => await ScrollReportAsync(mode == "scroll-long");
+        switch (mode)
+        {
+            case "scroll-live":
+            case "scroll-long":
+                Root.Loaded += async (_, _) => await ScrollReportAsync(mode == "scroll-long");
+                break;
+            case "churn":
+                Root.Loaded += async (_, _) => await ChurnAsync();
+                break;
+        }
     }
 }

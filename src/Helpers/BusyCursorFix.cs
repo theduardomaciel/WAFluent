@@ -36,6 +36,7 @@ public static class BusyCursorFix
         var info = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
         if (!GetCursorInfo(ref info)) return;
         if (info.hCursor == LoadCursor(0, IDC_APPSTARTING) || info.hCursor == LoadCursor(0, IDC_WAIT))
+            Helpers.NativeAudit.Hit("busycursor.setcursor");
             SetCursor(LoadCursor(0, IDC_ARROW));
     }
 

@@ -34,6 +34,7 @@ public static class MediaCompression
     public static async Task<(string Path, int Width, int Height)> PhotoAsync(string path, bool hd)
     {
         var file = await StorageFile.GetFileFromPathAsync(path);
+        Helpers.NativeAudit.Hit("mediacompression.stream");
         using var input = await file.OpenReadAsync();
         var decoder = await BitmapDecoder.CreateAsync(input);
         int width = (int)decoder.OrientedPixelWidth, height = (int)decoder.OrientedPixelHeight;
@@ -143,6 +144,7 @@ public static class MediaCompression
     public static async Task<(string Path, int Width, int Height, int Seconds)?> GifAsync(string path)
     {
         var file = await StorageFile.GetFileFromPathAsync(path);
+        Helpers.NativeAudit.Hit("mediacompression.stream");
         using var input = await file.OpenReadAsync();
         // Whatever the file really is (GIF, animated WebP...): Windows picks the decoder.
         var decoder = await BitmapDecoder.CreateAsync(input);

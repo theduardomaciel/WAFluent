@@ -81,6 +81,7 @@ public static class PhotoCache
         while ((_held > Budget || Found.Count > Most) && Order.Last is { } oldest)
         {
             Order.RemoveLast();
+            Helpers.NativeAudit.Hit("photocache.evict");
             Found.Remove(oldest.Value.Key);
             _held -= oldest.Value.Bytes;
         }

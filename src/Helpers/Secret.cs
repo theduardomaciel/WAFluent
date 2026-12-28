@@ -16,6 +16,7 @@ public static class Secret
     /// <summary>Seals <paramref name="plain"/> for the current Windows user ("" stays "").</summary>
     public static string Seal(string plain)
     {
+        WhatsAppNative.Helpers.NativeAudit.Hit("secret.seal");
         if (plain.Length == 0) return "";
         var bytes = Encoding.UTF8.GetBytes(plain);
         var input = Blob(bytes);
@@ -35,6 +36,7 @@ public static class Secret
     /// <summary>Opens a sealed value; "" when it was sealed by another account, or is not sealed at all.</summary>
     public static string Open(string sealedValue)
     {
+        WhatsAppNative.Helpers.NativeAudit.Hit("secret.open");
         if (sealedValue.Length == 0) return "";
         byte[] bytes;
         try { bytes = Convert.FromBase64String(sealedValue); }
@@ -71,7 +73,7 @@ public static class Secret
     private static void Free(ref DataBlob blob)
     {
         if (blob.Data == IntPtr.Zero) return;
-        LocalFree(blob.Data);
+        WhatsAppNative.Helpers.NativeAudit.Hit("secret.localfree"); LocalFree(blob.Data);
         blob.Data = IntPtr.Zero;
         blob.Size = 0;
     }
