@@ -41,7 +41,8 @@ public static partial class LinkText
         block.Inlines.Clear();
         if (GetMessage(block) is not { } m) return;
 
-        // Links pick up the theme's green; rebuild when the theme flips.
+        // Links pick up the theme's green; rebuild when the theme flips. A mention is written in the
+        // brush Helpers/SenderColors made for that person, so its colour changes with theirs.
         if (!Hooked.TryGetValue(block, out _))
         {
             Hooked.Add(block, new object());
@@ -58,7 +59,8 @@ public static partial class LinkText
                 at = match.Index + match.Length;
                 if (match.Groups["mention"].Success)
                 {
-                    // @Name (marked with Unicode isolates, then who it is): green, like WhatsApp; a click opens their chat.
+                    // @Name (marked with Unicode isolates, then who it is): in their own colour, the one
+                    // their name is written in over their messages; a click opens their chat.
                     var parts = match.Value[2..^1].Split('\u2063');
                     var run = new Run { Text = "@" + parts[0] };
                     if (parts.Length >= 3)
@@ -66,7 +68,7 @@ public static partial class LinkText
                         var (mentionChat, phone) = (parts[1], parts[2]);
                         var mention = new Hyperlink
                         {
-                            Foreground = Themed.Brush("ChatAccentTextBrush"),
+                            Foreground = Helpers.SenderColors.Of(parts[0]),
                             FontWeight = FontWeights.SemiBold,
                             UnderlineStyle = UnderlineStyle.None,
                         };

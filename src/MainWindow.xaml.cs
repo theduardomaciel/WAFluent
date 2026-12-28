@@ -59,6 +59,7 @@ public sealed partial class MainWindow : Window
         SetupStickers();
         SetupDownloads();
         SystemAccentSwitch.IsOn = _ui.UseSystemAccent;
+        ColouredNamesSwitch.IsOn = _ui.ColouredNames;
         SmoothScrollSwitch.IsOn = _ui.SmoothScroll;
         StickerHoverSwitch.IsOn = _ui.StickersOnHover;
         Controls.StickerView.AnimateOnHover = _ui.StickersOnHover;

@@ -172,6 +172,15 @@ public sealed partial class MainWindow
         Helpers.AppColors.Apply(_ui.UseSystemAccent);
     }
 
+    /// <summary>Settings › Customization › Coloured names: a sender's name in their own colour, or the app's.</summary>
+    private void ColouredNames_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_ui.ColouredNames == ColouredNamesSwitch.IsOn) return;
+        _ui.ColouredNames = ColouredNamesSwitch.IsOn;
+        _ui.Save();
+        Helpers.SenderColors.UsePerPerson(_ui.ColouredNames);
+    }
+
     /// <summary>Settings › Customization › Smooth scrolling: the wheel glides instead of stepping.</summary>
     private void SmoothScroll_Toggled(object sender, RoutedEventArgs e)
     {

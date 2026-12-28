@@ -30,7 +30,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
     public double Spacing { get; set; } = 6;
 
     private readonly List<double> _heights = new();   // NaN: never measured
-    private readonly List<double> _gaps = new();      // the gap above each row, read with the row's message
+    private readonly List<double> _gaps = new();      // the room each row leaves under itself, to the one below
     private List<(UIElement Element, double Top, double Height)> _arranged = new();
 
     /// <summary>The pass being built, and the rows it kept: both reused, so a pass allocates nothing.</summary>
@@ -93,8 +93,11 @@ public sealed partial class ChatLayout : VirtualizingLayout
                 // Rows in front of the ones on screen: the conversation grew at its top, and the
                 // view will have to be moved down by that much (see MeasureOverride).
                 if (args.NewStartingIndex == 0 && _heights.Count > 0) _prepended += args.NewItems?.Count ?? 1;
-                _heights.InsertRange(args.NewStartingIndex, Enumerable.Repeat(double.NaN, args.NewItems?.Count ?? 1));
-                _gaps.InsertRange(args.NewStartingIndex, Enumerable.Repeat(0.0, args.NewItems?.Count ?? 1));
+                // An array rather than Enumerable.Repeat: InsertRange walks its argument, and a
+                // filled array is walked without an iterator object being made for it.
+                var added = args.NewItems?.Count ?? 1;
+                _heights.InsertRange(args.NewStartingIndex, Fill(new double[added], double.NaN));
+                _gaps.InsertRange(args.NewStartingIndex, new double[added]);
                 _gapsDirty = true;
                 break;
             case NotifyCollectionChangedAction.Remove when args.OldStartingIndex >= 0:
@@ -212,7 +215,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
             _gapsDirty = true;
         }
 
-        // The gap above a row follows its message's tail, and run tails are rewritten silently
+        // The room a row leaves follows its message's tail, and run tails are rewritten silently
         // after every change batch — so after a batch the gaps are read again, once, here.
         if (_gapsDirty) RecomputeGaps(context, count);
 
@@ -429,6 +432,12 @@ public sealed partial class ChatLayout : VirtualizingLayout
         return finalSize;
     }
 
+    private static double[] Fill(double[] values, double value)
+    {
+        Array.Fill(values, value);
+        return values;
+    }
+
     /// <summary>
     /// Bubbles in a run sit 2 px apart: the next one continues the run when it has no tail
     /// (a tail, the point off the top corner, starts one).
@@ -441,16 +450,27 @@ public sealed partial class ChatLayout : VirtualizingLayout
         return !b.HasTail ? 2 : Spacing;
     }
 
-    /// <summary>Reads every row's message once to fill the gaps — once per change batch, not per pass.</summary>
+    /// <summary>
+    /// Reads every row's message once to fill the gaps — once per change batch, not per pass. A row's
+    /// slot in the sums is its height plus the room under it, so that is the shape read here: the
+    /// room between this row and the next belongs to this one. Filling the gap *above* each row
+    /// instead put each row where the one before it should have started, so every message showed the
+    /// gap of the message over it — a run read as if the room for a new speaker came after the first
+    /// bubble of the run rather than before it.
+    /// </summary>
     private void RecomputeGaps(VirtualizingLayoutContext context, int count)
     {
-        object? above = null;
+        object? previous = null;
         for (var i = 0; i < count; i++)
         {
             var item = context.GetItemAt(i);
-            _gaps[i] = above is null ? 0 : Gap(above, item);
-            above = item;
+            if (previous is not null) _gaps[i - 1] = Gap(previous, item);
+            previous = item;
         }
+        // Every row's slot is filled by the pair it starts, but the last one starts no pair: nothing
+        // sits under it. Written once here rather than to every slot inside the loop, where the next
+        // pair would overwrite it again.
+        if (count > 0) _gaps[count - 1] = 0;
         _gapsDirty = false;
         _bitDirty = true;
     }

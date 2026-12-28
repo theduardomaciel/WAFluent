@@ -40,6 +40,12 @@ public sealed class UiSettings
     /// <summary>The Windows accent colour instead of WhatsApp green (Helpers/AppColors).</summary>
     public bool UseSystemAccent { get; set; }
 
+    /// <summary>
+    /// Each sender's name in a colour of their own, the one their initials circle has
+    /// (Helpers/SenderColors). Off: every name takes the app's accent, as they all once did.
+    /// </summary>
+    public bool ColouredNames { get; set; } = true;
+
     /// <summary>The microphone voice notes record from (its device id; empty: Windows' default).</summary>
     public string MicrophoneId { get; set; } = "";
 

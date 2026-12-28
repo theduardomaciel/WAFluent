@@ -41,7 +41,7 @@ public static class AppColors
         ("Light", "ChatAccentBrush", UIColorType.AccentDark1),
         ("Light", "ChatAccentTextBrush", UIColorType.AccentDark2),
         ("Dark", "ChatAccentBrush", UIColorType.AccentLight2),
-        ("Dark", "ChatAccentTextBrush", UIColorType.AccentLight1),
+        ("Dark", "ChatAccentTextBrush", UIColorType.AccentLight3),
     ];
 
     private static readonly UISettings System = new();
@@ -64,6 +64,8 @@ public static class AppColors
         foreach (var (key, type) in Accents)
             resources[key] = useSystem ? System.GetColorValue(type) : _whatsApp[key];
         RepaintChats(useSystem);
+        // A name follows the accent when names aren't each their own colour, so it repaints with it.
+        SenderColors.Repaint();
         Changed?.Invoke();
     }
 

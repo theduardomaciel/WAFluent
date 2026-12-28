@@ -25,6 +25,14 @@ public static class Themed
 
     private static ElementTheme _theme = ElementTheme.Default;
 
+    /// <summary>Whether the window is drawing on a light background (High Contrast follows the OS).</summary>
+    public static bool IsLight
+    {
+        get { if (_stale) Rebuild(); return _light; }
+    }
+
+    private static bool _light = false;
+
     /// <summary>The brushes found for <see cref="_names"/>.</summary>
     private static readonly Dictionary<string, Brush> Cache = [];
 
@@ -65,6 +73,7 @@ public static class Themed
         catch { }   // no accessibility settings here: the window's own theme it is
         var light = _theme == ElementTheme.Light
                     || (_theme == ElementTheme.Default && Application.Current.RequestedTheme == ApplicationTheme.Light);
+        _light = light;
         _names = highContrast ? ["HighContrast"] : light ? ["Light"] : ["Dark", "Default"];
         Cache.Clear();
         _stale = false;

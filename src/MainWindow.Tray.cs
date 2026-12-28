@@ -46,6 +46,7 @@ public sealed partial class MainWindow
         Root.ActualThemeChanged += (_, _) =>
         {
             Helpers.Themed.Theme = Root.ActualTheme;
+            Helpers.SenderColors.Repaint();   // each name's shade is the theme's
             if (InfoPanel.Visibility == Visibility.Visible && ContactInfoView.Visibility == Visibility.Visible) RebuildInfo();
         };
         if (!_themeFromArgs) ApplyTheme();

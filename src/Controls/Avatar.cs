@@ -181,6 +181,35 @@ public sealed partial class Avatar : UserControl
     /// </summary>
     public static Color InitialsColor(string name) => Palette[StableHash(name) % Palette.Length];
 
+    /// <summary>
+    /// The colour a person's name is written in. On a light window it is their own colour, the one
+    /// their initials circle is filled with; on a dark one that colour is too deep to read (the
+    /// palette sits at about 3.7:1 against a bubble), so the same hue is lifted, keeping the
+    /// personality of the colour and the agreement with the circle.
+    /// </summary>
+    public static Color NameColor(string name, bool light)
+    {
+        var colour = InitialsColor(name);
+        if (light) return colour;
+        var (hue, saturation, _) = ToHsl(colour);
+        return Hsl(hue, Math.Clamp(saturation, 0.42, 0.62), 0.72);
+    }
+
+    /// <summary>Hue (0-360) and saturation of a colour, for lifting it to another lightness.</summary>
+    private static (double Hue, double Saturation, double Lightness) ToHsl(Color colour)
+    {
+        double r = colour.R / 255.0, g = colour.G / 255.0, b = colour.B / 255.0;
+        var (max, min) = (Math.Max(r, Math.Max(g, b)), Math.Min(r, Math.Min(g, b)));
+        var lightness = (max + min) / 2;
+        var delta = max - min;
+        if (delta == 0) return (0, 0, lightness);
+        var saturation = delta / (1 - Math.Abs(2 * lightness - 1));
+        var hue = max == r ? 60 * (((g - b) / delta + 6) % 6)
+                : max == g ? 60 * ((b - r) / delta + 2)
+                : 60 * ((r - g) / delta + 4);
+        return (hue, saturation, lightness);
+    }
+
     /// <summary>Dark: a deep, muted circle and a bright figure. Light: a pale circle and a mid-tone figure.</summary>
     private static (Color Back, Color Figure) PersonColors(double hue, bool light) => light
         ? (Hsl(hue, 0.55, 0.90), Hsl(hue, 0.50, 0.58))
@@ -204,8 +233,11 @@ public sealed partial class Avatar : UserControl
 
     /// <summary>
     /// First and last initials. Marks a name may begin with are skipped: a "~" (someone who
-    /// isn't in your contacts) and an emoji, which used to be cut in half. A name with no
-    /// letters in it (a number) has none: the circle is left plain.
+    /// isn't in your contacts) and an emoji, which used to be cut in half. A name is not always a
+    /// name: a contact who never set one and isn't saved is shown by their number (a LID chat can
+    /// be shown by an address alone), and that has no letters to take — so its first mark is "#",
+    /// the address it is, and a name with nothing in it at all gets "~", the mark this app already
+    /// puts on a stranger. A plain circle told nobody who was there.
     /// </summary>
     private static string Initials(string name)
     {
@@ -220,7 +252,9 @@ public sealed partial class Avatar : UserControl
 
         var parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var first = parts.Length > 0 ? Lead(parts[0]) : "";
-        return parts.Length > 1 ? first + Lead(parts[^1]) : first;
+        var initials = parts.Length > 1 ? first + Lead(parts[^1]) : first;
+        if (initials.Length > 0) return initials;
+        return name.Any(char.IsDigit) ? "#" : "~";
     }
 
     // string.GetHashCode is randomised per process; colours must stay the same between runs.

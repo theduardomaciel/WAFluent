@@ -43,6 +43,9 @@
   <data name="settings.accent" xml:space="preserve">
     <value>Usar a cor de destaque do Windows</value>
   </data>
+  <data name="settings.colouredNames" xml:space="preserve">
+    <value>Nomes coloridos</value>
+  </data>
   <data name="settings.customization" xml:space="preserve">
     <value>Personalização</value>
   </data>

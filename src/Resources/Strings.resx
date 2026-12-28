@@ -44,6 +44,9 @@
   <data name="settings.accent" xml:space="preserve">
     <value>Use Windows accent colour</value>
   </data>
+  <data name="settings.colouredNames" xml:space="preserve">
+    <value>Coloured names</value>
+  </data>
   <data name="settings.customization" xml:space="preserve">
     <value>Customization</value>
   </data>

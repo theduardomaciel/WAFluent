@@ -852,8 +852,7 @@ public sealed partial class MainViewModel : Observable
                 if (next.Kind != MessageKind.Album && !Candidate(next)) break;
                 var last = Items(list[end]).Last();
                 var head = Items(next).First();
-                if (head.IsOutgoing != last.IsOutgoing || head.SenderName != last.SenderName
-                    || Math.Abs(head.UnixTs - last.UnixTs) > 90) break;
+                if (!SamePerson(last, head) || Math.Abs(head.UnixTs - last.UnixTs) > 90) break;
                 end++;
             }
             // The grouping's items, by index: `Skip(i)` walked the chat from its first message for
@@ -915,7 +914,7 @@ public sealed partial class MainViewModel : Observable
             {
                 var last = Items(list[end]).Last();
                 var head = Items(list[end + 1]).First();
-                if (head.IsOutgoing != last.IsOutgoing || head.SenderName != last.SenderName) break;
+                if (!SamePerson(last, head)) break;
                 end++;
             }
             // The grouping's items, by index: `Skip(i)` walked the chat from its first message for
@@ -936,6 +935,18 @@ public sealed partial class MainViewModel : Observable
     }
 
     /// <summary>
+    /// Two messages are one person's when they came from the same address — not when they carry the
+    /// same name: a label changes under a chain (an unsaved contact shown by their number until the
+    /// name they set arrives, an address before it maps to a phone), and the run would break in the
+    /// middle, giving two of their own messages the room of two different people and the name and
+    /// face beside both. A message with no address of its own — every message in a chat with one
+    /// other person, where the chat is them — is its sender's name.
+    /// </summary>
+    private static bool SamePerson(Message a, Message b) =>
+        a.IsOutgoing == b.IsOutgoing
+        && (a.Sender.Length > 0 || b.Sender.Length > 0 ? a.Sender == b.Sender : a.SenderName == b.SenderName);
+
+    /// <summary>
     /// Runs of messages from the same person (broken by someone else, a notice or a new day).
     /// The first of a run says who wrote it, and its bubble draws the tail: the point off its top
     /// corner. So does a bubble that follows one drawn without a bubble of its own (a sticker, an
@@ -950,7 +961,7 @@ public sealed partial class MainViewModel : Observable
         var list = chat.Messages;
         static bool SameRun(Message a, Message b) =>
             a.Kind is not (MessageKind.DateDivider or MessageKind.System) && b.Kind is not (MessageKind.DateDivider or MessageKind.System)
-            && a.IsOutgoing == b.IsOutgoing && a.SenderName == b.SenderName;
+            && SamePerson(a, b);
         for (var i = 0; i < list.Count; i++)
         {
             var m = list[i];

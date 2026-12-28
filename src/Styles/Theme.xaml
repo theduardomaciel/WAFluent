@@ -70,7 +70,7 @@
             <!-- The chat's accent, recoloured in place by Helpers/AppColors (see the light theme);
                  #25D366 is the accent's light2 there, the weight this green had on a dark window. -->
             <SolidColorBrush x:Key="ChatAccentBrush" Color="#25D366" />
-            <SolidColorBrush x:Key="ChatAccentTextBrush" Color="#21C063" />
+            <SolidColorBrush x:Key="ChatAccentTextBrush" Color="#51E18D" />
             <SolidColorBrush x:Key="DangerBrush" Color="#FF3B3B" />
             <SolidColorBrush x:Key="ChipStrokeBrush" Color="#33FFFFFF" />
             <SolidColorBrush x:Key="ChipSelectedBrush" Color="#1FFFFFFF" />
