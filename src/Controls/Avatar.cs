@@ -131,7 +131,7 @@ public sealed partial class Avatar : UserControl
             _initials.Text = Initials(name);
             _initials.Visibility = Visibility.Visible;
             _figureBox.Visibility = Visibility.Collapsed;
-            _circle.Fill = new SolidColorBrush(Palette[StableHash(name) % Palette.Length]);
+            _circle.Fill = new SolidColorBrush(InitialsColor(name));
             _circle.Stroke = null;
         }
         else
@@ -173,6 +173,13 @@ public sealed partial class Avatar : UserControl
 
     // Hues for the default picture; 252 is WhatsApp's own violet (#23244A circle, #A791FF figure).
     private static readonly double[] Hues = [252, 212, 184, 148, 96, 44, 22, 350, 318, 282];
+
+    /// <summary>
+    /// The colour a name's initials are drawn on, picked from the name itself: a group or a group
+    /// member has no picture of their own, and this is what stands in for it. A sender's name over
+    /// a bubble takes the same colour (Helpers/SenderColors), so the two read as one person.
+    /// </summary>
+    public static Color InitialsColor(string name) => Palette[StableHash(name) % Palette.Length];
 
     /// <summary>Dark: a deep, muted circle and a bright figure. Light: a pale circle and a mid-tone figure.</summary>
     private static (Color Back, Color Figure) PersonColors(double hue, bool light) => light

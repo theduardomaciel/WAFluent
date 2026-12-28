@@ -217,7 +217,7 @@
                                     <StackPanel>
                                         <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="0,0,0,8" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                             <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
-                                                       TextLineBounds="Tight" Foreground="{ThemeResource ChatAccentTextBrush}"
+                                                       TextLineBounds="Tight" Foreground="{x:Bind helpers:SenderColors.Of(SenderName)}"
                                                        TextTrimming="CharacterEllipsis" />
                                         </controls:Redact>
                                         <!-- Forwarded: an arrow and the words, in grey italics, like WhatsApp. -->
@@ -312,7 +312,7 @@
                                 <StackPanel Width="{x:Bind MediaWidth}">
                                     <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="6,2,6,6" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                         <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
-                                                   Foreground="{ThemeResource ChatAccentTextBrush}" TextTrimming="CharacterEllipsis" />
+                                                   Foreground="{x:Bind helpers:SenderColors.Of(SenderName)}" TextTrimming="CharacterEllipsis" />
                                     </controls:Redact>
                                     <!-- Forwarded: an arrow and the words, in grey italics, like WhatsApp. -->
                                     <StackPanel x:Name="ForwardedLabel" Orientation="Horizontal" Spacing="4" Margin="6,0,6,6" x:Load="{x:Bind IsForwarded}">
@@ -419,7 +419,7 @@
                                 <StackPanel>
                                     <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="0,0,0,2" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                         <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
-                                                   Foreground="{ThemeResource ChatAccentTextBrush}" />
+                                                   Foreground="{x:Bind helpers:SenderColors.Of(SenderName)}" />
                                     </controls:Redact>
                                     <!-- Forwarded: an arrow and the words, in grey italics, like WhatsApp. -->
                                     <StackPanel x:Name="ForwardedLabel" Orientation="Horizontal" Spacing="4" Margin="0,2,0,2" x:Load="{x:Bind IsForwarded}">
@@ -472,7 +472,7 @@
                         <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Spacing="2">
                             <controls:Redact HorizontalAlignment="Left" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                 <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
-                                           Foreground="{ThemeResource ChatAccentTextBrush}" />
+                                           Foreground="{x:Bind helpers:SenderColors.Of(SenderName)}" />
                             </controls:Redact>
                             <!-- Forwarded: an arrow and the words, in grey italics, like WhatsApp. -->
                             <StackPanel x:Name="ForwardedLabel" Orientation="Horizontal" Spacing="4" Margin="0,0,0,2" x:Load="{x:Bind IsForwarded}">
@@ -553,7 +553,7 @@
                         <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Spacing="2">
                             <controls:Redact HorizontalAlignment="Left" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                 <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
-                                           Foreground="{ThemeResource ChatAccentTextBrush}" />
+                                           Foreground="{x:Bind helpers:SenderColors.Of(SenderName)}" />
                             </controls:Redact>
                             <!-- Forwarded: an arrow and the words, in grey italics, like WhatsApp. -->
                             <StackPanel x:Name="ForwardedLabel" Orientation="Horizontal" Spacing="4" Margin="0,0,0,2" x:Load="{x:Bind IsForwarded}">
@@ -609,7 +609,7 @@
                                 <StackPanel Width="330" Spacing="4">
                                     <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="4,2,4,0" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                         <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
-                                                   Foreground="{ThemeResource ChatAccentTextBrush}" TextTrimming="CharacterEllipsis" />
+                                                   Foreground="{x:Bind helpers:SenderColors.Of(SenderName)}" TextTrimming="CharacterEllipsis" />
                                     </controls:Redact>
                                     <!-- Forwarded: an arrow and the words, in grey italics, like WhatsApp. -->
                                     <StackPanel x:Name="ForwardedLabel" Orientation="Horizontal" Spacing="4" Margin="4,0,4,2" x:Load="{x:Bind IsForwarded}">
@@ -712,7 +712,7 @@
                                 <StackPanel Width="{x:Bind MediaWidth}">
                                     <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="6,2,6,6" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                         <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
-                                                   Foreground="{ThemeResource ChatAccentTextBrush}" TextTrimming="CharacterEllipsis" />
+                                                   Foreground="{x:Bind helpers:SenderColors.Of(SenderName)}" TextTrimming="CharacterEllipsis" />
                                     </controls:Redact>
                                     <!-- Forwarded: an arrow and the words, in grey italics, like WhatsApp. -->
                                     <StackPanel x:Name="ForwardedLabel" Orientation="Horizontal" Spacing="4" Margin="6,0,6,6" x:Load="{x:Bind IsForwarded}">
@@ -828,7 +828,7 @@
                                 <StackPanel Width="300">
                                     <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="6,2,6,6" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                         <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
-                                                   Foreground="{ThemeResource ChatAccentTextBrush}" TextTrimming="CharacterEllipsis" />
+                                                   Foreground="{x:Bind helpers:SenderColors.Of(SenderName)}" TextTrimming="CharacterEllipsis" />
                                     </controls:Redact>
                                     <!-- Forwarded: an arrow and the words, in grey italics, like WhatsApp. -->
                                     <StackPanel x:Name="ForwardedLabel" Orientation="Horizontal" Spacing="4" Margin="6,0,6,6" x:Load="{x:Bind IsForwarded}">
@@ -930,7 +930,7 @@
                                 <StackPanel Width="280">
                                     <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="4,2,4,6" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                         <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
-                                                   Foreground="{ThemeResource ChatAccentTextBrush}" TextTrimming="CharacterEllipsis" />
+                                                   Foreground="{x:Bind helpers:SenderColors.Of(SenderName)}" TextTrimming="CharacterEllipsis" />
                                     </controls:Redact>
                                     <!-- Forwarded: an arrow and the words, in grey italics, like WhatsApp. -->
                                     <StackPanel x:Name="ForwardedLabel" Orientation="Horizontal" Spacing="4" Margin="4,0,4,6" x:Load="{x:Bind IsForwarded}">
@@ -1019,7 +1019,7 @@
                                 <StackPanel Width="270">
                                     <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="4,2,4,6" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                         <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
-                                                   Foreground="{ThemeResource ChatAccentTextBrush}" TextTrimming="CharacterEllipsis" />
+                                                   Foreground="{x:Bind helpers:SenderColors.Of(SenderName)}" TextTrimming="CharacterEllipsis" />
                                     </controls:Redact>
                                     <!-- Clicking it makes the same kind of call again. -->
                                     <Grid ColumnSpacing="12" Padding="12,10" CornerRadius="8" Background="{ThemeResource QuoteBrush}"
@@ -1067,7 +1067,7 @@
                                 <StackPanel Width="300" Spacing="10">
                                     <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="0,0,0,-2" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                         <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
-                                                   Foreground="{ThemeResource ChatAccentTextBrush}" TextTrimming="CharacterEllipsis" />
+                                                   Foreground="{x:Bind helpers:SenderColors.Of(SenderName)}" TextTrimming="CharacterEllipsis" />
                                     </controls:Redact>
                                     <!-- Forwarded: an arrow and the words, in grey italics, like WhatsApp. -->
                                     <StackPanel x:Name="ForwardedLabel" Orientation="Horizontal" Spacing="4" Margin="0,0,0,-2" x:Load="{x:Bind IsForwarded}">
@@ -1201,7 +1201,7 @@
                                     <StackPanel>
                                         <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="7,3,6,5" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                             <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
-                                                       Foreground="{ThemeResource ChatAccentTextBrush}" TextTrimming="CharacterEllipsis" />
+                                                       Foreground="{x:Bind helpers:SenderColors.Of(SenderName)}" TextTrimming="CharacterEllipsis" />
                                         </controls:Redact>
                                         <!-- Forwarded: an arrow and the words, in grey italics, like WhatsApp. -->
                                         <StackPanel x:Name="ForwardedLabel" Orientation="Horizontal" Spacing="4" Margin="7,2,6,5" x:Load="{x:Bind IsForwarded}">
