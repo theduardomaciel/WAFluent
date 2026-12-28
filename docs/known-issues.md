@@ -120,6 +120,36 @@ move it, into `%TEMP%\wafluent-scroll.txt` — was removed once the work was don
 if the scroll ever needs looking into again: `git show 4681bf0 -- src/MainWindow.xaml.cs`, a
 `TraceScroll` helper and a line at each place the view is moved, run by a Debug build.
 
+## An audio that isn't Opus has nothing to play it
+
+**Watch for:** an audio message — the one wearing headphones instead of the sender's picture — whose
+play button turns into the warning triangle the moment it is pressed, with `playing a voice note
+failed: … SourceNotSupported … 0xC00D36C4` in `%LOCALAPPDATA%\WAFluent\app.log` and the file sitting
+in `media\<chat>\` all the same. Pressing it again does no more than the first press did.
+
+**Where:** `AudioPlayback.Open` ([`src/Services/AudioPlayback.cs`](../src/Services/AudioPlayback.cs))
+falls back only for a path ending `.ogg`, and what it falls back to is `VoiceRecorder.DecodeToWav` —
+a Concentus **Opus** decoder. Windows' own stack has no Ogg demuxer on this PC (the optional package
+that adds one, Web Media Extensions, is not installed here; only the video extensions are), so every
+Ogg file takes that road, and an Ogg holding Vorbis instead of Opus reaches the decoder and is turned
+away.
+
+**Why it hasn't bitten yet:** everything WhatsApp sends as a voice note is Ogg Opus. Twelve notes on
+this machine were read, every one of them `audio/ogg; codecs=opus`, mono 48 kHz. The gap is open for
+a *forwarded* audio file, which can hold whatever the sender's client would take.
+
+**Not the file's name:** the core files an audio attachment whose mime it cannot name as `.ogg`
+(`extension()` in [`core/src/media.rs`](../core/src/media.rs), `media_type == "audio"`), which looks
+like it would hand Windows the wrong handler and stop a WAV or a FLAC from playing. It does not:
+Windows reads the first bytes and picks by content, so a WAV or an MP3 called `.ogg` still opens
+(both tried, as were FLAC, AAC in `.m4a` and Opus in WebM; only the two Ogg files failed). What stays
+wrong is the name that Save as and a drag out put on the file.
+
+**Next step if it does:** read the Ogg's first packet before choosing a decoder — `OpusHead` is what
+Concentus takes, `\x01vorbis` is the other thing an Ogg can hold — and either bring a Vorbis decoder
+alongside Concentus or say in the bubble what the file is instead of failing quietly. The same
+sniffing would let a file be named after what it holds rather than after its mime.
+
 ## The window dies on its own, and the dump blames the heap rather than the code
 
 **Watch for:** the window getting slow and clunky over a long session — scrolling worst — and then
