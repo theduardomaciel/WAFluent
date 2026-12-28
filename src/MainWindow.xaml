@@ -724,8 +724,7 @@
                                                          Tag="{x:Bind}" Tapped="Quote_Tapped" helpers:HandCursor.On="True" />
                                     <!-- Click: download (first time), then play in the video viewer. -->
                                     <Grid Height="{x:Bind MediaHeight}" CornerRadius="{x:Bind VideoCorners}"
-                                          Background="#FF202020" Tag="{x:Bind}" Tapped="Video_Tapped"
-                                          PointerEntered="Video_PointerEntered" helpers:HandCursor.On="True"
+                                          Background="#FF202020" Tag="{x:Bind}" Tapped="Video_Tapped" helpers:HandCursor.On="True"
                                           CanDrag="True" DragStarting="Media_DragStarting">
                                         <Border>
                                             <Border.Background>

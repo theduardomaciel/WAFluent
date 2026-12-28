@@ -32,6 +32,8 @@ public sealed partial class MainWindow
     private bool _videoClosing;
     private FrameworkElement? _videoSource;   // the cell it came out of
     private VideoPoster.Still? _videoStill;   // the picture that cell holds: what flies, both ways
+    private string? _videoPath;               // the file being shown, and the message it came from
+    private Message? _videoMessage;
     private int _videoFlight;                 // the flight under way; older ones ignore themselves
     private bool _videoFlying;                // a still is on its way out of its cell
     private bool _videoLanded;                // ...and it has got there
@@ -48,10 +50,13 @@ public sealed partial class MainWindow
         // The still is the cell's own picture only when the cell has none of the sender's: with
         // one, the cell shows that, and the flight would start and end on a picture it doesn't hold.
         _videoStill = string.IsNullOrEmpty(m.Thumb) ? VideoPoster.Cached(path) : null;
-        // The player a hover warmed up (Helpers/VideoPreload.cs) when there is one: opening takes
-        // about half a second, longer than the flight, so this is what makes the video ready by the
-        // time the picture lands. It comes paused, at its start, with its first frame decoded.
-        var player = VideoPreload.Take(path, out var opened);
+        _videoPath = path;
+        _videoMessage = m;
+        // A player already opened for this file (Helpers/VideoPreload.cs) when there is one: opening
+        // takes about half a second, longer than the flight, so this is what makes a second viewing —
+        // or the next video of its album — ready by the time the picture lands. It comes paused, at
+        // its start, with its first frame decoded.
+        var player = VideoPreload.Take(path);
         if (player is null)
         {
             player = new MediaPlayer
@@ -61,9 +66,8 @@ public sealed partial class MainWindow
                 AutoPlay = _videoStill is null,
             };
         }
-        // A warmed player may be ready already, in which case its MediaOpened has been and gone; one
-        // still opening will raise it, and so is listened to like any other.
-        var ready = opened || player.PlaybackSession is { NaturalVideoWidth: > 0, NaturalVideoHeight: > 0 };
+        // A kept player is ready already, so its MediaOpened has been and gone; a fresh one raises it.
+        var ready = player.PlaybackSession is { NaturalVideoWidth: > 0, NaturalVideoHeight: > 0 };
         if (!ready) player.MediaOpened += (_, _) => DispatcherQueue.TryEnqueue(VideoOpened);
         player.MediaFailed += (_, _) => DispatcherQueue.TryEnqueue(VideoOpened);
         player.IsLoopingEnabled = m.IsGif;
@@ -104,14 +108,17 @@ public sealed partial class MainWindow
         // Once, whether it opened or failed (a failure still shows the bar, and the still stays).
         if (VideoViewer.Visibility != Visibility.Visible || _videoClosing || _videoOpened) return;
         _videoOpened = true;
-        // It plays behind the still from here, so by the time the picture arrives the video is
-        // already running — waiting for the still to land before starting it was a pause the user
-        // heard as well as saw.
-        Play();
+        // It is left on its first frame, not played: a still's flight takes the player out of the
+        // tree (FlyStillOut), so a video started here played to nobody and the picture landed on it
+        // hundreds of milliseconds in — every video lost its opening frames, and with them the one
+        // frame the cell's picture was. It starts where the still ends (Reveal), which is also
+        // where the sound should start.
         if (_videoStill is null)
         {
             // No picture to fly (a video Windows can't take a frame from, or a cell that has no
-            // still yet): the player itself comes out of the cell, as it did before.
+            // still yet): the player itself comes out of the cell, as it did before, and its own
+            // frames are what the flight shows — so there it runs from here.
+            Play();
             FitVideo();
             VideoViewer.UpdateLayout();
             Settle(VideoFrame, true);
@@ -128,6 +135,7 @@ public sealed partial class MainWindow
             _videoShown = true;   // nowhere to fly from: it just comes up, as it did before
             VideoBar.Opacity = 1;
             VideoFrame.IsHitTestVisible = true;
+            Play();   // it is the picture on screen from the first frame: no still to wait for
             PopVideo(opening: true);
         }
         else if (_videoLanded) Reveal();
@@ -152,7 +160,12 @@ public sealed partial class MainWindow
         if (VideoPlayer.MediaPlayer is { } player)
         {
             VideoPlayer.SetMediaPlayer(null);
-            player.Dispose();
+            // Kept for a second viewing rather than thrown away: opening it again is 450–500 ms.
+            if (_videoPath is { } path) VideoPreload.Keep(path, player);
+            else player.Dispose();
+            // And the video most likely to be next is opened while the chat is back (and nothing of
+            // ours is playing, so it costs the video that just finished nothing).
+            Prefetch(_videoMessage);
         }
         var visual = ElementCompositionPreview.GetElementVisual(VideoPlayer);
         visual.Scale = Vector3.One;
@@ -168,6 +181,8 @@ public sealed partial class MainWindow
         if (_videoSource is not null) _videoSource.Opacity = 1;
         _videoSource = null;
         _videoStill = null;
+        _videoPath = null;
+        _videoMessage = null;
         _videoFlying = false;
         _videoLanded = false;
         _videoOpened = false;
@@ -367,14 +382,55 @@ public sealed partial class MainWindow
         if (_videoOpened) Reveal();
     }
 
-    /// <summary>The video takes over the picture the still was standing in for.</summary>
+    /// <summary>
+    /// The video takes the still's place, from its own first frame: it starts here rather than at the
+    /// click, so the still dissolves into the picture it was — and the picture only leaves once the
+    /// player is showing frames, since a player that has just been started can hold a blank surface
+    /// for a moment, and the still is the same picture and can cover it.
+    /// </summary>
     private void Reveal()
     {
         if (_videoShown || _videoClosing) return;
         _videoShown = true;
         VideoPlayer.Visibility = Visibility.Visible;   // under the still, which covers the same box
         Play();
-        FadeTo(VideoFlyImage, 0);   // so only the still fades, and the video is what's left
+        FadeStillOff();
+    }
+
+    /// <summary>The longest the still is held waiting for the video's first frames before it goes anyway.</summary>
+    private static readonly TimeSpan StillPatience = TimeSpan.FromMilliseconds(300);
+
+    /// <summary>How far into the video its clock must have got before the still goes: a frame or two.</summary>
+    private static readonly TimeSpan StillCover = TimeSpan.FromMilliseconds(32);
+
+    /// <summary>
+    /// Fades the still off once the video's clock has moved — frames presented — so the cell's picture
+    /// turns into that same frame running instead of into a blank surface. The still is the video's
+    /// first frame, and the cover is a frame or two, so what it hides is the picture it already is.
+    /// </summary>
+    private void FadeStillOff()
+    {
+        var flight = _videoFlight;
+        var waited = TimeSpan.Zero;
+        var poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        poll.Tick += (_, _) =>
+        {
+            // The close flight owns the still from the moment a close starts: it must not fade under it.
+            if (_videoClosing || flight != _videoFlight)
+            {
+                poll.Stop();
+                return;
+            }
+            waited += poll.Interval;
+            // A file that never starts playing (broken, or no decoder) still gives the picture back,
+            // which is all its cell had before any of this.
+            if (VideoPlayer.MediaPlayer?.PlaybackSession is not { } session || session.Position >= StillCover || waited >= StillPatience)
+            {
+                poll.Stop();
+                FadeTo(VideoFlyImage, 0);
+            }
+        };
+        poll.Start();
     }
 
     /// <summary>
@@ -382,6 +438,22 @@ public sealed partial class MainWindow
     /// frame the still carries, so what the still dissolves into is the picture it already was.
     /// </summary>
     private void Play() => VideoPlayer.MediaPlayer?.Play();
+
+    /// <summary>
+    /// Opens the video nearest this one in time — the other video of its album, or of its chat — so
+    /// that it is ready if it is what gets clicked next (Helpers/VideoPreload.cs holds two at most).
+    /// </summary>
+    private void Prefetch(Message? watched)
+    {
+        if (watched is null || ViewModel.SelectedChat is not { } chat) return;
+        var album = chat.Messages.FirstOrDefault(m => m.AlbumItems?.Any(i => i.Id == watched.Id) == true)?.AlbumItems;
+        IEnumerable<Message> among = album ?? chat.Messages;
+        var next = among
+            .Where(m => m.Id != watched.Id && m.Kind == MessageKind.Video && m.MediaPath is { } file && File.Exists(file))
+            .OrderBy(m => Math.Abs(m.UnixTs - watched.UnixTs))
+            .FirstOrDefault();
+        if (next?.MediaPath is { } path) VideoPreload.Warm(path);
+    }
 
     /// <summary>
     /// Where the video sits in the viewer: it is centred there, at the size <see cref="FitVideo"/>
