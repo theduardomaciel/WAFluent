@@ -85,8 +85,11 @@ public sealed partial class MainWindow
         Helpers.AnimatedWebp.Detach(LightboxImage);
 
         var current = _viewerItems.Count > 0 ? _viewerItems[_viewerIndex] : null;
+        // A zoomed picture goes home too: the flight starts from what is on screen — the zoom, the
+        // place and the window the viewer has — so it unzooms into the bubble as one movement. Only
+        // a bubble that has scrolled away leaves nothing to fly into.
         var canFlyBack = current == _viewerOpenedFrom && _viewerSource is { IsLoaded: true }
-                         && LightboxScroller.ZoomFactor < 1.01 && IsOnScreen(_viewerSource);
+                         && IsOnScreen(_viewerSource);
         if (canFlyBack) FlyBack(_viewerSource!);
         else FadeAway();
     }
@@ -303,13 +306,14 @@ public sealed partial class MainWindow
     private void FlyOut() => FlyOut(ViewerPose(_viewerFlightFull, LightboxScroller.ZoomFactor,
         LightboxScroller.HorizontalOffset, LightboxScroller.VerticalOffset));
 
-    private void FlyOut(Pose pose)
+    private void FlyOut(Pose pose, TimeSpan? beat = null)
     {
         if (_viewerFlightVisual is not { } visual || _viewerFlightClip is not { } clip) return;
         var spring = ++_viewerSpring;
         var flight = _viewerFlight;
         var batch = visual.Compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
-        AnimateTo(visual, clip, pose, spring: true);
+        if (beat is { } duration) AnimateTo(visual, clip, pose, duration);
+        else AnimateTo(visual, clip, pose, spring: true);
         batch.End();
         batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
@@ -325,10 +329,10 @@ public sealed partial class MainWindow
     /// the call rather than from the viewer: ChangeView puts them in force at the next layout, and a
     /// flight sent to where the viewer still is would land a step behind the picture on show.
     /// </summary>
-    private void RetargetFlight(double zoom, double offsetX, double offsetY)
+    private void RetargetFlight(double zoom, double offsetX, double offsetY, TimeSpan beat)
     {
         if (!_viewerFlying || _viewerClosing) return;
-        FlyOut(ViewerPose(_viewerFlightFull, zoom, offsetX, offsetY));
+        FlyOut(ViewerPose(_viewerFlightFull, zoom, offsetX, offsetY), beat);
     }
 
     /// <summary>
@@ -350,7 +354,9 @@ public sealed partial class MainWindow
     /// <summary>The reverse: the picture shrinks back into its bubble, cropping as it goes.</summary>
     private void FlyBack(FrameworkElement to)
     {
-        var full = BoundsIn(LightboxImage, Lightbox);
+        // Not measured through the viewer: a zoomed one would answer with the zoom and the offsets
+        // baked into the rect, and this rect is where the picture sits with no zoom on it at all.
+        var full = Unzoomed();
         var bubble = BoundsIn(to, Lightbox);
         // The still, not whatever the Image shows: a sticker's frames are a bitmap of their own.
         if (full.Width < 1 || _viewerBitmap is not { } bitmap)
@@ -360,7 +366,8 @@ public sealed partial class MainWindow
         }
 
         var cropped = _viewerItems[_viewerIndex].Kind == MessageKind.Image;
-        var (visual, clip) = StartFlight(bitmap, full, FullPose(full));
+        var (visual, clip) = StartFlight(bitmap, full,
+            ViewerPose(full, LightboxScroller.ZoomFactor, LightboxScroller.HorizontalOffset, LightboxScroller.VerticalOffset));
         LightboxImage.Opacity = 0;
         to.Opacity = 0;
 
@@ -373,6 +380,20 @@ public sealed partial class MainWindow
             if (flight != _viewerFlight) return;
             FinishClose();
         });
+    }
+
+    /// <summary>
+    /// The rect the picture has in the viewer with no zoom on it — where the flight lays its copy
+    /// out. Worked out from the picture's own size and the viewer's, since the picture is centred in
+    /// the viewer while it fits, and measured from the tree it would come back with the zoom and the
+    /// offsets of the moment in it.
+    /// </summary>
+    private Rect Unzoomed()
+    {
+        var width = LightboxImage.ActualWidth;
+        var height = LightboxImage.ActualHeight;
+        return new Rect((LightboxScroller.ViewportWidth - width) / 2, (LightboxScroller.ViewportHeight - height) / 2,
+            width, height);
     }
 
     /// <summary>Shows FlyImage at the full picture's layout rect, set to <paramref name="pose"/>.</summary>
@@ -410,6 +431,22 @@ public sealed partial class MainWindow
         clip.Size = pose.ClipSize;
         clip.CornerRadius = new Vector2(pose.Radius);
         return (visual, clip);
+    }
+
+    /// <summary>
+    /// The same movement as the flight's, on a beat of its own: what a zoom or a drag given mid-flight
+    /// is answered with. A spring is the right answer to one journey, but re-started under a moving
+    /// pointer or a run of notches it begins from rest every time and trails the hand that moves it.
+    /// </summary>
+    private static void AnimateTo(Visual visual, CompositionRoundedRectangleGeometry clip, Pose pose, TimeSpan duration)
+    {
+        var c = visual.Compositor;
+        var ease = CloseEasing(c);
+        visual.StartAnimation("Scale", Ease(c, new Vector3(pose.Scale, pose.Scale, 1), duration, ease));
+        visual.StartAnimation("Translation", Ease(c, pose.Translation, duration, ease));
+        clip.StartAnimation("Offset", Ease(c, pose.ClipOffset, duration, ease));
+        clip.StartAnimation("Size", Ease(c, pose.ClipSize, duration, ease));
+        clip.StartAnimation("CornerRadius", Ease(c, new Vector2(pose.Radius), duration, ease));
     }
 
     /// <summary>Scale, position, crop window and corner radius all move together, on one curve.</summary>
@@ -494,19 +531,23 @@ public sealed partial class MainWindow
         return spring;
     }
 
-    private static Vector3KeyFrameAnimation Ease(Compositor c, Vector3 to)
+    private static Vector3KeyFrameAnimation Ease(Compositor c, Vector3 to) => Ease(c, to, CloseDuration, CloseEasing(c));
+
+    private static Vector3KeyFrameAnimation Ease(Compositor c, Vector3 to, TimeSpan duration, CompositionEasingFunction ease)
     {
         var a = c.CreateVector3KeyFrameAnimation();
-        a.InsertKeyFrame(1f, to, CloseEasing(c));
-        a.Duration = CloseDuration;
+        a.InsertKeyFrame(1f, to, ease);
+        a.Duration = duration;
         return a;
     }
 
-    private static Vector2KeyFrameAnimation Ease(Compositor c, Vector2 to)
+    private static Vector2KeyFrameAnimation Ease(Compositor c, Vector2 to) => Ease(c, to, CloseDuration, CloseEasing(c));
+
+    private static Vector2KeyFrameAnimation Ease(Compositor c, Vector2 to, TimeSpan duration, CompositionEasingFunction ease)
     {
         var a = c.CreateVector2KeyFrameAnimation();
-        a.InsertKeyFrame(1f, to, CloseEasing(c));
-        a.Duration = CloseDuration;
+        a.InsertKeyFrame(1f, to, ease);
+        a.Duration = duration;
         return a;
     }
 
@@ -563,7 +604,7 @@ public sealed partial class MainWindow
         var (x, y) = Held(LightboxScroller.HorizontalOffset, LightboxScroller.VerticalOffset, from, at, to);
         (x, y) = Reachable(to, x, y);
         ZoomTo(x, y, to);
-        RetargetFlight(to, x, y);
+        RetargetFlight(to, x, y, ZoomInFlight);
     }
 
     /// <summary>
@@ -594,6 +635,18 @@ public sealed partial class MainWindow
 
     /// <summary>How long a zoom that isn't the wheel takes to get there.</summary>
     private static readonly TimeSpan ZoomGlide = TimeSpan.FromMilliseconds(200);
+
+    /// <summary>
+    /// How long a zoom given mid-flight takes to arrive: the same beat the viewer uses once the
+    /// picture has landed, so the answer to a notch does not change when the flight ends.
+    /// </summary>
+    private static readonly TimeSpan ZoomInFlight = ZoomGlide;
+
+    /// <summary>
+    /// How long a drag given mid-flight takes to catch up. Short, because the picture is being held
+    /// there: a beat long enough to see is a hand no longer connected to what it holds.
+    /// </summary>
+    private static readonly TimeSpan PanInFlight = TimeSpan.FromMilliseconds(60);
 
     /// <summary>
     /// Zooms to <paramref name="to"/> around <paramref name="at"/> over a beat instead of jumping:
@@ -702,7 +755,7 @@ public sealed partial class MainWindow
         // The picture follows the hand: dragging it right brings in what was off to the left.
         var (x, y) = Reachable(LightboxScroller.ZoomFactor, _viewerPanX - dx, _viewerPanY - dy);
         ZoomTo(x, y, null);
-        RetargetFlight(LightboxScroller.ZoomFactor, x, y);
+        RetargetFlight(LightboxScroller.ZoomFactor, x, y, PanInFlight);
     }
 
     private void LightboxScroller_Released(object sender, PointerRoutedEventArgs e)
