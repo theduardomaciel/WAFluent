@@ -422,6 +422,12 @@ pub fn notice(key: &str, args: &[&str]) -> Value {
     json!({ "notice": { "key": key, "args": args } })
 }
 
+/// A person's name as a notice's argument: the sentinel where it is you, and their name otherwise.
+/// The one rule for that, so "You" never reaches the app as words it would have to translate.
+pub fn as_arg(name: &str) -> String {
+    if name == "You" { YOU.to_string() } else { name.to_string() }
+}
+
 /// A shared contact: its name and the phone numbers in its vCard.
 fn card(contact: &wa::message::ContactMessage) -> Value {
     let vcard = contact.vcard.as_deref().unwrap_or("");

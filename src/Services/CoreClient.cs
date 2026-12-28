@@ -5,9 +5,18 @@ using Microsoft.UI.Dispatching;
 
 namespace WhatsAppNative.Services;
 
+/// <summary>
+/// One line about a message — what a chat row says under the name, what a quote shows, what a pin
+/// banner reads — with what it takes to word it: the kind it is, whether the line is a label (a
+/// label is the app's word, not the sender's, so the app words it: Helpers/Format.PreviewLine), and,
+/// when the message is a notice, which sentence it is and who is in it, since only the app has the
+/// words for that.
+/// </summary>
+public sealed record PreviewDto(string Text, string Kind, bool Label, JsonElement? Notice = null);
+
 public sealed record ChatDto(
     string Id, string Name, bool IsGroup, int Unread, bool Pinned, bool Archived, bool Muted,
-    long LastTs, string Preview, string PreviewKind, bool PreviewLabel, bool LastFromMe, int LastStatus, string? LastSender,
+    long LastTs, PreviewDto Preview, bool LastFromMe, int LastStatus, string? LastSender,
     string? Avatar, long PinnedAt, bool Blocked, bool Saved, PinnedDto[]? PinnedMessages, string? PushName, PhoneDto? Phone,
     int Ephemeral = 0, bool MarkedUnread = false);
 
@@ -20,12 +29,10 @@ public sealed record GroupInfoDto(int Members, int Contacts, string Creator, lon
 public sealed record ContactDto(string ChatId, string Name, string Phone, string? Avatar = null, bool Blocked = false, bool HasChat = false);
 
 /// <summary>
-/// A pinned message: its id, a one-line preview with the kind it is and whether that line is a
-/// label, its time (to load back to it) and when the pin runs out. The kind travels so the app can
-/// word a label itself, the way it words a chat's preview (Helpers/Format.PreviewLine).
+/// A pinned message: its id, a one-line preview (the shape a chat row's preview comes in), its time
+/// (to load back to it) and when the pin runs out.
 /// </summary>
-public sealed record PinnedDto(string Id, string Preview, long Ts = 0, long ExpiresAt = 0,
-                                string PreviewKind = "", bool PreviewLabel = false);
+public sealed record PinnedDto(string Id, PreviewDto Preview, long Ts = 0, long ExpiresAt = 0);
 
 /// <summary>
 /// A call's state: ringing (someone is calling you) | calling (yours is ringing there) | connecting |
@@ -87,7 +94,7 @@ public sealed record MemberDto(string Jid, string Name, string ChatId, string Ph
 public sealed record ReceiptDto(string User, string ChatId, string Name, int Status, long Ts, long DeliveredTs = 0);
 
 /// <summary>The message a reply quotes.</summary>
-public sealed record ReplyDto(string Id, bool FromMe, string SenderName, string Kind, string Preview, bool PreviewLabel, string? Thumb = null);
+public sealed record ReplyDto(string Id, bool FromMe, string SenderName, PreviewDto Preview, string? Thumb = null);
 
 /// <summary>Attachment details; <c>Path</c> is set once the file has been downloaded.</summary>
 public sealed record MediaDto(string Mime, int Width, int Height, int Seconds, int[]? Waveform, string? Path);

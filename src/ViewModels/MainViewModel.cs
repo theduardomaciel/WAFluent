@@ -544,9 +544,9 @@ public sealed partial class MainViewModel : Observable
         chat.LastActivity = Format.FromUnix(dto.LastTs);
         chat.Time = Format.ListTime(chat.LastActivity);
         chat.PreviewSender = dto.LastSender is { Length: > 0 } who ? who + ":" : "";
-        chat.Preview = Format.PreviewLine(dto.PreviewKind, dto.Preview, dto.PreviewLabel);
-        chat.PreviewGlyph = Format.PreviewGlyph(dto.PreviewKind);
-        chat.LastDelivery = dto.LastFromMe && dto.PreviewKind != "call" ? Format.ToDelivery(dto.LastStatus) : Delivery.None;   // a call has no ticks
+        chat.Preview = Format.PreviewLine(dto.Preview);
+        chat.PreviewGlyph = Format.PreviewGlyph(dto.Preview.Kind);
+        chat.LastDelivery = dto.LastFromMe && dto.Preview.Kind != "call" ? Format.ToDelivery(dto.LastStatus) : Delivery.None;   // a call has no ticks
 
         // Messages arriving in the open chat are read as they come in.
         if (chat == _selectedChat && (dto.Unread > 0 || dto.MarkedUnread)) _core?.MarkRead(chat.Id);

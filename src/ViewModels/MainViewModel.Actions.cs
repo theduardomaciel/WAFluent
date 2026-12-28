@@ -413,7 +413,7 @@ public sealed partial class MainViewModel
         if (_selectedChat is not { } chat) return;
         var others = chat.Pins.Where(p => p.Id != m.Id);
         chat.Pins = pin
-            ? [new PinnedDto(m.Id, Format.QuotePreview(m), m.UnixTs, DateTimeOffset.Now.ToUnixTimeSeconds() + seconds), .. others.Take(3)]
+            ? [new PinnedDto(m.Id, Format.PreviewOf(m), m.UnixTs, DateTimeOffset.Now.ToUnixTimeSeconds() + seconds), .. others.Take(3)]
             : [.. others];
         if (pin) chat.PinIndex = 0;
         if (_core is not null && chat.Id.Length > 0) _core.PinMessage(chat.Id, m.Id, pin, seconds);

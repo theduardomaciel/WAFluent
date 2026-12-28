@@ -72,7 +72,7 @@ public sealed partial class MainWindow
         unpin.Click += (_, _) =>
         {
             var message = ViewModel.SelectedChat?.Messages.FirstOrDefault(m => m.Id == pin.Id)
-                          ?? new Message { Id = pin.Id, Text = pin.Preview, UnixTs = pin.Ts };
+                          ?? new Message { Id = pin.Id, Text = Helpers.Format.PreviewLine(pin.Preview), UnixTs = pin.Ts };
             ViewModel.PinMessage(message, false);
         };
         menu.Items.Add(go);

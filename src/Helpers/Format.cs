@@ -85,19 +85,24 @@ public static class Format
         _ => "",
     };
 
-    /// <summary>One line about a message for a chat's preview or a quote ("Photo", the text, the
-    /// file name...). The core sends a label when there is no caption, and a label is the app's to
-    /// word; a caption is the sender's, and passes through untouched. A call is the one label that
-    /// comes as a sentence ("Voice call"), so it is worded here before that pass-through.</summary>
-    public static string PreviewLine(string kind, string text, bool isLabel) => kind switch
+    /// <summary>One line about a message for a chat row, a quote or a pin banner ("Photo", the text,
+    /// the file name...). A label is the app's word, not the sender's, so it is said here; a caption
+    /// is the sender's, and passes through untouched. A call is the one label that comes as a
+    /// sentence ("Voice call"), so it is worded before that pass-through; a notice is the app's
+    /// words too, so its sentence is said here, and one this version doesn't know — or a row written
+    /// before notices carried a key — keeps the English the core wrote. A row puts its own "Poll:"
+    /// in front of a question; a quote shows the question and nothing else.</summary>
+    public static string PreviewLine(PreviewDto preview, bool inRow = true) => preview.Kind switch
     {
-        "call" when text.Length > 0 => CallTitle(text),
-        "poll" when !isLabel && text.Length > 0 => $"{Loc.T("text.poll")}: {text}",
-        _ when !isLabel => text,
+        "system" => NoticeLine(preview.Notice, preview.Text),
+        "call" when preview.Text.Length > 0 => CallTitle(preview.Text),
+        "poll" when inRow && !preview.Label && preview.Text.Length > 0 => $"{Loc.T("text.poll")}: {preview.Text}",
+        _ when !preview.Label => preview.Text,
         "image" => Loc.T("text.photo"),
         "video" => Loc.T("text.video"),
         "gif" => "GIF",
-        "voice" => Loc.T("text.voiceMessage"),
+        "videonote" => Loc.T("text.videoMessage"),
+        "voice" => preview.Text.Length > 0 ? Loc.T("text.voiceMessageDuration", preview.Text) : Loc.T("text.voiceMessage"),
         "audio" => Loc.T("text.audio"),
         "document" => Loc.T("text.document"),
         "sticker" => Loc.T("text.sticker"),
@@ -105,8 +110,28 @@ public static class Format
         "contact" => Loc.T("text.contact"),
         "poll" => Loc.T("text.poll"),
         "deleted" => Loc.T("text.thisMessageWasDeleted"),
-        "viewonce" => ViewOnceNoun(text),
+        "viewonce" => ViewOnceNoun(preview.Text),
         _ => Loc.T("text.message"),
+    };
+
+    /// <summary>
+    /// A message's own line in the shape a preview from the core comes in, so that one table above
+    /// words both: its words, or what its kind names itself with when it has none.
+    /// </summary>
+    public static PreviewDto PreviewOf(Message m) => m.Kind switch
+    {
+        MessageKind.Image => new(m.Text, "image", Label: !m.HasText),
+        MessageKind.Sticker => new("", "sticker", Label: true),
+        MessageKind.Voice when m.IsVoiceNote => new(Duration(TimeSpan.FromSeconds(m.Seconds)), "voice", Label: true),
+        MessageKind.Voice => new("", "audio", Label: true),
+        MessageKind.File => new(m.FileName, "document", Label: m.FileName.Length == 0),
+        MessageKind.Video when m.IsGif => new("", "gif", Label: true),
+        MessageKind.Video when m.IsVideoNote => new("", "videonote", Label: true),
+        MessageKind.Video => new(m.Text, "video", Label: !m.HasText),
+        MessageKind.Location => new(m.PlaceTitle, "location", Label: false),
+        MessageKind.Contact => new(m.ContactTitle, "contact", Label: false),
+        MessageKind.Poll => new(m.Text, "poll", Label: false),
+        _ => new(m.Text, "text", Label: false),
     };
 
     /// <summary>
@@ -130,29 +155,39 @@ public static class Format
     private const string You = "you";
 
     /// <summary>
-    /// A notice's sentence, and the key it came from. A notice is the app's words and not
-    /// somebody's, so the core sends which sentence it is and the names in it, and the app says it
-    /// in the language it runs in. A row the core wrote in English before notices carried a key —
-    /// and a key this version of the app doesn't know — keeps the core's text rather than showing
-    /// a raw key to somebody.
+    /// A notice's sentence. A notice is the app's words and not somebody's, so the core sends which
+    /// sentence it is and the names in it, and the app says it in the language it runs in. A row the
+    /// core wrote in English before notices carried a key — and a key this version of the app
+    /// doesn't know — keeps the core's text rather than showing a raw key to somebody.
     /// </summary>
-    public static (string Text, string Key) Notice(MessageDto dto)
-    {
-        var (key, args) = NoticeOf(dto);
-        return Words(key, args) is { } words ? (words, key) : (dto.Text, "");
-    }
+    public static string Notice(MessageDto dto) => NoticeLine(NoticeIn(dto.Extra), dto.Text);
 
-    /// <summary>Which sentence a notice is, and the names (or the timer) in it: the core's {notice: {key, args}}.</summary>
-    private static (string Key, string[] Args) NoticeOf(MessageDto dto)
+    /// <summary>Which sentence a message's notice is ("system.pinned"), or "" for a row from before.</summary>
+    private static string NoticeKey(MessageDto dto) => NoticeOf(NoticeIn(dto.Extra)).Key;
+
+    /// <summary>
+    /// A notice's sentence in the user's language, or the English the core wrote for the line when
+    /// this version doesn't know the sentence (a row from before, or a newer core).
+    /// </summary>
+    private static string NoticeLine(JsonElement? notice, string fallback) =>
+        NoticeOf(notice) is (var key, var args) && Words(key, args) is { } words ? words : fallback;
+
+    /// <summary>The notice a message's extras carry, or null for a row that has none.</summary>
+    private static JsonElement? NoticeIn(JsonElement? extra) =>
+        extra is { ValueKind: JsonValueKind.Object } blob && blob.TryGetProperty("notice", out var notice)
+            ? notice
+            : null;
+
+    /// <summary>Which sentence a notice is, and the names (or the timer) in it: {key, args}.</summary>
+    private static (string Key, string[] Args) NoticeOf(JsonElement? notice)
     {
-        if (dto.Extra is not { ValueKind: JsonValueKind.Object } extra
-            || !extra.TryGetProperty("notice", out var notice) || notice.ValueKind != JsonValueKind.Object
-            || !notice.TryGetProperty("key", out var key) || key.GetString() is not { Length: > 0 } sentence)
+        if (notice is not { ValueKind: JsonValueKind.Object } sentence
+            || !sentence.TryGetProperty("key", out var key) || key.GetString() is not { Length: > 0 } id)
             return ("", []);
-        var args = notice.TryGetProperty("args", out var list) && list.ValueKind == JsonValueKind.Array
+        var args = sentence.TryGetProperty("args", out var list) && list.ValueKind == JsonValueKind.Array
             ? list.EnumerateArray().Select(arg => arg.GetString() ?? "").ToArray()
             : [];
-        return (sentence, args);
+        return (id, args);
     }
 
     /// <summary>A notice's sentence in the user's language, or null for one this version doesn't know.</summary>
@@ -188,7 +223,7 @@ public static class Format
         : "";
 
     /// <summary>A timer's length in the user's words ("24 hours", "3 hours").</summary>
-    public static string Duration(uint seconds) => seconds switch
+    private static string DurationWords(uint seconds) => seconds switch
     {
         86_400 => Loc.T("text.twentyFourHours"),
         604_800 => Loc.T("text.sevenDays"),
@@ -200,7 +235,7 @@ public static class Format
 
     /// <summary>A notice's timer argument, in words; anything unreadable is said as it came.</summary>
     private static string Length(string[] args, int at) =>
-        at < args.Length && uint.TryParse(args[at], out var seconds) ? Duration(seconds) : "";
+        at < args.Length && uint.TryParse(args[at], out var seconds) ? DurationWords(seconds) : "";
 
     /// <summary>Text with mentions as plain "@Name" (the markers and who they point at dropped).</summary>
     public static string PlainMentions(string text)
@@ -218,20 +253,7 @@ public static class Format
         return sb.ToString();
     }
 
-    public static string QuotePreview(Message m) => PlainMentions(QuotePreviewRaw(m));
-
-    private static string QuotePreviewRaw(Message m) => m.Kind switch
-    {
-        MessageKind.Image => m.HasText ? m.Text : Loc.T("text.photo"),
-        MessageKind.Sticker => Loc.T("text.sticker"),
-        MessageKind.Voice => m.IsVoiceNote ? Loc.T("text.voiceMessageDuration", Duration(TimeSpan.FromSeconds(m.Seconds))) : Loc.T("text.audio"),
-        MessageKind.File => m.FileName,
-        MessageKind.Video => m.HasText ? m.Text : m.IsGif ? "GIF" : m.IsVideoNote ? Loc.T("text.videoMessage") : Loc.T("text.video"),
-        MessageKind.Location => m.PlaceTitle,
-        MessageKind.Contact => m.ContactTitle,
-        MessageKind.Poll => m.Text,
-        _ => m.Text,
-    };
+    public static string QuotePreview(Message m) => PlainMentions(PreviewLine(PreviewOf(m), inRow: false));
 
     public static string QuoteGlyph(Message m) => m.Kind switch
     {
@@ -444,57 +466,68 @@ public static class Format
         var channel = ChannelCounts(dto);
 
         Message Make(MessageKind kind, string text = "", string fileName = "", string fileDetails = "",
-                     double width = 300, double height = 200, string noticeKey = "") => new()
+                     double width = 300, double height = 200, string noticeKey = "")
         {
-            Id = dto.Id,
-            Kind = kind,
-            IsOutgoing = dto.FromMe,
-            Timestamp = when,
-            UnixTs = dto.Ts,
-            Time = Clock(when),
-            Delivery = dto.FromMe ? ToDelivery(dto.Status) : Delivery.None,
-            SenderName = isGroup && !dto.FromMe ? dto.SenderName : "",
-            Sender = isGroup && !dto.FromMe ? dto.Sender : "",
-            SenderAvatar = dto.Avatar,
-            SenderPhone = isGroup && !dto.FromMe ? dto.Phone ?? "" : "",
-            Text = text,
-            FileName = fileName,
-            FileDetails = fileDetails,
-            HasMedia = media is not null,
-            MediaPath = media?.Path,
-            MediaWidth = width,
-            MediaHeight = height,
-            Seconds = media?.Seconds ?? 0,
-            Waveform = media?.Waveform ?? [],
-            ReplyId = dto.Reply?.Id ?? "",
-            ReplyName = dto.Reply?.SenderName ?? "",
-            ReplyPreview = PreviewLine(dto.Reply?.Kind ?? "", dto.Reply?.Preview ?? "", dto.Reply?.PreviewLabel ?? false),
-            ReplyGlyph = PreviewGlyph(dto.Reply?.Kind ?? ""),
-            ReplyFromMe = dto.Reply?.FromMe ?? false,
-            ReplyThumb = dto.Reply?.Thumb,
-            Reactions = dto.Reactions ?? [],
-            MyReaction = dto.MyReaction ?? channel.Mine,
-            Starred = dto.Starred,
-            Edited = dto.Edited,
-            Forwarded = dto.Forwarded,
-            IsDeleted = dto.Kind == "deleted",
-            IsViewOnce = dto.Kind == "viewonce",
-            Thumb = dto.Thumb,
-            IsVoiceNote = dto.Kind != "audio",
-            IsGif = dto.Kind == "gif",
-            IsAudioSticker = dto.Kind == "sticker"
-                && dto.Extra is { ValueKind: JsonValueKind.Object } sticker
-                && sticker.TryGetProperty("audio", out var audio)
-                && audio.ValueKind == JsonValueKind.True,
-            ReactionSummary = channel.Summary,
-            PostReactions = channel.All,
-            ForwardCount = channel.Forwards,
-            IsPost = dto.Extra is { ValueKind: JsonValueKind.Object } post && post.TryGetProperty("channel", out _),
-            CallVideo = callCard.Video,
-            CallMissed = callCard.Missed,
-            CallDetail = callCard.Detail,
-            NoticeKey = noticeKey,
-        };
+            // A notice about disappearing messages opens with the timer's icon and ends in a link to
+            // that page: the key says so, and a row written before notices carried one is recognised
+            // by the English it still says.
+            var timerNotice = kind == MessageKind.System
+                              && (noticeKey.StartsWith("system.timer", StringComparison.Ordinal)
+                                  || text.Contains("disappearing messages", StringComparison.Ordinal)
+                                  || text.Contains("message timer", StringComparison.Ordinal));
+            return new()
+            {
+                Id = dto.Id,
+                Kind = kind,
+                IsOutgoing = dto.FromMe,
+                Timestamp = when,
+                UnixTs = dto.Ts,
+                Time = Clock(when),
+                Delivery = dto.FromMe ? ToDelivery(dto.Status) : Delivery.None,
+                SenderName = isGroup && !dto.FromMe ? dto.SenderName : "",
+                Sender = isGroup && !dto.FromMe ? dto.Sender : "",
+                SenderAvatar = dto.Avatar,
+                SenderPhone = isGroup && !dto.FromMe ? dto.Phone ?? "" : "",
+                Text = text,
+                FileName = fileName,
+                FileDetails = fileDetails,
+                HasMedia = media is not null,
+                MediaPath = media?.Path,
+                MediaWidth = width,
+                MediaHeight = height,
+                Seconds = media?.Seconds ?? 0,
+                Waveform = media?.Waveform ?? [],
+                ReplyId = dto.Reply?.Id ?? "",
+                ReplyName = dto.Reply?.SenderName ?? "",
+                ReplyPreview = dto.Reply is { } quote ? PreviewLine(quote.Preview) : "",
+                ReplyGlyph = PreviewGlyph(dto.Reply?.Preview?.Kind ?? ""),
+                ReplyFromMe = dto.Reply?.FromMe ?? false,
+                ReplyThumb = dto.Reply?.Thumb,
+                Reactions = dto.Reactions ?? [],
+                MyReaction = dto.MyReaction ?? channel.Mine,
+                Starred = dto.Starred,
+                Edited = dto.Edited,
+                Forwarded = dto.Forwarded,
+                IsDeleted = dto.Kind == "deleted",
+                IsViewOnce = dto.Kind == "viewonce",
+                Thumb = dto.Thumb,
+                IsVoiceNote = dto.Kind != "audio",
+                IsGif = dto.Kind == "gif",
+                IsAudioSticker = dto.Kind == "sticker"
+                    && dto.Extra is { ValueKind: JsonValueKind.Object } sticker
+                    && sticker.TryGetProperty("audio", out var audio)
+                    && audio.ValueKind == JsonValueKind.True,
+                ReactionSummary = channel.Summary,
+                PostReactions = channel.All,
+                ForwardCount = channel.Forwards,
+                IsPost = dto.Extra is { ValueKind: JsonValueKind.Object } post && post.TryGetProperty("channel", out _),
+                CallVideo = callCard.Video,
+                CallMissed = callCard.Missed,
+                CallDetail = callCard.Detail,
+                IsTimerNotice = timerNotice,
+                NoticeLink = timerNotice ? " " + Loc.T("text.changeTimer") : "",
+            };
+        }
 
         switch (dto.Kind)
         {
@@ -520,8 +553,7 @@ public static class Format
             case "poll" when dto.Extra is not null:
                 return Make(MessageKind.Poll, dto.Text);
             case "system":
-                var notice = Notice(dto);
-                return Make(MessageKind.System, notice.Text, noticeKey: notice.Key);
+                return Make(MessageKind.System, Notice(dto), noticeKey: NoticeKey(dto));
             case "call":
                 // The heading is the app's to word, as the card's details already are; the core's
                 // own English title stays what CallCard reads the two facts out of.

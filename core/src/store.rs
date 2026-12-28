@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::extract::{Media, Quote};
-use crate::protocol::{CallLogDto, ChatDto, ContactDto, MediaDto, MessageDto, PhoneDto, PinnedDto, ReplyDto, StarredDto};
+use crate::protocol::{CallLogDto, ChatDto, ContactDto, MediaDto, MessageDto, PhoneDto, PinnedDto, PreviewDto, ReplyDto, StarredDto};
 
 pub struct Store {
     db: Connection,
@@ -458,11 +458,12 @@ CREATE TABLE IF NOT EXISTS extras(
 const CHAT_SELECT: &str = "
 SELECT c.id, c.name, c.is_group, c.unread, c.pinned, c.archived, c.mute_end, c.last_ts,
        m.kind, m.text, m.file_name, m.from_me, m.status, m.sender, m.push_name,
-       a.path, c.blocked, '' AS pinned_msg, c.ephemeral, c.marked_unread
+       a.path, c.blocked, '' AS pinned_msg, c.ephemeral, c.marked_unread, e.data
 FROM chats c
 LEFT JOIN messages m ON m.rowid = (
     SELECT rowid FROM messages WHERE chat_id = c.id ORDER BY ts DESC, rowid DESC LIMIT 1)
 LEFT JOIN avatars a ON a.jid = c.id
+LEFT JOIN extras e ON e.chat_id = c.id AND e.message_id = m.id
 ";
 
 /// A media row as its Media and saved-file path, for the queries that select the columns in
@@ -915,15 +916,11 @@ impl Store {
             .map(|(id, expires_at)| {
                 let m = self.message(chat_id, &id);
                 // A pin whose message is gone still says something, and "Message" is ours to word.
-                let (preview, preview_kind, preview_label) = match m.as_ref() {
-                    Some(m) => {
-                        let (line, label) =
-                            preview(&m.kind, &plain_mentions(&self.render_mentions(&m.text)), &m.file_name);
-                        (line, m.kind.clone(), label)
-                    }
-                    None => ("Message".to_string(), String::new(), true),
+                let preview = match m.as_ref() {
+                    Some(m) => preview(&m.kind, &plain_mentions(&self.render_mentions(&m.text)), &m.file_name),
+                    None => PreviewDto { text: "Message".into(), label: true, ..Default::default() },
                 };
-                PinnedDto { preview, preview_kind, preview_label, ts: m.map(|m| m.ts).unwrap_or(0), id, expires_at }
+                PinnedDto { preview, ts: m.map(|m| m.ts).unwrap_or(0), id, expires_at }
             })
             .collect()
     }
@@ -1116,7 +1113,7 @@ impl Store {
                     "poll" => if m.text.is_empty() { "<Poll>".to_string() } else { format!("<Poll> {}", m.text) },
                     "viewonce" => if m.text.is_empty() { "<View once>".to_string() } else { format!("<View once {}>", m.text) },
                     kind => {
-                        let label = preview(kind, "", &m.file_name).0;
+                        let label = preview(kind, "", &m.file_name).text;
                         if m.text.is_empty() { format!("<{label}>") } else { format!("<{label}> {}", m.text) }
                     }
                 };
@@ -1858,6 +1855,7 @@ impl Store {
                 r.get::<_, String>(17)?,
                 r.get::<_, u32>(18)?,
                 r.get::<_, bool>(19)?,
+                r.get::<_, Option<String>>(20)?,
             ))
         });
         let Ok(rows) = rows else { return Vec::new() };
@@ -1875,7 +1873,7 @@ impl Store {
         }
         let people = self.people(&addresses);
         rows.into_iter()
-            .map(|(id, name, is_group, unread, pinned, archived, mute_end, last_ts, kind, text, file_name, from_me, status, sender, push_name, avatar, blocked, pinned_msg, ephemeral, marked_unread)| {
+            .map(|(id, name, is_group, unread, pinned, archived, mute_end, last_ts, kind, text, file_name, from_me, status, sender, push_name, avatar, blocked, pinned_msg, ephemeral, marked_unread, extra)| {
                 let kind = kind.unwrap_or_default();
                 let from_me = from_me.unwrap_or(false);
                 let saved = !is_group && !people.full_name(&id).is_empty();
@@ -1905,13 +1903,13 @@ impl Store {
                         name
                     }
                 };
-                let (preview_line, preview_label) =
-                    preview(&kind, &plain_mentions(&self.render_mentions(text.as_deref().unwrap_or(""))), file_name.as_deref().unwrap_or(""));
+                // The row says what the last message says, in the app's words when that message is
+                // a notice: the notice travels with the line, since only the app has the words.
+                let mut preview = preview(&kind, &plain_mentions(&self.render_mentions(text.as_deref().unwrap_or(""))), file_name.as_deref().unwrap_or(""));
+                preview.notice = extra.and_then(|data| serde_json::from_str::<serde_json::Value>(&data).ok()).and_then(|extra| extra.get("notice").cloned());
                 ChatDto {
                     name,
-                    preview: preview_line,
-                    preview_label,
-                    preview_kind: kind,
+                    preview,
                     muted: mute_end == -1 || mute_end > now,
                     last_from_me: from_me,
                     // Messages to yourself are read as they're sent (blue ticks, like the phone).
@@ -2758,8 +2756,7 @@ impl Store {
         let thumb = matches!(kind.as_str(), "image" | "video" | "gif" | "sticker" | "document" | "location")
             .then(|| quoted.thumb.filter(|thumb| !thumb.is_empty()).map(|thumb| base64(&thumb)))
             .flatten();
-        let (preview_line, preview_label) = preview(&kind, &text, &file_name);
-        ReplyDto { id: quoted.quoted_id, from_me, sender_name, preview: preview_line, preview_label, kind, thumb }
+        ReplyDto { id: quoted.quoted_id, from_me, sender_name, preview: preview(&kind, &text, &file_name), thumb }
     }
 
     /// Every reaction on a page's messages, by message: oldest first, yours apart.
@@ -3034,27 +3031,28 @@ fn is_masked_number(name: &str) -> bool {
 
 /// Preview line for a message, and whether it is a label ("Photo") rather than something the
 /// sender wrote: the app words labels in the user's language, so it must not pass them through.
-pub fn preview(kind: &str, text: &str, file_name: &str) -> (String, bool) {
+pub fn preview(kind: &str, text: &str, file_name: &str) -> PreviewDto {
+    let line = |text: String, label: bool| PreviewDto { text, kind: kind.to_string(), label, notice: None };
     let label = match kind {
-        "text" | "system" => return (text.to_string(), false),
+        "text" | "system" => return line(text.to_string(), false),
         "image" => "Photo",
         "video" => "Video",
         "gif" => "GIF",
         "voice" => "Voice message",
         "audio" => "Audio",
-        "document" => return (if file_name.is_empty() { "Document".into() } else { file_name.into() }, file_name.is_empty()),
+        "document" => return line(if file_name.is_empty() { "Document".into() } else { file_name.into() }, file_name.is_empty()),
         "sticker" => "Sticker",
         "location" => "Location",
         "contact" => "Contact",
         // The poll's question: the app puts its own "Poll:" in front.
-        "poll" => return (text.to_string(), false),
-        "deleted" => return ("This message was deleted".into(), true),
+        "poll" => return line(text.to_string(), false),
+        "deleted" => return line("This message was deleted".into(), true),
         // The noun the message names itself with ("photo", "video", "voice message", "text").
-        "viewonce" => return (text.to_string(), true),
+        "viewonce" => return line(text.to_string(), true),
         "" => "",
         _ => "Message",
     };
-    if text.is_empty() { (label.to_string(), true) } else { (text.to_string(), false) }
+    if text.is_empty() { line(label.to_string(), true) } else { line(text.to_string(), false) }
 }
 
 /// Standard base64 (the UI decodes previews with Convert.FromBase64String).
@@ -3162,6 +3160,28 @@ mod tests {
         assert!(s.to_dto(chat_id, old).extra.is_none(), "a row from before has no notice to word");
     }
 
+    /// A chat row says what its last message says: when that message is a notice, the row carries
+    /// the notice too, since only the app has the words for it — otherwise the row under the name
+    /// would stay in the English the core wrote while the chat itself spoke the user's language.
+    #[test]
+    fn a_chat_row_carries_the_notice_it_shows() {
+        let s = store();
+        let chat_id = "5511999990010@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        let mut notice = message("N1", "", 100);
+        notice.kind = "system".into();
+        notice.text = "You pinned a message".into();
+        s.insert_message(chat_id, &notice);
+        s.insert_extra(chat_id, "N1", &[], Some(&crate::extract::notice("system.pinned", &[crate::extract::YOU])));
+
+        let row = s.chat(chat_id).expect("the chat");
+        assert_eq!(row.preview.kind, "system");
+        assert_eq!(row.preview.text, "You pinned a message", "the English stays the fallback");
+        let notice = row.preview.notice.expect("the row carries the sentence to word").to_string();
+        assert!(notice.contains("system.pinned"), "key: {notice}");
+        assert!(notice.contains(crate::extract::YOU), "who: {notice}");
+    }
+
     /// The panel's Recents are the stickers you sent, newest first, each file once: the ones
     /// other people send must not push yours out.
     #[test]
@@ -3199,12 +3219,12 @@ mod tests {
         assert_eq!(pins.len(), 2);
         let photo_pin = pins.iter().find(|p| p.id == "P1").expect("the photo's pin");
         assert_eq!(
-            (photo_pin.preview.as_str(), photo_pin.preview_kind.as_str(), photo_pin.preview_label),
+            (photo_pin.preview.text.as_str(), photo_pin.preview.kind.as_str(), photo_pin.preview.label),
             ("Photo", "image", true)
         );
         let call_pin = pins.iter().find(|p| p.id == "C1").expect("the call's pin");
         assert_eq!(
-            (call_pin.preview.as_str(), call_pin.preview_kind.as_str(), call_pin.preview_label),
+            (call_pin.preview.text.as_str(), call_pin.preview.kind.as_str(), call_pin.preview.label),
             ("Missed voice call", "call", false)
         );
     }

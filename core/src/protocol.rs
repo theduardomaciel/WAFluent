@@ -169,10 +169,8 @@ pub struct ChatDto {
     pub muted: bool,
     /// Unix seconds of the last message (0 if none).
     pub last_ts: i64,
-    pub preview: String,
-    /// The preview is a label ("Photo"): the app puts it in the user's language.
-    pub preview_label: bool,
-    pub preview_kind: String,
+    /// What the row says under the name, with the notice it may be.
+    pub preview: PreviewDto,
     pub last_from_me: bool,
     pub last_status: u8,
     /// For groups: who sent the last message.
@@ -211,18 +209,30 @@ pub struct PhoneDto {
     pub national: String,
 }
 
+/// One line about a message — what a chat's list says under the name, what a quote shows, what a
+/// pin's banner reads — and what it takes to say it in the user's language, which is the app's to
+/// know: the kind it is (so a label can be worded there), whether the line *is* such a label, and,
+/// when the message is a notice, which sentence it is and who is in it.
+#[derive(Serialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewDto {
+    /// The sender's words when they have any, else a label ("Photo"), else "".
+    pub text: String,
+    /// What kind of message it is ("image", "voice", "system"…).
+    pub kind: String,
+    /// `text` is a label and not the sender's words: the app words it.
+    pub label: bool,
+    /// A notice: the sentence it is and the names in it, for the app to word.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<serde_json::Value>,
+}
+
 #[derive(Serialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct PinnedDto {
     pub id: String,
-    /// One line of what the pinned message says, as a chat's preview has it: its own words when it
-    /// has them, a label when there is nothing to quote ("Photo").
-    pub preview: String,
-    /// What kind of message it is, so the app can word a label itself: a label is the app's to
-    /// word, and the pin banner is a place a label shows up in.
-    pub preview_kind: String,
-    /// The preview is a label ("Photo", "Voice call"), not the sender's words.
-    pub preview_label: bool,
+    /// One line of what the pinned message says, as a chat's preview has it.
+    pub preview: PreviewDto,
     /// The pinned message's own time (to load back to it), Unix seconds.
     pub ts: i64,
     /// When the pin runs out, Unix seconds.
@@ -392,11 +402,8 @@ pub struct ReplyDto {
     pub id: String,
     pub from_me: bool,
     pub sender_name: String,
-    pub kind: String,
-    /// One-line summary ("Photo", the text, the file name...).
-    pub preview: String,
-    /// The preview is a label ("Photo"): the app puts it in the user's language.
-    pub preview_label: bool,
+    /// One-line summary ("Photo", the text, the file name...), and what kind it was.
+    pub preview: PreviewDto,
     /// The quoted photo's/video's/sticker's small preview (base64), for the quote's thumbnail.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thumb: Option<String>,

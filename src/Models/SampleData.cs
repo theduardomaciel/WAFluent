@@ -23,6 +23,11 @@ public static class SampleData
     private static Message Out(string text, string time, Delivery d = Delivery.Read) =>
         new() { Id = NewId(), Text = text, Time = time, IsOutgoing = true, Delivery = d };
 
+    /// <summary>A notice about disappearing messages: one that opens with the timer's icon and ends
+    /// in the link to that page, the way the app makes one out of the core's key.</summary>
+    private static Message Timer(string text) =>
+        new() { Id = NewId(), Kind = MessageKind.System, Text = text, IsTimerNotice = true, NoticeLink = " " + Helpers.Loc.T("text.changeTimer") };
+
     /// <summary>What someone else said in a group: their name, and whose it is for their picture.</summary>
     private static Message Said(string name, string text, string time) =>
         new()
@@ -101,9 +106,9 @@ public static class SampleData
                 new Message { Id = NewId(), Kind = MessageKind.Call, Time = "15:28", Text = "Missed voice call", CallMissed = true, CallDetail = "Not answered" },
                 new Message { Id = NewId(), Kind = MessageKind.Call, Time = "15:29", Text = "Video call", CallVideo = true, CallDetail = "21 seconds", IsOutgoing = true },
                 new Message { Id = NewId(), Kind = MessageKind.Call, Time = "15:31", Text = "Voice call", CallDetail = "12 minutes" },
-                new Message { Id = NewId(), Kind = MessageKind.System, Text = "Alice Whitman turned on disappearing messages. New messages will disappear from this chat 24 hours after they're sent, except when kept." },
-                new Message { Id = NewId(), Kind = MessageKind.System, Text = "You updated the message timer. New messages will disappear from this chat 7 days after they're sent, except when kept." },
-                new Message { Id = NewId(), Kind = MessageKind.System, Text = "You turned off disappearing messages." },
+                Timer("Alice Whitman turned on disappearing messages. New messages will disappear from this chat 24 hours after they're sent, except when kept."),
+                Timer("You updated the message timer. New messages will disappear from this chat 7 days after they're sent, except when kept."),
+                Timer("You turned off disappearing messages."),
                 new Message { Id = NewId(), Kind = MessageKind.System, Text = "Alice Whitman pinned a message" },
                 new Message { Id = NewId(), Text = "https://github.com/happygoldenbeetle/WAFluent", Time = "15:27", IsOutgoing = true, Delivery = Delivery.Delivered,
                               LinkUrl = "https://github.com/happygoldenbeetle/WAFluent", LinkTitle = "WAFluent", LinkDescription = "A native WinUI 3 WhatsApp client.", Thumb = Preview(Picture) },

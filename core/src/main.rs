@@ -545,10 +545,9 @@ fn spawn_expiry(ctx: Ctx) {
     });
 }
 
-/// A notice in the chat ("You turned on disappearing messages…"), shown at once.
-/// A notice in the middle of a chat: the sentence in English (the message's text, kept for search
-/// and as the fallback a row written before notices carried a key still needs) and the sentence as
-/// a key with its arguments, which is what the app words.
+/// A notice in the middle of a chat, shown at once: the sentence in English (the message's text,
+/// kept for search and as the fallback a row written before notices carried a key still needs) and
+/// the sentence as a key with its arguments, which is what the app words.
 pub(crate) fn add_notice(ctx: &Ctx, chat_id: &str, text: String, notice: serde_json::Value, ts: i64) {
     let stored = StoredMessage {
         id: format!("notice-{ts}-{:x}", rand_u32()),
@@ -568,12 +567,6 @@ pub(crate) fn add_notice(ctx: &Ctx, chat_id: &str, text: String, notice: serde_j
         db.to_dto(chat_id, stored)
     };
     ctx.send(Out::Message { chat_id: chat_id.to_string(), message: dto });
-}
-
-/// The name a notice's argument carries where it names someone: the sentinel the app words as
-/// "You" when it is you, and their name otherwise.
-fn who_arg(who: &str) -> String {
-    if who == "You" { extract::YOU.to_string() } else { who.to_string() }
 }
 
 /// A call's card in its chat (like the one the phone writes): on your side when you made the
@@ -618,7 +611,7 @@ pub(crate) fn ephemeral_changed(ctx: &Ctx, chat_id: &str, seconds: u32, who: &st
         ctx,
         chat_id,
         extract::ephemeral_notice(who, seconds, previous),
-        extract::notice(extract::ephemeral_notice_key(seconds, previous), &[&who_arg(who), &seconds.to_string()]),
+        extract::notice(extract::ephemeral_notice_key(seconds, previous), &[&extract::as_arg(who), &seconds.to_string()]),
         ts,
     );
     send_chat(ctx, chat_id);
@@ -1166,7 +1159,7 @@ fn apply_control(ctx: &Ctx, chat_id: &str, control: extract::Control, who: &str)
                     ctx,
                     chat_id,
                     format!("{who} pinned a message"),
-                    extract::notice("system.pinned", &[&who_arg(who)]),
+                    extract::notice("system.pinned", &[&extract::as_arg(who)]),
                     if at_ms > 0 { at_ms / 1000 } else { store::unix_now() },
                 );
             }
@@ -2550,16 +2543,13 @@ fn ingest_conversation(s: &Store, conv: &wa::Conversation, upgraded: &mut Vec<(S
 /// History carries WhatsApp's own notices as stubs: missed calls, group changes...
 fn system_notice(s: &Store, wmi: &wa::WebMessageInfo, from_me: bool, actor: &str) -> Option<extract::Content> {
     use wa::web_message_info::StubType as T;
-    // Two spellings of the same names: the message's text says them in English (the fallback a row
-    // keeps), and a notice's arguments carry the sentinel the app words as "You" where it is you.
-    let name = |jid: &str| if s.is_me(jid) { "You".to_string() } else { s.person_name(jid, "") };
-    let arg_name = |jid: &str| if s.is_me(jid) { extract::YOU.to_string() } else { s.person_name(jid, "") };
     let params = &wmi.message_stub_parameters;
     let me = from_me || actor.is_empty();
-    let who = if me { "You".to_string() } else { name(actor) };
-    let arg_who = if me { extract::YOU.to_string() } else { who.clone() };
-    let names = params.iter().map(|p| name(p)).collect::<Vec<_>>().join(", ");
-    let arg_names = params.iter().map(|p| arg_name(p)).collect::<Vec<_>>().join(", ");
+    let (who, arg_who) = if me { ("You".to_string(), extract::YOU.to_string()) } else { spelled(s, actor) };
+    let (names, arg_names) = {
+        let (names, args): (Vec<String>, Vec<String>) = params.iter().map(|p| spelled(s, p)).unzip();
+        (names.join(", "), args.join(", "))
+    };
     let first = params.first().cloned().unwrap_or_default();
     let (key, args, text) = match wmi.message_stub_type? {
         T::CALL_MISSED_VOICE | T::CALL_MISSED_GROUP_VOICE => {
@@ -2613,6 +2603,13 @@ fn system_notice(s: &Store, wmi: &wa::WebMessageInfo, from_me: bool, actor: &str
 }
 
 /// WebMessageInfo.Status -> 1 sent, 2 delivered, 3 read.
+/// A person spelled the two ways a notice needs them: the English its text keeps ("You" for you),
+/// and the argument the app words, where you are the sentinel and everybody else their own name.
+fn spelled(s: &Store, jid: &str) -> (String, String) {
+    let name = if s.is_me(jid) { "You".to_string() } else { s.person_name(jid, "") };
+    (name.clone(), extract::as_arg(&name))
+}
+
 fn delivery(wmi: &wa::WebMessageInfo) -> u8 {
     use wa::web_message_info::Status;
     match wmi.status {
