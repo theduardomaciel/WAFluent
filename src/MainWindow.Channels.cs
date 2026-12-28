@@ -231,8 +231,11 @@ public sealed partial class MainWindow
 
     /// <summary>The rows on screen, by channel: one is made again only when what it shows changed.</summary>
     private readonly Dictionary<string, (ChannelDto Channel, Button Row)> _channelRowCache = new();
-    /// <summary>Each channel's picture, kept across remakes of its row (a new one would blink while its file loads).</summary>
-    private readonly Dictionary<string, (string? Path, Avatar Picture)> _channelPictures = new();
+    /// <summary>
+    /// Each channel's picture, kept across remakes of its row (a new one would blink while its file
+    /// loads), with the wrapper it was last put in.
+    /// </summary>
+    private readonly Dictionary<string, (string? Path, Redact Where, Avatar Picture)> _channelPictures = new();
     private TextBlock? _channelsFindTitle;
 
     private Button CachedChannelRow(ChannelDto channel)
@@ -247,17 +250,27 @@ public sealed partial class MainWindow
         return kept.Row;
     }
 
-    private Avatar ChannelPicture(ChannelDto channel)
+    /// <summary>
+    /// Puts the channel's picture in <paramref name="into"/>: the one kept for it, taken out of the
+    /// wrapper it was in.
+    ///   It comes out of that wrapper and not out of its Parent: a row that has left the list is out
+    /// of the tree, where a child's Parent reads null even though it is still its child, so the
+    /// removal was skipped and adding the picture again stopped the app ("Element is already the
+    /// child of another element", 0x800F1000).
+    /// </summary>
+    private void ChannelPicture(ChannelDto channel, Redact into)
     {
         if (_channelPictures.TryGetValue(channel.Id, out var kept) && kept.Path == channel.Avatar)
         {
-            (kept.Picture.Parent as Panel)?.Children.Remove(kept.Picture);   // out of the row it was in
+            kept.Where.Children.Remove(kept.Picture);   // out of the row it was in
             kept.Picture.DisplayName = channel.Name;
-            return kept.Picture;
+            into.Children.Add(kept.Picture);
+            _channelPictures[channel.Id] = (kept.Path, into, kept.Picture);
+            return;
         }
         var picture = new Avatar { DisplayName = channel.Name, Source = channel.Avatar, Size = 48, IsGroup = true };
-        _channelPictures[channel.Id] = (channel.Avatar, picture);
-        return picture;
+        into.Children.Add(picture);
+        _channelPictures[channel.Id] = (channel.Avatar, into, picture);
     }
 
     private void FillChannels()
@@ -326,7 +339,7 @@ public sealed partial class MainWindow
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var picture = new Redact { VeilRadius = new CornerRadius(24), VerticalAlignment = VerticalAlignment.Center };
-        picture.Children.Add(ChannelPicture(channel));
+        ChannelPicture(channel, picture);
         grid.Children.Add(picture);
 
         var name = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
