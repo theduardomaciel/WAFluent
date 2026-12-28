@@ -725,8 +725,19 @@ public sealed partial class MainViewModel : Observable
         }
     }
 
+    /// <summary>
+    /// Set by the self-test: what each older page cost to take in, section by section — making
+    /// messages out of the page, putting them in front of the rest, and re-reading the runs over
+    /// the whole conversation. Rows is the page's size, Fresh how much of it the chat didn't have.
+    /// </summary>
+    internal static List<(int Rows, int Fresh, double ConvertMs, double PrependMs, double RunsMs, double TotalMs)>? PageLog;
+
     private void OnOlderMessagesCore(string chatId, IReadOnlyList<MessageDto> messages, bool complete)
     {
+        var timed = PageLog is not null;   // the self-test's stopwatches
+        var began = timed ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        static double Since(long from, long to) => System.Diagnostics.Stopwatch.GetElapsedTime(from, to).TotalMilliseconds;
+
         if (!_byId.TryGetValue(chatId, out var chat)) return;
         chat.LoadingOlder = false;
         if (complete) chat.HistoryComplete = true;
@@ -740,13 +751,19 @@ public sealed partial class MainViewModel : Observable
         }
         var after = chat.Messages.FirstOrDefault(m => m.Kind != MessageKind.DateDivider)?.Id;
         var older = fresh.Select(d => Format.ToMessage(d, chat.IsGroup)).ToList();
+        var converted = timed ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         Prepend(chat, older);
+        var prepended = timed ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         UpdateRuns(chat);
+        var ran = timed ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         RequestMedia(chat, older);
         BackfillIfNeeded(chat, fresh, after);
 
         // Keep filling until there's enough to scroll through.
         if (!complete && chat.Messages.Count(m => m.Kind != MessageKind.DateDivider) < 25) LoadOlder(chat);
+        if (timed)
+            PageLog!.Add((messages.Count, fresh.Count, Since(began, converted), Since(converted, prepended),
+                          Since(prepended, ran), Since(began, System.Diagnostics.Stopwatch.GetTimestamp())));
     }
 
     /// <summary>Inserts older messages (oldest first) above the current ones, fixing up day dividers.</summary>

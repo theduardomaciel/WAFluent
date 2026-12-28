@@ -44,6 +44,12 @@ public static class PhotoCache
 
     private static long _held;
 
+    /// <summary>
+    /// What the cache did since it was made, for the self-test: pictures taken from it, asked for
+    /// and not held, and decoded. The decoded count is the decodes scrolling would have made.
+    /// </summary>
+    internal static int Hits, Misses, Decoded;
+
     /// <summary>A picture of the file at this size, decoded on the first ask and kept for the next.</summary>
     public static ImageSource? Get(string? path, int decodeWidth)
     {
@@ -51,10 +57,12 @@ public static class PhotoCache
         var key = new Key(path, decodeWidth);
         if (Found.TryGetValue(key, out var kept))
         {
+            Hits++;
             Order.Remove(kept);
             Order.AddFirst(kept);
             return kept.Value.Picture;
         }
+        Misses++;
         // A picture that isn't there is not worth a decode; asking again is cheap (the stat is the
         // only thing that happens), and a download that lands fills the path in.
         if (!File.Exists(path)) return null;
@@ -68,6 +76,7 @@ public static class PhotoCache
             Bytes = (long)decodeWidth * decodeWidth * 4,
         };
         Found[key] = Order.AddFirst(entry);
+        Decoded++;
         _held += entry.Bytes;
         while ((_held > Budget || Found.Count > Most) && Order.Last is { } oldest)
         {

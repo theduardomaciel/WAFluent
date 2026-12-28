@@ -1,0 +1,292 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using WhatsAppNative.Controls;
+using WhatsAppNative.Helpers;
+using WhatsAppNative.Models;
+
+namespace WhatsAppNative;
+
+/// <summary>
+/// The conversation's scroll self-test: what a frame costs while it is scrolled, and what that
+/// frame's time went on.
+///
+/// The report it writes has to say where the time goes, not only that a frame was slow: a frame
+/// that took 150 ms because the layout built thirty rows, and a frame that took 150 ms because
+/// the view model read front to back through a page, are different problems. So each frame is
+/// sampled against three sets of instruments — Controls/ChatLayout.cs (every pass: the rows it
+/// arranged, how many of those it had to build, what getting and measuring those rows cost, and
+/// the pass's own measure then arrange), ViewModels/MainViewModel.cs (every page taken in:
+/// making the messages, putting them in front of the rest, re-reading the runs) and
+/// Helpers/PhotoCache.cs (pictures decoded against taken from the cache) — and the three are
+/// reported beside the frame's own length.
+///
+/// WAFLUENT_SELFTEST=scroll-live  the chat as it opens (its first page loaded)
+/// WAFLUENT_SELFTEST=scroll-long  the same, after history is loaded first: pages and pages of
+///                                it, which is the state that grows while you keep scrolling up
+/// WAFLUENT_TEST_ROWS             how many rows the long one loads before it starts (2000 by
+///                                default; the chat's own limit or a minute's wait ends it early)
+///
+/// The chat is the one named in %TEMP%\wafluent-test-chat.txt; the report goes to
+/// %TEMP%\wafluent-selftest.txt. Both modes exist in optimized builds too: DEBUG's timings are
+/// not what an optimized build does, so the report says which one it was written by.
+///
+/// What it does on screen: opens that chat, then turns the view up a long way, back down a little,
+/// and repeats — without a wheel, so a run is the same every time — while nothing else touches
+/// the window. It ends by selecting nothing and leaving the report behind.
+/// </summary>
+public sealed partial class MainWindow
+{
+    /// <summary>One frame, and what its time went on. All the millisecond figures are inside it.</summary>
+    private struct FrameSample
+    {
+        public double Ms;
+        public int Prepared;      // rows the repeater prepared (ElementPrepared) in this frame
+        public int Passes;        // layout passes that finished in it
+        public int Arranged;      // rows those passes arranged between them
+        public int Built;         // rows those passes had to build rather than got handed back
+        public double GetMs;      // getting those rows' elements (the template and its bindings)
+        public double RowMs;      // measuring those rows
+        public double MeasureMs;  // the measure passes entire (the two above are inside it)
+        public double ArrangeMs;  // the arrangement that followed
+        public double PageMs;     // a page of older messages taken in by the view model
+        public double GcMs;       // time the GC had the process paused inside this frame
+        public double AllocMb;    // managed bytes this frame allocated
+        public int Rows;          // rows in the conversation at that point
+    }
+
+    internal async Task ScrollReportAsync(bool longHistory)
+    {
+        var lines = new List<string>();
+        void Save() => File.WriteAllLines(Path.Combine(Path.GetTempPath(), "wafluent-selftest.txt"), lines);
+
+        var idFile = Path.Combine(Path.GetTempPath(), "wafluent-test-chat.txt");
+        if (!File.Exists(idFile))
+        {
+            lines.Add($"no chat: {idFile} is missing (one line, the chat's id)");
+            Save();
+            return;
+        }
+        var id = File.ReadAllText(idFile).Trim();
+        for (var i = 0; i < 60 && ViewModel.ChatById(id) is null; i++) await Task.Delay(500);
+        if (ViewModel.ChatById(id) is not { } chat)
+        {
+            lines.Add("the chat isn't listed");
+            Save();
+            return;
+        }
+        ViewModel.SelectedChat = chat;
+        await Task.Delay(7000);
+
+        if (longHistory) await LoadHistoryAsync(chat, lines);
+
+        // Start from the end of the conversation, the way it is read.
+        MessagesScroller.ChangeView(null, MessagesScroller.ScrollableHeight, null, disableAnimation: true);
+        await Task.Delay(1200);
+
+        var rowsBefore = chat.Messages.Count;
+        var frames = new List<FrameSample>();
+        var prepared = 0;
+        void Prepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs e) => prepared++;
+        Messages.ElementPrepared += Prepared;
+
+        // The instruments, empty, from before the first frame that is counted.
+        ChatLayout.Passes = [];
+        ChatLayout.Profile = [];
+        ChatLayout.Told = [];
+        ViewModels.MainViewModel.PageLog = [];
+        var (decoded, hits, misses) = (PhotoCache.Decoded, PhotoCache.Hits, PhotoCache.Misses);
+
+        var passAt = 0;
+        var pageAt = 0;
+        long last = 0;
+        var paused = GC.GetTotalPauseDuration();
+        var allocated = GC.GetTotalAllocatedBytes();
+        EventHandler<object> read = (_, _) =>
+        {
+            var tick = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (last != 0)
+            {
+                var sample = new FrameSample { Ms = System.Diagnostics.Stopwatch.GetElapsedTime(last, tick).TotalMilliseconds, Prepared = prepared, Rows = chat.Messages.Count };
+                var pause = GC.GetTotalPauseDuration();
+                sample.GcMs = (pause - paused).TotalMilliseconds;
+                paused = pause;
+                var allocatedNow = GC.GetTotalAllocatedBytes();
+                sample.AllocMb = (allocatedNow - allocated) / 1048576.0;
+                allocated = allocatedNow;
+                var passes = ChatLayout.Passes!;
+                for (; passAt < passes.Count; passAt++)
+                {
+                    var pass = passes[passAt];
+                    sample.Passes++;
+                    sample.Arranged += pass.Rows;
+                    sample.Built += pass.Built;
+                    sample.GetMs += pass.GetMs;
+                    sample.RowMs += pass.RowMs;
+                    sample.MeasureMs += pass.MeasureMs;
+                    sample.ArrangeMs += pass.ArrangeMs;
+                }
+                var pages = ViewModels.MainViewModel.PageLog!;
+                for (; pageAt < pages.Count; pageAt++) sample.PageMs += pages[pageAt].TotalMs;
+                frames.Add(sample);
+            }
+            prepared = 0;
+            last = tick;
+        };
+        Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += read;
+        var scrollBegan = DateTime.UtcNow;
+
+        // Up a long way, back down a little, again: the way it is read when it stutters.
+        for (var cycle = 0; cycle < 3; cycle++)
+        {
+            for (var notch = 0; notch < 40; notch++)
+            {
+                SmoothScroll.Nudge(MessagesScroller, -110);
+                await Task.Delay(60);
+            }
+            for (var notch = 0; notch < 10; notch++)
+            {
+                SmoothScroll.Nudge(MessagesScroller, 110);
+                await Task.Delay(60);
+            }
+        }
+        await Task.Delay(1500);
+        Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= read;
+        Messages.ElementPrepared -= Prepared;
+        var scrolled = (DateTime.UtcNow - scrollBegan).TotalSeconds;
+
+        // ───────── The report ─────────
+
+        lines.Add($"mode {(longHistory ? "scroll-long" : "scroll-live")}; {Build()} build");
+        lines.Add($"{chat.Messages.Count} rows ({chat.Messages.Count(m => m.Kind != MessageKind.DateDivider)} messages), "
+                  + $"was {rowsBefore} when the scroll began; history complete: {chat.HistoryComplete}; "
+                  + $"{ViewModels.MainViewModel.PageLog!.Count} page(s) taken in while scrolling; "
+                  + $"{ChatLayout.Told!.Count} change(s) of the source told to the layout");
+
+        var times = frames.Select(f => f.Ms).OrderBy(x => x).ToList();
+        if (times.Count == 0)
+        {
+            lines.Add("no frames were recorded");
+            Save();
+            return;
+        }
+        lines.Add($"{frames.Count} frames over {scrolled:0.0} s: median {P(times, 0.5):0.0} ms, p90 {P(times, 0.90):0.0}, p95 {P(times, 0.95):0.0}, "
+                  + $"max {times[^1]:0}; over 16.7 ms: {frames.Count(f => f.Ms > 16.7)}, over 20: {frames.Count(f => f.Ms > 20)}, "
+                  + $"over 33: {frames.Count(f => f.Ms > 33)}, over 50: {frames.Count(f => f.Ms > 50)}");
+
+        // Where the time went. A frame is its measure pass, the arrange after it, and the rest;
+        // and inside the measure pass, the rows it had to build, the rows it measured, and the
+        // walk over the whole conversation that finds them.
+        void Breakdown(string what, List<FrameSample> set)
+        {
+            if (set.Count == 0) return;
+            var frame = set.Average(f => f.Ms);
+            var measure = set.Average(f => f.MeasureMs);
+            var get = set.Average(f => f.GetMs);
+            var row = set.Average(f => f.RowMs);
+            var arrange = set.Average(f => f.ArrangeMs);
+            var page = set.Average(f => f.PageMs);
+            var gc = set.Average(f => f.GcMs);
+            var rest = frame - measure - arrange - page - gc;
+            lines.Add($"  {what}: {set.Count} frames, mean {frame:0.0} ms = measure {measure:0.0} "
+                      + $"(building rows {get:0.0} + measuring rows {row:0.0} + the walk {Math.Max(0, measure - get - row):0.0}) "
+                      + $"+ arrange {arrange:0.0} + pages {page:0.0} + GC {gc:0.0} + the rest {rest:0.0}; "
+                      + $"allocated {set.Average(f => f.AllocMb):0.00} MB a frame");
+        }
+        Breakdown("every frame", frames);
+        Breakdown("over 20 ms", frames.Where(f => f.Ms > 20).ToList());
+        Breakdown("over 33 ms", frames.Where(f => f.Ms > 33).ToList());
+        Breakdown("over 50 ms", frames.Where(f => f.Ms > 50).ToList());
+
+        // How many rows a pass builds, and what the pass that builds the most costs.
+        var passes = ChatLayout.Passes!;
+        var builds = passes.Select(p => (double)p.Built).OrderBy(x => x).ToList();
+        if (builds.Count > 0)
+            lines.Add($"passes: {passes.Count}; rows built per pass: median {P(builds, 0.5)}, p95 {P(builds, 0.95)}, max {builds[^1]}; "
+                      + $"passes building over 8: {builds.Count(b => b > 8)}, over 20: {builds.Count(b => b > 20)}; "
+                      + $"rows arranged per pass: median {P(passes.Select(p => (double)p.Rows).OrderBy(x => x).ToList(), 0.5)}");
+        foreach (var f in frames.OrderByDescending(f => f.Built).Take(5))
+            lines.Add($"  biggest build: {f.Built} rows in {f.Passes} pass(es) of {f.Arranged} rows, frame {f.Ms:0.0} ms "
+                      + $"(get {f.GetMs:0.0} + row measure {f.RowMs:0.0} inside a {f.MeasureMs:0.0} ms measure, arrange {f.ArrangeMs:0.0})");
+
+        // The frames that were felt, with everything they spent it on.
+        lines.Add("slowest frames:");
+        foreach (var f in frames.OrderByDescending(f => f.Ms).Take(8))
+            lines.Add($"  {f.Ms,6:0.0} ms: {f.Passes} pass(es), {f.Built} rows built (of {f.Arranged} arranged), {f.Prepared} prepared; "
+                      + $"get {f.GetMs:0.0}, row measure {f.RowMs:0.0}, measure {f.MeasureMs:0.0}, arrange {f.ArrangeMs:0.0}, "
+                      + $"page {f.PageMs:0.0}, GC {f.GcMs:0.0}, allocated {f.AllocMb:0.00} MB, rows {f.Rows}");
+
+        // What a page of older messages costs to take in, section by section.
+        var pages = ViewModels.MainViewModel.PageLog!;
+        if (pages.Count > 0)
+        {
+            lines.Add($"pages taken in: {pages.Count}; mean total {pages.Average(p => p.TotalMs):0.0} ms "
+                      + $"(make {pages.Average(p => p.ConvertMs):0.0} + put in front {pages.Average(p => p.PrependMs):0.0} "
+                      + $"+ runs {pages.Average(p => p.RunsMs):0.0})");
+            foreach (var (rows, fresh, convert, prepend, runs, total) in pages)
+                lines.Add($"  page {rows} rows ({fresh} new): convert {convert:0.0} ms, prepend {prepend:0.0} ms, runs {runs:0.0} ms, total {total:0.0} ms");
+        }
+
+        // Rows that took real time to get or measure, by kind: what building one costs.
+        var rowsTaken = ChatLayout.Profile!.Where(p => !p.Kind.StartsWith('#')).ToList();
+        if (rowsTaken.Count > 0)
+            foreach (var group in rowsTaken.GroupBy(p => p.Kind).OrderByDescending(g => g.Sum(p => p.Get + p.Measure)).Take(10))
+                lines.Add($"  row {group.Key}: {group.Count()} over 0.5 ms; get {group.Average(p => p.Get):0.0} ms "
+                          + $"(max {group.Max(p => p.Get):0.0}), measure {group.Average(p => p.Measure):0.0} ms (max {group.Max(p => p.Measure):0.0})");
+
+        lines.Add($"pictures: {PhotoCache.Decoded - decoded} decoded, {PhotoCache.Hits - hits} taken from the cache, {PhotoCache.Misses - misses} asked for and not held");
+        Save();
+
+        // Put every instrument back, so the app runs as it does without any of this.
+        ChatLayout.Passes = null;
+        ChatLayout.Profile = null;
+        ChatLayout.Told = null;
+        ViewModels.MainViewModel.PageLog = null;
+    }
+
+    /// <summary>Which build wrote the report: the timings of one are not the timings of the other.</summary>
+    private static string Build() =>
+        typeof(MainWindow).Assembly.GetCustomAttributes(typeof(System.Diagnostics.DebuggableAttribute), false)
+            is [System.Diagnostics.DebuggableAttribute { IsJITOptimizerDisabled: false }] ? "optimized" : "Debug";
+
+    /// <summary>A quantile of an already sorted list.</summary>
+    private static double P(List<double> sorted, double at) =>
+        sorted.Count == 0 ? 0 : sorted[Math.Clamp((int)Math.Round(at * (sorted.Count - 1)), 0, sorted.Count - 1)];
+
+    /// <summary>
+    /// Loads the chat's history a page at a time, until it holds WAFLUENT_TEST_ROWS rows, the
+    /// phone has nothing older, or a minute has gone by. The point is the state a conversation is
+    /// in after scrolling up for a while: hundreds or thousands of rows behind the view.
+    /// </summary>
+    private async Task LoadHistoryAsync(Chat chat, List<string> lines)
+    {
+        var target = int.TryParse(Environment.GetEnvironmentVariable("WAFLUENT_TEST_ROWS"), out var want) ? want : 2000;
+        var deadline = DateTime.UtcNow.AddSeconds(60);
+        var stalled = 0;
+        var seen = chat.Messages.Count;
+        while (!chat.HistoryComplete && chat.Messages.Count < target && DateTime.UtcNow < deadline)
+        {
+            ViewModel.LoadOlder(chat, 300);
+            for (var i = 0; i < 60 && chat.LoadingOlder; i++) await Task.Delay(50);
+            await Task.Delay(100);
+            if (chat.Messages.Count == seen)
+            {
+                if (++stalled >= 10) break;   // the phone isn't answering, or there is nothing older
+            }
+            else
+            {
+                stalled = 0;
+                seen = chat.Messages.Count;
+            }
+        }
+        lines.Add($"history: {chat.Messages.Count} rows loaded before scrolling (asked for {target}; complete: {chat.HistoryComplete})");
+    }
+
+    /// <summary>The report for the mode the environment asks for, or nothing.</summary>
+    internal void StartScrollReportIfAsked()
+    {
+        var mode = Environment.GetEnvironmentVariable("WAFLUENT_SELFTEST");
+        if (mode is not ("scroll-live" or "scroll-long")) return;
+        Root.Loaded += async (_, _) => await ScrollReportAsync(mode == "scroll-long");
+    }
+}

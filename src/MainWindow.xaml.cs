@@ -127,6 +127,10 @@ public sealed partial class MainWindow : Window
         foreach (var scrolling in new FrameworkElement[] { MessagesScroller, ChatList, StarredList, CallsList, CallsPickList, StatusPanel, ChannelsScroll,
                                                             SettingsPanel, ContactInfoView, GalleryScroll })
             SmoothScroll.Attach(scrolling);
+        // The scroll report (MainWindow.SelfTest.cs): how a frame of the conversation spends its time
+        // while it's scrolled. Outside #if DEBUG on purpose — an optimized build's frames are the ones
+        // worth measuring, and DEBUG's are not.
+        StartScrollReportIfAsked();
 #if DEBUG
         // WAFLUENT_SELFTEST=scroll-stuck-live: on the linked account, the chat named in %TEMP%\wafluent-test-chat.txt is
         // scrolled up and down in quick bursts without a wheel (as many notches down as up, so it should end where it
@@ -218,55 +222,6 @@ public sealed partial class MainWindow : Window
                 lines.Add($"{frames} frames; {wrong} moved against the turn (worst {worst:0} px); the bubble ended {(ReferenceEquals(watched.Tag, message) ? $"{Top(watched) - start:0} px from where it began" : "recycled")}; "
                           + $"frames without it: {lost}; real wheel turns: {SmoothScroll.Wheels}; list shifts followed: {SmoothScroll.Shifts} ({SmoothScroll.Shifted:0} px)");
                 lines.AddRange(trace);
-                Save();
-            };
-        // WAFLUENT_SELFTEST=scroll-live: on the linked account, the chat named in %TEMP%\wafluent-test-chat.txt (the one
-        // with the most pictures) is scrolled up a long way without a wheel. Frame times go to the file, and for each
-        // slow frame what kinds of row were built in it: kinds and counts only, nothing of what's in them.
-        if (Environment.GetEnvironmentVariable("WAFLUENT_SELFTEST") == "scroll-live")
-            Root.Loaded += async (_, _) =>
-            {
-                var lines = new List<string>();
-                void Save() => File.WriteAllLines(Path.Combine(Path.GetTempPath(), "wafluent-selftest.txt"), lines);
-                var id = File.ReadAllText(Path.Combine(Path.GetTempPath(), "wafluent-test-chat.txt")).Trim();
-                for (var i = 0; i < 40 && ViewModel.ChatById(id) is null; i++) await Task.Delay(500);
-                if (ViewModel.ChatById(id) is not { } chat)
-                {
-                    lines.Add("the chat isn't listed");
-                    Save();
-                    return;
-                }
-                ViewModel.SelectedChat = chat;
-                await Task.Delay(7000);
-                lines.Add($"{chat.Messages.Count} rows loaded: " + string.Join(", ", chat.Messages.GroupBy(m => m.Kind).Select(g => $"{g.Key} {g.Count()}")));
-                var built = new List<string>();
-                Messages.ElementPrepared += (_, e) => built.Add((e.Element as FrameworkElement)?.Tag is Models.Message m ? m.Kind.ToString() : "?");
-                var slow = new List<string>();
-                var times = new List<double>();
-                long last = 0;
-                EventHandler<object> read = (_, _) =>
-                {
-                    var tick = System.Diagnostics.Stopwatch.GetTimestamp();
-                    if (last != 0)
-                    {
-                        var ms = System.Diagnostics.Stopwatch.GetElapsedTime(last, tick).TotalMilliseconds;
-                        times.Add(ms);
-                        if (ms > 20) slow.Add($"{ms:0} ms: {(built.Count == 0 ? "nothing built" : string.Join("+", built.GroupBy(k => k).Select(g => $"{g.Key}x{g.Count()}")))}");
-                    }
-                    built.Clear();
-                    last = tick;
-                };
-                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += read;
-                for (var notch = 0; notch < 60; notch++)
-                {
-                    SmoothScroll.Nudge(MessagesScroller, -110);
-                    await Task.Delay(60);
-                }
-                await Task.Delay(1500);
-                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= read;
-                lines.Add($"{times.Count} frames; over 20 ms: {times.Count(t => t > 20)}, over 33 ms: {times.Count(t => t > 33)}, over 50 ms: {times.Count(t => t > 50)}, longest {times.DefaultIfEmpty().Max():0} ms; real wheel turns: {SmoothScroll.Wheels}");
-                lines.AddRange(slow.GroupBy(x => x[(x.IndexOf(':') + 2)..]).OrderByDescending(g => g.Count())
-                    .Select(g => $"slow with {g.Key}: {g.Count()} frames, {g.Average(x => double.Parse(x[..x.IndexOf(' ')])):0} ms on average"));
                 Save();
             };
         // WAFLUENT_SELFTEST=settings / profile: that page.

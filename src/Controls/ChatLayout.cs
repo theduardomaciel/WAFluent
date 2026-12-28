@@ -85,6 +85,19 @@ public sealed partial class ChatLayout : VirtualizingLayout
     /// <summary>Set by the self-test: every row that took time to get or measure (kind, ms, ms).</summary>
     internal static List<(string Kind, double Get, double Measure)>? Profile;
 
+    /// <summary>
+    /// Set by the self-test: every pass, with the rows it arranged, how many of those it had to
+    /// build (the rest it was handed already built), what getting and measuring those rows cost,
+    /// and what the pass itself cost — measure then the arrange that follows it.
+    /// </summary>
+    internal static List<(int Rows, int Built, double GetMs, double RowMs, double MeasureMs, double ArrangeMs)>? Passes;
+
+    /// <summary>The elements handed out last pass, so a pass can tell a row it built from a row it got back.</summary>
+    private readonly HashSet<UIElement> _previous = new();
+
+    /// <summary>Which entry of <see cref="Passes"/> the arrange now running belongs to.</summary>
+    private int _passIndex = -1;
+
     /// <summary>Set by the self-test: every change of the source, as the layout was told of it.</summary>
     internal static List<string>? Told;
 
@@ -119,6 +132,8 @@ public sealed partial class ChatLayout : VirtualizingLayout
         var y = 0.0;
         object? above = null;
         var replant = false;
+        var built = 0;                  // rows this pass had to build rather than got handed back
+        double getMs = 0, rowMs = 0;    // what getting and measuring those rows cost (the self-test reads it)
         for (var i = 0; i < count; i++)
         {
             // The row's message, read once a pass: the gap above it, the element it may have been
@@ -132,9 +147,10 @@ public sealed partial class ChatLayout : VirtualizingLayout
             var height = double.IsNaN(before) ? estimate : before;
             if ((y + height >= window.Y && y <= window.Y + window.Height) || i == anchor)
             {
-                var began = System.Diagnostics.Stopwatch.GetTimestamp();
+                var ticking = Passes is not null || Profile is not null;   // the self-test's stopwatches
+                var began = ticking ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 var element = context.GetOrCreateElementAt(i);
-                var made = System.Diagnostics.Stopwatch.GetTimestamp();
+                var made = ticking ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 // A message replaced in place (a vote, an edit, a finished download) still has
                 // the old message's element: the layout, not the repeater, has to swap it.
                 // (Message rows carry their message in Tag; the repeater leaves DataContext unset.)
@@ -143,13 +159,18 @@ public sealed partial class ChatLayout : VirtualizingLayout
                     context.RecycleElement(element);
                     element = context.GetOrCreateElementAt(i);
                     replant = true;
+                    built++;
                 }
+                else if (!_previous.Contains(element)) built++;
                 element.Measure(new Size(width, double.PositiveInfinity));
-                // What building a row costs, by kind (the self-test reads it): getting the element, and measuring it.
-                if (Profile is { } profile)
+                // What a row costs, by kind (the self-test reads it): getting the element, and measuring it.
+                if (ticking)
                 {
                     var (get, measure) = (System.Diagnostics.Stopwatch.GetElapsedTime(began, made).TotalMilliseconds, System.Diagnostics.Stopwatch.GetElapsedTime(made).TotalMilliseconds);
-                    if (get + measure > 0.5) profile.Add(((item as Models.Message)?.Kind.ToString() ?? "?", get, measure));
+                    getMs += get;
+                    rowMs += measure;
+                    if (Profile is { } profile && get + measure > 0.5)
+                        profile.Add(((item as Models.Message)?.Kind.ToString() ?? "?", get, measure));
                 }
                 height = element.DesiredSize.Height;
                 Remember(i, height);
@@ -177,6 +198,17 @@ public sealed partial class ChatLayout : VirtualizingLayout
         // This pass's rows are now the ones to compare against; the list it replaced is emptied
         // at the top of the next pass.
         (_arranged, _arranging) = (arranging, _arranged);
+        var measureMs = System.Diagnostics.Stopwatch.GetElapsedTime(passBegan).TotalMilliseconds;
+
+        // What this pass cost, and how many rows of it had to be built; the arrange that follows
+        // fills in its own half (the self-test reads it).
+        if (Passes is { } passes)
+        {
+            passes.Add((_arranged.Count, built, getMs, rowMs, measureMs, 0));
+            _passIndex = passes.Count - 1;
+        }
+        _previous.Clear();
+        foreach (var (element, _, _) in _arranged) _previous.Add(element);
 
         // A message replaced in place (a vote, a download finishing) gets a fresh element here,
         // and a row that changed height needs placing again; if the list's size didn't change,
@@ -186,7 +218,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
         if (replant && _arranged.Count > 0 && VisualTreeHelper.GetParent(_arranged[0].Item1) is ItemsRepeater repeater)
             repeater.InvalidateArrange();
 
-        Profile?.Add(("#measure pass", System.Diagnostics.Stopwatch.GetElapsedTime(passBegan).TotalMilliseconds, _arranged.Count));
+        Profile?.Add(("#measure pass", measureMs, _arranged.Count));
         return new Size(width, Math.Max(0, y));
     }
 
@@ -195,7 +227,14 @@ public sealed partial class ChatLayout : VirtualizingLayout
         var began = System.Diagnostics.Stopwatch.GetTimestamp();
         foreach (var (element, top, height) in _arranged)
             element.Arrange(new Rect(0, top, finalSize.Width, height));
-        Profile?.Add(("#arrange pass", System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds, _arranged.Count));
+        var ms = System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds;
+        Profile?.Add(("#arrange pass", ms, _arranged.Count));
+        if (Passes is { } passes && _passIndex >= 0 && _passIndex < passes.Count)
+        {
+            var pass = passes[_passIndex];
+            passes[_passIndex] = (pass.Rows, pass.Built, pass.GetMs, pass.RowMs, pass.MeasureMs, ms);
+        }
+        _passIndex = -1;
         return finalSize;
     }
 
