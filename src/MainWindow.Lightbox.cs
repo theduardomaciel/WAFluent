@@ -34,6 +34,11 @@ public sealed partial class MainWindow
     private double _viewerPanX, _viewerPanY;   // and the offsets it began at
     private bool _viewerPanned;                // this gesture moved the picture, so it is not a click
     private DispatcherTimer? _viewerZooming;   // a zoom gliding into place, so a new one takes over
+    private bool _viewerFlying;                // the opening flight is up, and a zoom belongs to it
+    private Visual? _viewerFlightVisual;       // the picture in flight, the window it shows through,
+    private CompositionRoundedRectangleGeometry? _viewerFlightClip;
+    private Rect _viewerFlightFull;            // and the rect it has in the viewer before any zoom
+    private int _viewerSpring;                 // which run of the flight's spring is the current one
 
     // ───────────── Open / close ─────────────
 
@@ -72,6 +77,7 @@ public sealed partial class MainWindow
         if (Lightbox.Visibility != Visibility.Visible || _viewerClosing) return;
         _viewerClosing = true;
         _viewerFlight++;
+        _viewerFlying = false;   // the flight home is the one to follow from here
         SetChrome(visible: false);
 
         // An animated sticker's frames are not what flies back: take them off here, while the
@@ -108,6 +114,9 @@ public sealed partial class MainWindow
         _viewerSource = null;
         _viewerPanning = false;
         _viewerPanned = false;
+        _viewerFlying = false;
+        _viewerFlightVisual = null;
+        _viewerFlightClip = null;
         StopGlide();
         _viewerClosing = false;
     }
@@ -134,6 +143,7 @@ public sealed partial class MainWindow
         _viewerBitmap = bitmap;
         LightboxImage.Source = bitmap;
         StopGlide();
+        _viewerFlying = false;   // whatever was in the air is not this picture
         // Back to its own size first: with zooming off below, the factor could not be put back.
         LightboxScroller.ChangeView(0, 0, 1, disableAnimation: true);   // every picture opens at its own size
         // A sticker is shown as it arrives, small and moving: nothing here zooms it (its frames are
@@ -224,6 +234,43 @@ public sealed partial class MainWindow
     private static Pose FullPose(Rect full) =>
         new(1, Vector3.Zero, Vector2.Zero, new((float)full.Width, (float)full.Height), CornerRadius);
 
+    /// <summary>
+    /// What the flight has to become for what the viewer is showing. FlyImage is laid out at the rect
+    /// the picture has in the viewer before any zoom — the same picture at the same size — so the
+    /// flight needs only the viewer's zoom, the place the viewer draws the picture at (centred while
+    /// it still fits, moved by the view's offsets once it doesn't) and the window it shows it
+    /// through. With no zoom this is <see cref="FullPose"/> exactly, which is where every flight
+    /// used to end.
+    /// </summary>
+    private Pose ViewerPose(Rect full, double zoom, double offsetX, double offsetY)
+    {
+        zoom = Math.Max(1, zoom);
+        var viewportWidth = LightboxScroller.ViewportWidth;
+        var viewportHeight = LightboxScroller.ViewportHeight;
+        var width = full.Width * zoom;
+        var height = full.Height * zoom;
+        // Where the picture's own top-left corner sits on screen, the way the viewer draws it.
+        var left = width <= viewportWidth ? (viewportWidth - width) / 2 : -offsetX;
+        var top = height <= viewportHeight ? (viewportHeight - height) / 2 : -offsetY;
+        // The viewer's window brought back through the zoom: all of the picture while it fits.
+        var clipLeft = Math.Clamp(-left / zoom, 0, full.Width);
+        var clipTop = Math.Clamp(-top / zoom, 0, full.Height);
+        var clipRight = Math.Clamp((viewportWidth - left) / zoom, 0, full.Width);
+        var clipBottom = Math.Clamp((viewportHeight - top) / zoom, 0, full.Height);
+        var whole = clipRight - clipLeft >= full.Width - 0.5 && clipBottom - clipTop >= full.Height - 0.5;
+        return new Pose(
+            (float)zoom,
+            // The scale is about the picture's centre, so the translation is where the viewer puts the
+            // picture, less where it sits at its own size, less what the scale alone does to it.
+            new Vector3((float)(left - full.X + (zoom - 1) * full.Width / 2),
+                        (float)(top - full.Y + (zoom - 1) * full.Height / 2), 0),
+            new Vector2((float)clipLeft, (float)clipTop),
+            new Vector2((float)(clipRight - clipLeft), (float)(clipBottom - clipTop)),
+            // A window that is the whole picture keeps the rounded corners; one that crops it is the
+            // viewer's edge, which has none.
+            whole ? CornerRadius : 0f);
+    }
+
     /// <summary>Springs the picture out of its bubble into the viewer.</summary>
     private void FlyIn(FrameworkElement from, BitmapImage bitmap)
     {
@@ -239,21 +286,65 @@ public sealed partial class MainWindow
         var cropped = _viewerItems[_viewerIndex].Kind == MessageKind.Image;
         var (visual, clip) = StartFlight(bitmap, full, BubblePose(bubble, full, cropped));
         from.Opacity = 0;   // the picture has "left" its bubble
+        _viewerFlying = true;
+        _viewerFlightVisual = visual;
+        _viewerFlightClip = clip;
+        _viewerFlightFull = full;   // the rect the picture has in the viewer before any zoom
+        FlyOut();
+    }
 
-        var compositor = visual.Compositor;
+    /// <summary>
+    /// Sends the picture from where it is to what the viewer is showing: its own size and place when
+    /// nothing has been zoomed, and the zoom, the place and the window it has once the wheel, a
+    /// double-click or a drag has moved it. Starting the spring again while the picture is in the
+    /// air is how a zoom during the expansion is followed rather than waited out — a spring begins
+    /// from the value it is already at, so the expansion and the zoom read as one movement.
+    /// </summary>
+    private void FlyOut() => FlyOut(ViewerPose(_viewerFlightFull, LightboxScroller.ZoomFactor,
+        LightboxScroller.HorizontalOffset, LightboxScroller.VerticalOffset));
+
+    private void FlyOut(Pose pose)
+    {
+        if (_viewerFlightVisual is not { } visual || _viewerFlightClip is not { } clip) return;
+        var spring = ++_viewerSpring;
         var flight = _viewerFlight;
-        var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
-        AnimateTo(visual, clip, FullPose(full), spring: true);
+        var batch = visual.Compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        AnimateTo(visual, clip, pose, spring: true);
         batch.End();
         batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
-            if (flight != _viewerFlight || _viewerClosing) return;
-            Land();                             // hand over to the zoomable picture
-            FlyImage.Visibility = Visibility.Collapsed;
-            // The bubble stays empty while its picture is out; FinishClose puts it back.
-            // A sticker's frames take over only now, with its still where the flight landed.
-            PlayStickerFrames(_viewerItems[_viewerIndex], bitmap);
+            // A zoom that came after this run began has restarted the spring, and the last run is
+            // the one that lands: arriving here would hand over part-way through the zoom.
+            if (spring != _viewerSpring || flight != _viewerFlight || _viewerClosing) return;
+            Arrive();
         });
+    }
+
+    /// <summary>
+    /// A zoom just given to the viewer, which the picture in the air follows. The numbers come from
+    /// the call rather than from the viewer: ChangeView puts them in force at the next layout, and a
+    /// flight sent to where the viewer still is would land a step behind the picture on show.
+    /// </summary>
+    private void RetargetFlight(double zoom, double offsetX, double offsetY)
+    {
+        if (!_viewerFlying || _viewerClosing) return;
+        FlyOut(ViewerPose(_viewerFlightFull, zoom, offsetX, offsetY));
+    }
+
+    /// <summary>
+    /// The picture has got where the viewer is showing it: the picture in the viewer takes over, on
+    /// the frame the flight stopped at — the same zoom, the same place, the same window.
+    /// </summary>
+    private void Arrive()
+    {
+        _viewerFlying = false;
+        _viewerFlightVisual = null;
+        _viewerFlightClip = null;
+        Land();                                 // hand over to the zoomable picture
+        FlyImage.Visibility = Visibility.Collapsed;
+        // The bubble stays empty while its picture is out; FinishClose puts it back.
+        // A sticker's frames take over only now, with its still where the flight landed.
+        if (_viewerBitmap is { } bitmap && _viewerItems.Count > 0) PlayStickerFrames(_viewerItems[_viewerIndex], bitmap);
     }
 
     /// <summary>The reverse: the picture shrinks back into its bubble, cropping as it goes.</summary>
@@ -460,15 +551,28 @@ public sealed partial class MainWindow
     /// A wheel notch lands where it was told: the picture is at the zoom the notch asked for, around
     /// the pointer, at once. What the eye is following here is the notch, not the picture.
     /// </summary>
-    private void ZoomAt(Point at, double factor)
+    private void ZoomAt(Point at, double factor) => JumpTo(at, LightboxScroller.ZoomFactor * factor);
+
+    /// <summary>The zoom there at once, held around <paramref name="at"/>: a flight in the air takes it along.</summary>
+    private void JumpTo(Point at, double to)
     {
         var from = LightboxScroller.ZoomFactor;
-        var to = Math.Clamp(from * factor, LightboxScroller.MinZoomFactor, LightboxScroller.MaxZoomFactor);
+        to = Math.Clamp(to, LightboxScroller.MinZoomFactor, LightboxScroller.MaxZoomFactor);
         if (Math.Abs(to - from) < 0.001) return;
         StopGlide();
         var (x, y) = Held(LightboxScroller.HorizontalOffset, LightboxScroller.VerticalOffset, from, at, to);
+        (x, y) = Reachable(to, x, y);
         ZoomTo(x, y, to);
+        RetargetFlight(to, x, y);
     }
+
+    /// <summary>
+    /// The offsets the viewer can be at for a zoom: what it does with anything past the edges of a
+    /// picture that has been made bigger. The flight is sent to these, not to what was asked for.
+    /// </summary>
+    private (double X, double Y) Reachable(double zoom, double x, double y) => (
+        Math.Clamp(x, 0, Math.Max(0, LightboxImage.ActualWidth * zoom - LightboxScroller.ViewportWidth)),
+        Math.Clamp(y, 0, Math.Max(0, LightboxImage.ActualHeight * zoom - LightboxScroller.ViewportHeight)));
 
     /// <summary>The view put there at once, with no animation of the viewer's own.</summary>
     private void ZoomTo(double x, double y, double? factor) =>
@@ -499,6 +603,13 @@ public sealed partial class MainWindow
     /// </summary>
     private void GlideTo(Point at, double to)
     {
+        if (_viewerFlying)
+        {
+            // The flight is the animation here: its spring is started again from where the picture
+            // is and eases into the zoom itself, so a glide of the viewer's own would fight it.
+            JumpTo(at, to);
+            return;
+        }
         StopGlide();
         var from = LightboxScroller.ZoomFactor;
         to = Math.Clamp(to, LightboxScroller.MinZoomFactor, LightboxScroller.MaxZoomFactor);
@@ -589,7 +700,9 @@ public sealed partial class MainWindow
             LightboxScroller.CapturePointer(e.Pointer);
         }
         // The picture follows the hand: dragging it right brings in what was off to the left.
-        ZoomTo(_viewerPanX - dx, _viewerPanY - dy, null);
+        var (x, y) = Reachable(LightboxScroller.ZoomFactor, _viewerPanX - dx, _viewerPanY - dy);
+        ZoomTo(x, y, null);
+        RetargetFlight(LightboxScroller.ZoomFactor, x, y);
     }
 
     private void LightboxScroller_Released(object sender, PointerRoutedEventArgs e)
