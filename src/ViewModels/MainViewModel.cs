@@ -838,7 +838,11 @@ public sealed partial class MainViewModel : Observable
                     || Math.Abs(head.UnixTs - last.UnixTs) > 90) break;
                 end++;
             }
-            var items = list.Skip(i).Take(end - i + 1).SelectMany(Items).ToList();
+            // The grouping's items, by index: `Skip(i)` walked the chat from its first message for
+            // every album in it, so a scan of a long conversation was quadratic in its length and
+            // allocated an enumerator per album — and this scan runs on every page that scrolls in.
+            var items = new List<Message>(end - i + 2);
+            for (var k = i; k <= end; k++) items.AddRange(Items(list[k]));
             if (items.Count < 2)
             {
                 if (first.Kind == MessageKind.Album) list[i] = items[0];   // down to one: a normal bubble
@@ -896,7 +900,11 @@ public sealed partial class MainViewModel : Observable
                 if (head.IsOutgoing != last.IsOutgoing || head.SenderName != last.SenderName) break;
                 end++;
             }
-            var items = list.Skip(i).Take(end - i + 1).SelectMany(Items).ToList();
+            // The grouping's items, by index: `Skip(i)` walked the chat from its first message for
+            // every album in it, so a scan of a long conversation was quadratic in its length and
+            // allocated an enumerator per album — and this scan runs on every page that scrolls in.
+            var items = new List<Message>(end - i + 2);
+            for (var k = i; k <= end; k++) items.AddRange(Items(list[k]));
             if (items.Count < 2)
             {
                 if (list[i].IsStickerPair) list[i] = items[0];   // down to one: a normal sticker
