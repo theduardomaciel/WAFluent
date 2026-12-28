@@ -48,17 +48,27 @@ public sealed partial class MainWindow
         // The still is the cell's own picture only when the cell has none of the sender's: with
         // one, the cell shows that, and the flight would start and end on a picture it doesn't hold.
         _videoStill = string.IsNullOrEmpty(m.Thumb) ? VideoPoster.Cached(path) : null;
-        var player = new MediaPlayer
+        // The player a hover warmed up (Helpers/VideoPreload.cs) when there is one: opening takes
+        // about half a second, longer than the flight, so this is what makes the video ready by the
+        // time the picture lands. It comes paused, at its start, with its first frame decoded.
+        var player = VideoPreload.Take(path, out var opened);
+        if (player is null)
         {
-            Source = MediaSource.CreateFromUri(new Uri(path)),
-            IsLoopingEnabled = m.IsGif,
-            IsMuted = m.IsGif,
-            // A still starts the video where the still is (frame zero): it runs from the handover.
-            AutoPlay = _videoStill is null,
-            Volume = VideoVolume.Value / 100,
-        };
-        player.MediaOpened += (_, _) => DispatcherQueue.TryEnqueue(VideoOpened);
+            player = new MediaPlayer
+            {
+                Source = MediaSource.CreateFromUri(new Uri(path)),
+                // A still starts the video where the still is (frame zero): it runs from the handover.
+                AutoPlay = _videoStill is null,
+            };
+        }
+        // A warmed player may be ready already, in which case its MediaOpened has been and gone; one
+        // still opening will raise it, and so is listened to like any other.
+        var ready = opened || player.PlaybackSession is { NaturalVideoWidth: > 0, NaturalVideoHeight: > 0 };
+        if (!ready) player.MediaOpened += (_, _) => DispatcherQueue.TryEnqueue(VideoOpened);
         player.MediaFailed += (_, _) => DispatcherQueue.TryEnqueue(VideoOpened);
+        player.IsLoopingEnabled = m.IsGif;
+        player.IsMuted = m.IsGif;
+        player.Volume = VideoVolume.Value / 100;
         player.PlaybackSession.PlaybackStateChanged += (_, _) => DispatcherQueue.TryEnqueue(UpdateVideoBar);
         VideoPlayer.SetMediaPlayer(player);
         VideoBar.Visibility = m.IsGif ? Visibility.Collapsed : Visibility.Visible;
@@ -69,6 +79,8 @@ public sealed partial class MainWindow
         // lets the picture in the cell start flying at the click instead of after a black beat.
         Settle(VideoFrame, false);
         Settle(VideoFlyImage, false);
+        VideoPlayer.Visibility = Visibility.Visible;
+        VideoFrame.IsHitTestVisible = false;   // nothing to press until the picture has landed
         VideoViewer.Visibility = Visibility.Visible;
         // Measured now, so the box (and the flight that lands on it) is worked out from the size it
         // will really have: the viewer was hidden until this line, and a hidden element measures
@@ -78,6 +90,8 @@ public sealed partial class MainWindow
         else FitVideo(m.MediaWidth, m.MediaHeight);
         VideoScrim.Opacity = 1;
         if (_videoStill is not null && from is { IsLoaded: true } cell && IsOnScreen(cell)) FlyStillOut(cell);
+        // A player that was ready before the click has no MediaOpened left to raise.
+        if (ready) DispatcherQueue.TryEnqueue(VideoOpened);
         _videoTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         _videoTimer.Tick -= VideoTimer_Tick;
         _videoTimer.Tick += VideoTimer_Tick;
@@ -87,8 +101,13 @@ public sealed partial class MainWindow
 
     private void VideoOpened()
     {
-        if (VideoViewer.Visibility != Visibility.Visible || _videoClosing) return;
+        // Once, whether it opened or failed (a failure still shows the bar, and the still stays).
+        if (VideoViewer.Visibility != Visibility.Visible || _videoClosing || _videoOpened) return;
         _videoOpened = true;
+        // It plays behind the still from here, so by the time the picture arrives the video is
+        // already running — waiting for the still to land before starting it was a pause the user
+        // heard as well as saw.
+        Play();
         if (_videoStill is null)
         {
             // No picture to fly (a video Windows can't take a frame from, or a cell that has no
@@ -96,6 +115,7 @@ public sealed partial class MainWindow
             FitVideo();
             VideoViewer.UpdateLayout();
             Settle(VideoFrame, true);
+            VideoFrame.IsHitTestVisible = true;
             _videoShown = true;
             if (_videoSource is { IsLoaded: true } from && IsOnScreen(from)) FlyVideo(from, opening: true);
             else PopVideo(opening: true);
@@ -107,10 +127,10 @@ public sealed partial class MainWindow
         {
             _videoShown = true;   // nowhere to fly from: it just comes up, as it did before
             VideoBar.Opacity = 1;
-            Play();
+            VideoFrame.IsHitTestVisible = true;
             PopVideo(opening: true);
         }
-        else if (_videoLanded) HandOver();
+        else if (_videoLanded) Reveal();
     }
 
     private void CloseVideo()
@@ -141,7 +161,9 @@ public sealed partial class MainWindow
         Settle(VideoFlyImage, false);
         VideoFlyImage.Source = null;
         VideoFlyImage.Visibility = Visibility.Collapsed;
-        VideoFrame.Visibility = Visibility.Visible;
+        VideoPlayer.Visibility = Visibility.Visible;
+        VideoBar.Opacity = 1;
+        VideoFrame.IsHitTestVisible = true;
         Settle(VideoFrame, false);
         if (_videoSource is not null) _videoSource.Opacity = 1;
         _videoSource = null;
@@ -220,7 +242,9 @@ public sealed partial class MainWindow
     // lands on the cell it belongs to rather than on some frame minutes away from it. The player
     // is on the screen only while it is the picture: a frame it has presented is not something an
     // ancestor's opacity takes away, so it is taken out of the tree for both flights and put back
-    // when the still lands, with its first frame (the still's own) ready under it.
+    // under the still when the picture arrives. Its bar is not the player's: it is drawn over the
+    // still, so the video can be paused, seeked and made full screen the moment the flight ends,
+    // without waiting for the player to open.
 
     /// <summary>The cell's picture springs out of the cell and lands on the box the video opens into.</summary>
     private void FlyStillOut(FrameworkElement cell)
@@ -237,7 +261,7 @@ public sealed partial class MainWindow
         }
         _videoFlying = true;
         _videoLanded = false;
-        VideoFrame.Visibility = Visibility.Collapsed;   // it comes back when the still lands
+        VideoPlayer.Visibility = Visibility.Collapsed;   // it comes back when the still lands
 
         var flight = ++_videoFlight;
         var (visual, clip) = StillFlight(still, canvas, BubblePose(BoundsIn(cell, VideoViewer), canvas, cropped: true, corner: CornerOf(cell)));
@@ -249,9 +273,7 @@ public sealed partial class MainWindow
         batch.End();
         batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
-            if (flight != _videoFlight || _videoClosing) return;
-            _videoLanded = true;
-            if (_videoOpened) HandOver();
+            if (flight == _videoFlight) HandOver();
         });
     }
 
@@ -277,7 +299,9 @@ public sealed partial class MainWindow
         // picture shrinking beneath it, so only a close before it started ever looked right. The
         // still is the picture the cell holds, and it takes the video's place where the flight
         // begins; its first frame is the video's own, so it is usually the same picture as well.
-        VideoFrame.Visibility = Visibility.Collapsed;
+        VideoPlayer.Visibility = Visibility.Collapsed;   // the video's surface goes with it
+        VideoBar.Opacity = 0;
+        VideoFrame.IsHitTestVisible = false;
 
         // A still that has landed starts this one from the box; one still on its way out of the
         // cell keeps its place and goes home from there, so closing mid-flight doesn't jump.
@@ -328,14 +352,27 @@ public sealed partial class MainWindow
         return (visual, clip);
     }
 
-    /// <summary>The still has landed and the video has a frame: the video comes in under it.</summary>
+    /// <summary>
+    /// The still has landed. The bar comes up over it at once — the picture it is drawn on is the
+    /// video's own first frame, so there is nothing to wait for — and the video replaces it behind
+    /// as soon as it has a frame, which may be sooner or later than this.
+    /// </summary>
     private void HandOver()
+    {
+        if (_videoClosing) return;
+        _videoLanded = true;
+        Settle(VideoFrame, true);
+        VideoBar.Opacity = 1;
+        VideoFrame.IsHitTestVisible = true;   // pause, seek, full screen: from here on
+        if (_videoOpened) Reveal();
+    }
+
+    /// <summary>The video takes over the picture the still was standing in for.</summary>
+    private void Reveal()
     {
         if (_videoShown || _videoClosing) return;
         _videoShown = true;
-        VideoFrame.Visibility = Visibility.Visible;
-        Settle(VideoFrame, true);   // directly under the still, which covers the same box
-        VideoBar.Opacity = 1;
+        VideoPlayer.Visibility = Visibility.Visible;   // under the still, which covers the same box
         Play();
         FadeTo(VideoFlyImage, 0);   // so only the still fades, and the video is what's left
     }

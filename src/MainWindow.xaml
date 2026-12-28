@@ -724,7 +724,8 @@
                                                          Tag="{x:Bind}" Tapped="Quote_Tapped" helpers:HandCursor.On="True" />
                                     <!-- Click: download (first time), then play in the video viewer. -->
                                     <Grid Height="{x:Bind MediaHeight}" CornerRadius="{x:Bind VideoCorners}"
-                                          Background="#FF202020" Tag="{x:Bind}" Tapped="Video_Tapped" helpers:HandCursor.On="True"
+                                          Background="#FF202020" Tag="{x:Bind}" Tapped="Video_Tapped"
+                                          PointerEntered="Video_PointerEntered" helpers:HandCursor.On="True"
                                           CanDrag="True" DragStarting="Media_DragStarting">
                                         <Border>
                                             <Border.Background>
@@ -3059,6 +3060,13 @@
                     <ScalarTransition Duration="0:0:0.22" />
                 </Border.OpacityTransition>
             </Border>
+            <!-- The picture in flight between its cell and the viewer (MainWindow.Video.cs): it is
+                 there at the click, and it is the picture the cell holds, so it is what moves —
+                 under the video's box and under its bar, which is why it sits here and not on top.
+                 The player itself is only in the tree while it is the picture. -->
+            <Canvas IsHitTestVisible="False">
+                <Image x:Name="VideoFlyImage" Stretch="Fill" Visibility="Collapsed" Opacity="0" />
+            </Canvas>
             <Grid x:Name="VideoFrame" HorizontalAlignment="Center" VerticalAlignment="Center" Tapped="VideoFrame_Tapped"
                   DoubleTapped="VideoFrame_DoubleTapped">
                 <MediaPlayerElement x:Name="VideoPlayer" AreTransportControlsEnabled="False" AutoPlay="True" Stretch="Uniform"
@@ -3099,12 +3107,6 @@
                     </Grid>
                 </Grid>
             </Grid>
-            <!-- The picture in flight between its cell and the viewer (MainWindow.Video.cs): the
-                 player takes a moment to open, and the frame it stops on is not the picture the cell
-                 holds, so the still is what moves. Above the video, under the close button. -->
-            <Canvas IsHitTestVisible="False">
-                <Image x:Name="VideoFlyImage" Stretch="Fill" Visibility="Collapsed" Opacity="0" />
-            </Canvas>
             <Button x:Name="VideoCloseButton" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="12" Style="{StaticResource IconButtonStyle}"
                     Click="VideoClose_Click" ToolTipService.ToolTip="{x:Bind helpers:Loc.T('text.closeEsc')}" AutomationProperties.Name="{x:Bind helpers:Loc.T('text.closeVideo')}">
                 <FontIcon Glyph="&#xE711;" />
