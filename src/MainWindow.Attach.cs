@@ -514,7 +514,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(ContactsSend, Helpers.Loc.T("text.sendContacts"));
         var sample = _core is null;   // --sample: no numbers, but the list still shows
         _meRow = ViewModel.SelfPhone.Length > 0
-            ? new ContactRow { Name = ViewModel.SelfName.Length > 0 ? ViewModel.SelfName : "You", Phone = ViewModel.SelfPhone, AvatarPath = ViewModel.SelfAvatarPath }
+            ? new ContactRow { Name = ViewModel.SelfName.Length > 0 ? ViewModel.SelfName : Helpers.Loc.T("text.you"), Phone = ViewModel.SelfPhone, AvatarPath = ViewModel.SelfAvatarPath }
             : null;
         _contacts = ViewModel.ForwardTargets()
             .Where(c => !c.IsGroup && (sample || ContactPhone(c).Length > 0))
@@ -544,7 +544,7 @@ public sealed partial class MainWindow
             || r.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase)
             || (digits.Length > 0 && r.Phone.Contains(digits));
         var groups = new List<ContactGroup>();
-        if (_meRow is not null && Matches(_meRow)) groups.Add(new ContactGroup("You", [_meRow]));
+        if (_meRow is not null && Matches(_meRow)) groups.Add(new ContactGroup(Helpers.Loc.T("text.you"), [_meRow]));
         var others = _contacts.Where(Matches).ToList();
         if (others.Count > 0) groups.Add(new ContactGroup(_forwarding is null ? Helpers.Loc.T("text.contacts") : Helpers.Loc.T("text.recentChats"), others));
         ContactList.ItemsSource = new Microsoft.UI.Xaml.Data.CollectionViewSource { IsSourceGrouped = true, Source = groups }.View;

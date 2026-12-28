@@ -1096,7 +1096,7 @@ impl Store {
         rows.into_iter()
             .map(|(from_me, sender, push_name, ts, kind, text, file_name, extra)| {
                 let who = if from_me {
-                    "You".to_string()
+                    crate::extract::SELF.to_string()
                 } else if sender.is_empty() {
                     self.person_name(chat_id, "")
                 } else {
@@ -2530,7 +2530,7 @@ impl Store {
         let mut mine = Vec::new();
         for (voter, options) in rows {
             let chosen: Vec<String> = serde_json::from_str(&options).unwrap_or_default();
-            let name = if voter == "me" || self.is_me(&voter) { "You".to_string() } else { self.person_label(&voter, "") };
+            let name = if voter == "me" || self.is_me(&voter) { crate::extract::SELF.to_string() } else { self.person_label(&voter, "") };
             if voter == "me" || self.is_me(&voter) {
                 mine = chosen.clone();
             }
@@ -3188,7 +3188,7 @@ mod tests {
         assert_eq!(lines.len(), 2);
         let notice = lines.iter().find(|l| l.preview.kind == "system").expect("the notice's line");
         assert!(notice.preview.notice.is_some(), "the export carries the sentence to word");
-        assert_eq!(notice.who, "You");
+        assert_eq!(notice.who, crate::extract::SELF, "you are the sentinel, not an English word");
         let media = lines.iter().find(|l| l.preview.kind == "image").expect("the photo's line");
         assert_eq!((media.preview.text.as_str(), media.preview.label), ("The waterfall", false));
     }

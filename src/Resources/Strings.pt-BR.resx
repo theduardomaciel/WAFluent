@@ -154,6 +154,9 @@
   <data name="text.addBlockedContact" xml:space="preserve">
     <value>Adicionar contato bloqueado</value>
   </data>
+  <data name="text.addDescription" xml:space="preserve">
+    <value>Adicionar descrição…</value>
+  </data>
   <data name="text.addFavourite" xml:space="preserve">
     <value>Adicionar favorito</value>
   </data>
@@ -352,6 +355,15 @@
   <data name="text.contact" xml:space="preserve">
     <value>Contato</value>
   </data>
+  <data name="text.contactAndOneOther" xml:space="preserve">
+    <value>{0} e mais 1 contato</value>
+  </data>
+  <data name="text.contactAndOthers" xml:space="preserve">
+    <value>{0} e mais {1} contatos</value>
+  </data>
+  <data name="text.contactCount" xml:space="preserve">
+    <value>{0} contatos</value>
+  </data>
   <data name="text.contactInfo" xml:space="preserve">
     <value>Dados do contato</value>
   </data>
@@ -430,11 +442,26 @@
   <data name="text.createPoll" xml:space="preserve">
     <value>Criar enquete</value>
   </data>
+  <data name="text.createdBy" xml:space="preserve">
+    <value>Criado {0} por {1}</value>
+  </data>
+  <data name="text.createdOn" xml:space="preserve">
+    <value>Criado {0}</value>
+  </data>
   <data name="text.creatingTheLink" xml:space="preserve">
     <value>Criando o link…</value>
   </data>
   <data name="text.dateAt" xml:space="preserve">
     <value>{0} às {1}</value>
+  </data>
+  <data name="text.dayOn" xml:space="preserve">
+    <value>em {0}</value>
+  </data>
+  <data name="text.dayToday" xml:space="preserve">
+    <value>hoje</value>
+  </data>
+  <data name="text.dayYesterday" xml:space="preserve">
+    <value>ontem</value>
   </data>
   <data name="text.days" xml:space="preserve">
     <value>{0} dias</value>
@@ -746,6 +773,9 @@ Mantenha o WhatsApp aberto no seu celular.</value>
   <data name="text.links" xml:space="preserve">
     <value>Links</value>
   </data>
+  <data name="text.liveLocation" xml:space="preserve">
+    <value>Localização em tempo real</value>
+  </data>
   <data name="text.loadingChannels" xml:space="preserve">
     <value>Carregando canais…</value>
   </data>
@@ -1054,6 +1084,9 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   <data name="text.older" xml:space="preserve">
     <value>Anteriores</value>
   </data>
+  <data name="text.oneContact" xml:space="preserve">
+    <value>1 contato</value>
+  </data>
   <data name="text.oneMember" xml:space="preserve">
     <value>1 membro</value>
   </data>
@@ -1354,6 +1387,12 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   <data name="text.selectMessages" xml:space="preserve">
     <value>Selecionar mensagens</value>
   </data>
+  <data name="text.selectOne" xml:space="preserve">
+    <value>Selecione uma</value>
+  </data>
+  <data name="text.selectOneOrMore" xml:space="preserve">
+    <value>Selecione uma ou mais</value>
+  </data>
   <data name="text.selected" xml:space="preserve">
     <value>{0} selecionadas</value>
   </data>
@@ -1398,6 +1437,9 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   </data>
   <data name="text.showInFolder" xml:space="preserve">
     <value>Mostrar na pasta</value>
+  </data>
+  <data name="text.someone" xml:space="preserve">
+    <value>Alguém</value>
   </data>
   <data name="text.someoneIs" xml:space="preserve">
     <value>{0} está {1}</value>
@@ -1689,6 +1731,9 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   </data>
   <data name="text.viewAll" xml:space="preserve">
     <value>Ver todos</value>
+  </data>
+  <data name="text.viewOnce" xml:space="preserve">
+    <value>Visualização única</value>
   </data>
   <data name="text.viewVotes" xml:space="preserve">
     <value>Ver votos</value>

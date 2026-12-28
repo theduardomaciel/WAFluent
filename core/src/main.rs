@@ -983,7 +983,7 @@ async fn group_members(ctx: &Ctx, client: &Arc<Client>, chat_id: String) {
                 .filter(|p| db.is_saved(&p.phone_number.as_ref().unwrap_or(&p.jid).to_non_ad_string()))
                 .count() as u32,
             creator: match &creator {
-                Some(c) if db.is_me(c) => "You".to_string(),
+                Some(c) if db.is_me(c) => extract::SELF.to_string(),
                 Some(c) => db.person_name(c, ""),
                 None => String::new(),
             },
@@ -1911,7 +1911,7 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
                 let who = match &update.participant {
                     Some(p) if ctx.db().is_me(&p.to_non_ad_string()) => "You".to_string(),
                     Some(p) => ctx.db().person_label(&p.to_non_ad_string(), update.notify.as_deref().unwrap_or("")),
-                    None => "Someone".to_string(),
+                    None => extract::SOMEONE.to_string(),
                 };
                 ephemeral_changed(ctx, &chat_id, expiration, &who, update.timestamp.as_secs());
             }

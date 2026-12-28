@@ -379,7 +379,7 @@ public sealed partial class MainViewModel
             return;
         }
         Write(chat.Name, chat.Messages.Where(m => m.Kind != MessageKind.DateDivider)
-            .Select(m => ExportLine(Format.FromUnix(m.UnixTs), m.IsOutgoing ? "You" : m.SenderName.Length > 0 ? m.SenderName : chat.Name, Format.PreviewOf(m)))
+            .Select(m => ExportLine(Format.FromUnix(m.UnixTs), m.IsOutgoing ? Format.Name("self") : m.SenderName.Length > 0 ? m.SenderName : chat.Name, Format.PreviewOf(m)))
             .ToList(), path);
     }
 
@@ -392,7 +392,7 @@ public sealed partial class MainViewModel
         _exportTo = "";
         if (path.Length == 0) return;
         var name = _byId.TryGetValue(chatId, out var chat) ? chat.Name : "";
-        Write(name, lines.Select(l => ExportLine(Format.FromUnix(l.Ts), l.Who, l.Preview)).ToList(), path);
+        Write(name, lines.Select(l => ExportLine(Format.FromUnix(l.Ts), Format.Name(l.Who), l.Preview)).ToList(), path);
     }
 
     /// <summary>"28/09/2026, 21:15 - Name: what it says", the way WhatsApp's own export reads.</summary>

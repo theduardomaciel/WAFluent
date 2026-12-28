@@ -415,6 +415,10 @@ pub fn system(notice: Value) -> Content {
 /// the core it would stay English whichever language the app runs in.
 pub const SELF: &str = "self";
 
+/// Where a notice names somebody it can't name (a group change from a participant it doesn't know).
+/// The app has a word for that too, and this way it is in its language.
+pub const SOMEONE: &str = "someone";
+
 /// What a notice says: which sentence (an id the app has words for) and its arguments, named so
 /// that neither side has to remember an order. A value is a name, a list of names (an array) or a
 /// number (a timer's seconds), and `SELF` stands where it names you.

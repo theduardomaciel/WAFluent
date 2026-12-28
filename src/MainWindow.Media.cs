@@ -305,7 +305,7 @@ public sealed partial class MainWindow
             foreach (var voter in option.Voters)
             {
                 var name = new Controls.Redact { HorizontalAlignment = HorizontalAlignment.Left };
-                name.Children.Add(new TextBlock { Text = voter, FontSize = 13 });
+                name.Children.Add(new TextBlock { Text = Helpers.Format.Name(voter), FontSize = 13 });
                 block.Children.Add(name);
             }
             if (option.Count == 0)

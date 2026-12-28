@@ -120,8 +120,8 @@ public static class Format
     /// </summary>
     public static string ExportBody(PreviewDto preview) => preview.Kind switch
     {
-        "poll" => preview.Text.Length > 0 ? $"<Poll> {preview.Text}" : "<Poll>",
-        "viewonce" => preview.Text.Length > 0 ? $"<View once {preview.Text}>" : "<View once>",
+        "poll" => preview.Text.Length > 0 ? $"<{Loc.T("text.poll")}> {preview.Text}" : $"<{Loc.T("text.poll")}>",
+        "viewonce" => $"<{Loc.T("text.viewOnce")}{(preview.Text.Length > 0 ? " " + preview.Text : "")}>",
         "text" or "system" or "call" or "deleted" => PreviewLine(preview),
         _ => What(preview),
     };
@@ -221,7 +221,7 @@ public static class Format
     {
         JsonValueKind.Array => string.Join(", ", arg.EnumerateArray().Select(ArgWords)),
         JsonValueKind.Number when arg.TryGetUInt32(out var seconds) => DurationWords(seconds),
-        JsonValueKind.String => arg.GetString() is { } name ? (name == Self ? Loc.T("text.you") : name) : "",
+        JsonValueKind.String => arg.GetString() is { } name ? Name(name) : "",
         _ => "",
     };
 
@@ -235,8 +235,22 @@ public static class Format
 
     private static readonly System.Text.RegularExpressions.Regex Placeholder = new(@"\{(\w+)\}");
 
-    /// <summary>Where a notice names you: the core sends this, since "You" written there would be English.</summary>
+    /// <summary>Where a name means you: the core sends this, since "You" written there would be English.</summary>
     private const string Self = "self";
+
+    /// <summary>Where a name means somebody the core can't name.</summary>
+    private const string Someone = "someone";
+
+    /// <summary>
+    /// A name as the core sent it, in the user's words: it says "self" where it means you and
+    /// "someone" where it has no name, and either way the app has the word for it.
+    /// </summary>
+    public static string Name(string name) => name switch
+    {
+        Self => Loc.T("text.you"),
+        Someone => Loc.T("text.someone"),
+        _ => name,
+    };
 
     /// <summary>A timer's length in the user's words ("24 hours", "3 hours").</summary>
     private static string DurationWords(uint seconds) => seconds switch
@@ -547,9 +561,9 @@ public static class Format
             case "voice" or "audio" when media is not null:
                 return Make(MessageKind.Voice);
             case "document":
-                var name = string.IsNullOrEmpty(dto.FileName) ? "Document" : dto.FileName;
+                var name = string.IsNullOrEmpty(dto.FileName) ? Loc.T("text.document") : dto.FileName;
                 var ext = Path.GetExtension(name).TrimStart('.').ToUpperInvariant();
-                return Make(MessageKind.File, dto.Text, name, ext.Length > 0 ? ext : "Document");
+                return Make(MessageKind.File, dto.Text, name, ext.Length > 0 ? ext : Loc.T("text.document"));
             case "video" or "gif" when media is not null || dto.Thumb is not null:
                 var note = dto.Extra is { ValueKind: JsonValueKind.Object } x && x.TryGetProperty("note", out var n) && n.ValueKind == JsonValueKind.True;
                 var (vw, vh) = note ? (240, 240) : Fit(media?.Width ?? 0, media?.Height ?? 0, maxWidth: 300, maxHeight: 360);

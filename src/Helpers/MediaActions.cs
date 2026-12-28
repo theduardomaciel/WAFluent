@@ -28,7 +28,10 @@ public static class MediaActions
         Clipboard.SetContent(data);
     }
 
-    /// <summary>"Image", "Video"… as WhatsApp names saved files.</summary>
+    /// <summary>
+    /// "Image", "Video"… as WhatsApp names the files it saves, in English on every platform: this is
+    /// a file name in Explorer, not a word of the window.
+    /// </summary>
     private static string KindName(Message message) => message.Kind switch
     {
         MessageKind.Voice => "Audio",
@@ -36,6 +39,16 @@ public static class MediaActions
         MessageKind.Video => "Video",
         MessageKind.File => "Document",
         _ => "Image",
+    };
+
+    /// <summary>The same kind, for the save dialog, which is the app talking.</summary>
+    private static string KindWords(Message message) => message.Kind switch
+    {
+        MessageKind.Voice => Helpers.Loc.T("text.audio"),
+        MessageKind.Sticker => Helpers.Loc.T("text.sticker"),
+        MessageKind.Video => Helpers.Loc.T("text.video"),
+        MessageKind.File => Helpers.Loc.T("text.document"),
+        _ => Helpers.Loc.T("text.photo"),
     };
 
     /// <summary>
@@ -51,7 +64,7 @@ public static class MediaActions
     public static async Task<bool> SaveAsAsync(Window owner, string path, Message message)
     {
         var ext = Path.GetExtension(path);
-        var kind = KindName(message);
+        var kind = KindWords(message);
         var picker = new FileSavePicker
         {
             SuggestedStartLocation = message.Kind switch

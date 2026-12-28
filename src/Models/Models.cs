@@ -323,7 +323,10 @@ public sealed class Message : Observable
     public bool HasPlaceAddress => PlaceAddress.Length > 0;
     /// <summary>A named place: name and address go under the map (a plain pin is just the map).</summary>
     public bool HasPlaceText => PlaceName.Length > 0 || PlaceAddress.Length > 0;
-    public string PlaceTitle => PlaceName.Length > 0 ? PlaceName : IsLiveLocation ? "Live location" : Text.Length > 0 ? Text : "Location";
+    public string PlaceTitle => PlaceName.Length > 0 ? PlaceName
+                             : IsLiveLocation ? Helpers.Loc.T("text.liveLocation")
+                             : Text.Length > 0 ? Text
+                             : Helpers.Loc.T("text.location");
 
     /// <summary>Shared contacts.</summary>
     public IReadOnlyList<ContactCard> Contacts { get; set; } = [];
@@ -331,8 +334,8 @@ public sealed class Message : Observable
     {
         0 => Text,
         1 => Contacts[0].Name,
-        2 => $"{Contacts[0].Name} and 1 other contact",
-        var n => $"{Contacts[0].Name} and {n - 1} other contacts",
+        2 => Helpers.Loc.T("text.contactAndOneOther", Contacts[0].Name),
+        var n => Helpers.Loc.T("text.contactAndOthers", Contacts[0].Name, n - 1),
     };
     public string ContactSubtitle => Contacts.Count == 1 ? Contacts[0].Phone : "";
     public bool HasContactPhone => Contacts.Any(c => c.Phones.Count > 0);
@@ -345,7 +348,7 @@ public sealed class Message : Observable
         set { _pollOptions = value; Raise(nameof(PollOptions)); Raise(nameof(HasVotes)); }
     }
     public bool PollMulti { get; set; }
-    public string PollHint => PollMulti ? "Select one or more" : "Select one";
+    public string PollHint => Helpers.Loc.T(PollMulti ? "text.selectOneOrMore" : "text.selectOne");
     public int PollVoters => PollOptions.SelectMany(o => o.Voters).Distinct().Count();
     public bool HasVotes => PollVoters > 0;
 
@@ -674,7 +677,9 @@ public sealed class Chat : Observable
     }
 
     /// <summary>"Group · 12 members" under the name in Group info.</summary>
-    public string GroupLine => _groupInfo is { } g ? $"Group · {Count(g.Members, "member")}" : "Group";
+    public string GroupLine => _groupInfo is { } g
+        ? $"{Helpers.Loc.T("text.group")} · {Members(g.Members)}"
+        : Helpers.Loc.T("text.group");
 
     /// <summary>Under the name in Contact info: how big the group is, or a person's number.</summary>
     public string InfoLine
@@ -693,22 +698,34 @@ public sealed class Chat : Observable
         get
         {
             if (_groupInfo is not { } g) return "";
-            var parts = new List<string> { Count(g.Members, "member") };
-            if (g.Contacts > 0) parts.Add(Count(g.Contacts, "contact"));
+            var parts = new List<string> { Members(g.Members) };
+            if (g.Contacts > 0) parts.Add(Contacts(g.Contacts));
             if (g.Created > 0)
             {
                 var when = DateTimeOffset.FromUnixTimeSeconds(g.Created).LocalDateTime;
-                var day = when.Date == DateTime.Today ? "today" : when.Date == DateTime.Today.AddDays(-1) ? "yesterday" : "on " + Helpers.Format.Date(when);
-                parts.Add(g.Creator.Length > 0 ? $"Created {day} by {(g.Creator == "You" ? "you" : g.Creator)}" : $"Created {day}");
+                var day = when.Date == DateTime.Today ? Helpers.Loc.T("text.dayToday")
+                        : when.Date == DateTime.Today.AddDays(-1) ? Helpers.Loc.T("text.dayYesterday")
+                        : Helpers.Loc.T("text.dayOn", Helpers.Format.Date(when));
+                var who = Helpers.Format.Name(g.Creator);
+                parts.Add(who.Length > 0
+                    ? Helpers.Loc.T("text.createdBy", day, who)
+                    : Helpers.Loc.T("text.createdOn", day));
             }
             return string.Join(" · ", parts);
         }
     }
 
     public string GroupDescription => _groupInfo?.Description ?? "";
-    public string GroupIntroDescription => GroupDescription.Length > 0 ? GroupDescription : "Add description…";
+    public string GroupIntroDescription => GroupDescription.Length > 0
+        ? GroupDescription
+        : Helpers.Loc.T("text.addDescription");
 
-    private static string Count(int n, string noun) => n == 1 ? $"1 {noun}" : $"{n} {noun}s";
+    /// <summary>"1 membro", "12 membros": a count's noun is the user's, and so is whether it turns plural.</summary>
+    private static string Members(int n) =>
+        n == 1 ? Helpers.Loc.T("text.oneMember") : Helpers.Loc.T("text.members", n);
+
+    private static string Contacts(int n) =>
+        n == 1 ? Helpers.Loc.T("text.oneContact") : Helpers.Loc.T("text.contactCount", n);
 
     /// <summary>After an unanswered request for older messages, wait before asking the phone again.</summary>
     public DateTime RetryOlderAfter { get; set; }
