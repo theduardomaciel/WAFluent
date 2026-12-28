@@ -48,6 +48,15 @@ public sealed partial class ChatLayout : VirtualizingLayout
     private bool _gapsDirty = true;             // a change batch may have moved run tails: read the gaps again
     private double _slotEstimate = FallbackHeight;   // the estimate the tree was last built with
 
+    /// <summary>Rows put in above the ones on screen since the last pass, waiting for it to total them.</summary>
+    private int _prepended;
+
+    /// <summary>
+    /// Set by the window: the conversation grew at the top by this many pixels because rows went
+    /// in above the ones on screen, and the view has to move down by as much to stay where it was.
+    /// </summary>
+    internal Action<double>? Prepended;
+
     protected override void UninitializeForContextCore(VirtualizingLayoutContext context)
     {
         _heights.Clear();
@@ -81,6 +90,9 @@ public sealed partial class ChatLayout : VirtualizingLayout
         switch (args.Action)
         {
             case NotifyCollectionChangedAction.Add when args.NewStartingIndex >= 0 && args.NewStartingIndex <= _heights.Count:
+                // Rows in front of the ones on screen: the conversation grew at its top, and the
+                // view will have to be moved down by that much (see MeasureOverride).
+                if (args.NewStartingIndex == 0 && _heights.Count > 0) _prepended += args.NewItems?.Count ?? 1;
                 _heights.InsertRange(args.NewStartingIndex, Enumerable.Repeat(double.NaN, args.NewItems?.Count ?? 1));
                 _gaps.InsertRange(args.NewStartingIndex, Enumerable.Repeat(0.0, args.NewItems?.Count ?? 1));
                 _gapsDirty = true;
@@ -110,6 +122,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
                 _gapsDirty = true;
                 break;
             default:   // Reset (another chat, or the list reloaded)
+                _prepended = 0;
                 _heights.Clear();
                 _gaps.Clear();
                 _measuredSum = 0;
@@ -122,8 +135,11 @@ public sealed partial class ChatLayout : VirtualizingLayout
         InvalidateMeasure();
     }
 
-    /// <summary>Set by the self-test: every row that took time to get or measure (kind, ms, ms).</summary>
-    internal static List<(string Kind, double Get, double Measure)>? Profile;
+    /// <summary>Set by the self-test: every row that took time to get or measure (kind, ms, ms, when).</summary>
+    internal static List<(string Kind, double Get, double Measure, long At)>? Profile;
+
+    /// <summary>Set by the self-test: the moment its stopwatch started, which the rows' times are read against.</summary>
+    internal static long ProfileFrom;
 
     /// <summary>One measure pass, as the self-test reads it.</summary>
     internal struct PassRecord
@@ -146,6 +162,10 @@ public sealed partial class ChatLayout : VirtualizingLayout
         public double CoveredPx;   // how much of the viewport its rows cover
         public double BlankPx;     // what is left of the viewport after them (not at either end)
         public int VisibleBuilt;   // rows it had to build that are on screen already
+        public int Fresh;          // of those it built, ones the repeater had no element for
+        public int Swapped;        // of those it built, ones whose element showed a different message
+        public int Known;          // of those it built, rows whose height was already measured
+        public bool Moved;         // rows went in above it: it read the window as moved and asked the view to move
     }
 
     /// <summary>
@@ -217,8 +237,6 @@ public sealed partial class ChatLayout : VirtualizingLayout
 #endif
         var window = context.RealizationRect;
         var anchor = context.RecommendedAnchorIndex;   // a row asked for by GetOrCreateElement (jump to message)
-        var windowTop = window.Y;
-        var windowBottom = window.Y + window.Height;
         // What the eye sees, for the self-test's report: the realization rect is the viewport plus
         // the list's cache around it, and the two are what a pass that builds many rows is asked for.
         var (viewportTop, viewportHeight) = Viewport;
@@ -228,11 +246,30 @@ public sealed partial class ChatLayout : VirtualizingLayout
         var visibleBuilt = 0;
         var total = Prefix(count);
 
+        // Rows went in above the ones on screen: everything below them moved down by exactly the
+        // room they take, so the window the repeater hands this pass is stale by that much — read
+        // as it stands, the pass would find the new page under the view and build every row of it
+        // for a frame that is about to be scrolled out of sight. It is read as if the view had
+        // already moved instead: the rows found are the ones that were on screen, their elements
+        // are still here, nothing is built, and the window is asked to move by the same amount in
+        // the same pass (Prepended), so the frame that shows the new offset already has its rows.
+        var grew = 0.0;
+        var moved = Prepended;
+        if (_prepended > 0)
+        {
+            if (moved is not null) grew = Prefix(_prepended);
+            _prepended = 0;
+        }
+        var windowTop = window.Y + grew;
+        var windowBottom = window.Y + window.Height + grew;
+        viewportTop += grew;
+
         var arranging = _arranging;
         arranging.Clear();
         _kept.Clear();
         var replant = false;
         var built = 0;                  // rows this pass had to build rather than got handed back
+        var (fresh, swapped, knownBuilt) = (0, 0, 0);  // how many of those were new elements, the wrong message, a row seen before
         double getMs = 0, rowMs = 0;    // what getting and measuring those rows cost (the self-test reads it)
 
         // Where the window falls in the conversation: two binary searches over the cached sums,
@@ -262,8 +299,13 @@ public sealed partial class ChatLayout : VirtualizingLayout
                 element = context.GetOrCreateElementAt(i);
                 replant = true;
                 built++;
+                swapped++;
             }
-            else if (!_previous.Contains(element)) built++;
+            else if (!_previous.Contains(element))
+            {
+                built++;
+                fresh++;
+            }
             element.Measure(new Size(width, double.PositiveInfinity));
             // What a row costs, by kind (the self-test reads it): getting the element, and measuring it.
             if (ticking)
@@ -272,7 +314,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
                 getMs += get;
                 rowMs += measure;
                 if (Profile is { } profile && get + measure > 0.5)
-                    profile.Add(((built > wasBuilt ? "+" : "") + ((item as Models.Message)?.Kind.ToString() ?? "?"), get, measure));
+                    profile.Add(((built > wasBuilt ? "+" : "") + ((item as Models.Message)?.Kind.ToString() ?? "?"), get, measure, began));
             }
             height = element.DesiredSize.Height;
             Remember(i, height);
@@ -283,7 +325,11 @@ public sealed partial class ChatLayout : VirtualizingLayout
             {
                 visible++;
                 covered += Math.Min(y + height, viewportTop + viewportHeight) - Math.Max(y, viewportTop);
-                if (built > wasBuilt) visibleBuilt++;
+                if (built > wasBuilt)
+                {
+                    visibleBuilt++;
+                    if (!double.IsNaN(before)) knownBuilt++;
+                }
             }
             else buffered++;
             // It came out a different height than the one it was placed at.
@@ -316,6 +362,8 @@ public sealed partial class ChatLayout : VirtualizingLayout
         // This pass's rows are now the ones to compare against; the list it replaced is emptied
         // at the top of the next pass.
         (_arranged, _arranging) = (arranging, _arranged);
+        // The rows are placed where they now are, which is where the view is about to be: move it.
+        if (grew > 0) moved!(grew);
         var measureMs = System.Diagnostics.Stopwatch.GetElapsedTime(passBegan).TotalMilliseconds;
 
         // What this pass cost, and how many rows of it had to be built; the arrange that follows
@@ -342,6 +390,10 @@ public sealed partial class ChatLayout : VirtualizingLayout
                 BlankPx = viewportHeight > 0 && viewportTop > 1 && viewportTop + viewportHeight < total - 1
                     ? Math.Max(0, viewportHeight - covered) : 0,
                 VisibleBuilt = visibleBuilt,
+                Moved = grew > 0,
+                Fresh = fresh,
+                Swapped = swapped,
+                Known = knownBuilt,
             });
             _passIndex = passes.Count - 1;
         }
@@ -356,7 +408,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
         if (replant && _arranged.Count > 0 && VisualTreeHelper.GetParent(_arranged[0].Item1) is ItemsRepeater repeater)
             repeater.InvalidateArrange();
 
-        Profile?.Add(("#measure pass", measureMs, _arranged.Count));
+        Profile?.Add(("#measure pass", measureMs, _arranged.Count, passBegan));
         return new Size(width, Math.Max(0, Prefix(count)));
     }
 
@@ -366,7 +418,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
         foreach (var (element, top, height) in _arranged)
             element.Arrange(new Rect(0, top, finalSize.Width, height));
         var ms = System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds;
-        Profile?.Add(("#arrange pass", ms, _arranged.Count));
+        Profile?.Add(("#arrange pass", ms, _arranged.Count, began));
         if (Passes is { } passes && _passIndex >= 0 && _passIndex < passes.Count)
         {
             var pass = passes[_passIndex];

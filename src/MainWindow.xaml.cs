@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -494,12 +494,16 @@ public sealed partial class MainWindow : Window
                 }
                 string Told() => string.Join(", ", Controls.ChatLayout.Told ?? []) is { Length: > 0 } told ? told : "nothing";
                 // One change, and what the layout made of it: what it was told, the heights it kept,
-                // and where the row that was being watched ended up.
+                // where the row that was being watched ended up, and how many rows had to be built.
                 async Task Step(string what, Action change)
                 {
                     var watched = Middle()?.Tag as Message;
                     var began = Where(watched);
                     Controls.ChatLayout.Told = [];
+                    var passFrom = Controls.ChatLayout.Passes?.Count ?? 0;
+                    var prepared = 0;
+                    void Prepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs e) => prepared++;
+                    Messages.ElementPrepared += Prepared;
                     Exception? threw = null;
                     try
                     {
@@ -510,11 +514,22 @@ public sealed partial class MainWindow : Window
                         threw = e;
                     }
                     await Task.Delay(600);
+                    Messages.ElementPrepared -= Prepared;
                     var ended = Where(watched);
+                    var (built, fresh, swapped, arranged) = (0, 0, 0, 0);
+                    var passes = Controls.ChatLayout.Passes ?? [];
+                    for (var i = passFrom; i < passes.Count; i++)
+                    {
+                        built += passes[i].Built;
+                        fresh += passes[i].Fresh;
+                        swapped += passes[i].Swapped;
+                        arranged += passes[i].Rows;
+                    }
                     lines.Add($"{what}: the layout was told {Told()}" + (threw is null ? "" : $" — IT THREW {threw.GetType().Name}: {threw.Message}"));
                     lines.Add($"  {rows.Count} rows; the layout knows {layout?.KnownRows} heights and measured {layout?.MeasuredRows}; "
                               + $"offset {MessagesScroller.VerticalOffset:0} of {MessagesScroller.ScrollableHeight:0}; "
                               + $"the row watched {(double.IsNaN(ended) ? "is not on screen any more" : $"is {ended - began:0} px from where it began")}");
+                    lines.Add($"  {passes.Count - passFrom} pass(es) after it arranged {arranged} rows and built {built} ({fresh} new, {swapped} another message's); {prepared} element(s) prepared");
                     Save();
                 }
 
@@ -526,10 +541,18 @@ public sealed partial class MainWindow : Window
                 lines.Add($"300 rows, scrolled to {MessagesScroller.VerticalOffset:0} of {MessagesScroller.ScrollableHeight:0}; "
                           + $"the layout knows {layout?.KnownRows} heights and measured {layout?.MeasuredRows}");
                 Save();
+                Controls.ChatLayout.Passes = [];
                 await Step("ten rows above, one range Add", () => rows.InsertRange(0, Older(-400)));
+                await Step("ten rows below, one range Add", () => rows.InsertRange(rows.Count, Older(-600).Select(m => m).ToList()));
                 await Step("ten rows above, ten Add notifications", () => { var more = Older(-500); for (var i = 0; i < more.Count; i++) rows.Insert(i, more[i]); });
+                await Step("ten rows above, one range Add and a Reset", () =>
+                {
+                    rows.InsertRange(0, Older(-700));
+                    rows.ReplaceAll(rows.ToList());
+                });
                 await Step("the same contents again, as a Reset", () => rows.ReplaceAll(rows.ToList()));
                 Controls.ChatLayout.Told = null;
+                Controls.ChatLayout.Passes = null;
                 Save();
             };
         // WAFLUENT_SELFTEST=open: chats opened on the linked account, timed end to end — when the
@@ -1499,6 +1522,52 @@ public sealed partial class MainWindow : Window
     private DateTime _holdBottomUntil;
     private bool _holdBottomWired;
 
+    /// <summary>Where the view is owed a move to, after rows went in above it: there, from there.</summary>
+    private (double To, double From)? _keepView;
+
+    /// <summary>Moves asked for after rows went in above: how many, how many needed asking twice, worst shortfall (self-test).</summary>
+    internal static int KeepTries, KeepRetries;
+    internal static double KeepShort;
+
+    /// <summary>
+    /// A page of older history went in above the conversation (Controls/ChatLayout.cs says by how
+    /// much): the view moves down by the room those rows take, so the messages that were on screen
+    /// stay on screen. Without it the list grew above a view that stayed put, and what the eye was
+    /// left looking at was the new page — every one of its rows built, measured and arranged for a
+    /// frame it was about to be scrolled out of, and the place being read lost.
+    /// </summary>
+    private void RowsWentInAbove(double grew)
+    {
+        if (grew <= 0.5 || double.IsInfinity(grew)) return;
+        var was = MessagesScroller.VerticalOffset;
+        _keepView = (was + grew, was);
+        KeepView(false);
+    }
+
+    /// <summary>Moves the view to where the rows above want it, and asks again if it didn't take.</summary>
+    private void KeepView(bool again)
+    {
+        if (_keepView is not { } owed) return;
+        // Somebody moved the view themselves since: it's theirs now, not the page's.
+        if (Math.Abs(MessagesScroller.VerticalOffset - owed.From) > 1)
+        {
+            _keepView = null;
+            return;
+        }
+        var to = Math.Min(owed.To, MessagesScroller.ScrollableHeight);
+        KeepTries++;
+        MessagesScroller.ChangeView(null, to, null, disableAnimation: true);
+        var short_ = Math.Abs(MessagesScroller.VerticalOffset - to);
+        if (short_ < 0.5)
+        {
+            _keepView = null;
+            return;
+        }
+        KeepShort = Math.Max(KeepShort, short_);
+        if (!again) KeepRetries++;
+        // The scroll view can't always be moved in the pass it is measuring in: ask again.
+        if (!again) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => KeepView(true));
+    }
     /// <summary>
     /// The jumps in <see cref="ScrollToBottom"/> land on the end as it measures then. Rows that grow
     /// afterwards (a photo decoded, a link's card arriving, rows above the view measured for real)

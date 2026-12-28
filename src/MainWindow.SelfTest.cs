@@ -54,6 +54,7 @@ public sealed partial class MainWindow
         public double AllocMb;    // managed bytes this frame allocated
         public double PassAllocMb; // of those, inside the layout's measure passes
         public double BlankPx;    // the viewport the rows leave uncovered once the frame is drawn
+        public int Moved;         // passes in it that moved the view because rows went in above
         public int Rows;          // rows in the conversation at that point
     }
 
@@ -117,6 +118,7 @@ public sealed partial class MainWindow
         // The instruments, empty, from before the first frame that is counted.
         ChatLayout.Passes = [];
         ChatLayout.Profile = [];
+        ChatLayout.ProfileFrom = System.Diagnostics.Stopwatch.GetTimestamp();
         ChatLayout.Told = [];
         ViewModels.MainViewModel.PageLog = [];
         var (decoded, hits, misses) = (PhotoCache.Decoded, PhotoCache.Hits, PhotoCache.Misses);
@@ -150,6 +152,7 @@ public sealed partial class MainWindow
                     sample.MeasureMs += pass.MeasureMs;
                     sample.ArrangeMs += pass.ArrangeMs;
                     sample.PassAllocMb += pass.AllocBytes / 1048576.0;
+                    if (pass.Moved) sample.Moved++;
                 }
                 // What the eye would find empty after this frame: the rows placed against the
                 // viewport as it stands, not the rect the passes were handed (which lags a step).
@@ -202,6 +205,10 @@ public sealed partial class MainWindow
                   + $"was {rowsBefore} when the scroll began; history complete: {chat.HistoryComplete}; "
                   + $"{ViewModels.MainViewModel.PageLog!.Count} page(s) taken in while scrolling; "
                   + $"{ChatLayout.Told!.Count} change(s) of the source told to the layout");
+        // What the source said, in its own words: an Add of a whole page at 0 and a Reset are
+        // different work for whatever is bound to the list.
+        if (ChatLayout.Told is { Count: > 0 } raised)
+            lines.Add($"  told: {string.Join("; ", raised.GroupBy(t => t).OrderByDescending(g => g.Count()).Take(8).Select(g => $"{g.Key} ×{g.Count()}"))}");
 
         var times = frames.Select(f => f.Ms).OrderBy(x => x).ToList();
         if (times.Count == 0)
@@ -244,9 +251,15 @@ public sealed partial class MainWindow
         if (builds.Count > 0)
             lines.Add($"passes: {passes.Count}; rows built per pass: median {P(builds, 0.5)}, p95 {P(builds, 0.95)}, max {builds[^1]}; "
                       + $"passes building over 8: {builds.Count(b => b > 8)}, over 20: {builds.Count(b => b > 20)}; "
-                      + $"rows arranged per pass: median {P(passes.Select(p => (double)p.Rows).OrderBy(x => x).ToList(), 0.5)}");
-        var idle = passes.Where(p => p.Built == 0).ToList();
-        var busy = passes.Where(p => p.Built > 0).ToList();
+                      + $"rows arranged per pass: median {P(passes.Select(p => (double)p.Rows).OrderBy(x => x).ToList(), 0.5)}; "
+                      + $"of the rows built, {passes.Sum(p => p.Fresh)} were new elements and {passes.Sum(p => p.Swapped)} elements showing another message; "
+                      + $"{passes.Sum(p => p.Known)} of them were rows whose height was already known");
+        // Pages put in front of the view: the passes that stood down rather than build every row
+        // of a page the view was about to be moved off.
+        var shifted = passes.Count(p => p.Moved);
+        if (shifted > 0)
+            lines.Add($"  {shifted} pass(es) read the window as moved because rows went in above — they placed the rows that were already on screen and moved the view down by the room the new ones take");
+        var idle = passes.Where(p => p.Built == 0).ToList();        var busy = passes.Where(p => p.Built > 0).ToList();
         if (idle.Count > 0 || busy.Count > 0)
             lines.Add($"  pass allocation: built 0 rows in {idle.Count} passes, mean {idle.Average(p => p.AllocBytes) / 1048576.0:0.000} MB each; "
                       + $"built >0 in {busy.Count}, mean {busy.Average(p => p.AllocBytes) / 1048576.0:0.000} MB each (mean {busy.Average(p => p.Built):0.0} rows, max {busy.Max(p => p.Built)})");
@@ -256,13 +269,18 @@ public sealed partial class MainWindow
         {
             var gaps = passes.Where(p => p.BlankPx > 5).ToList();
             var blanks = frames.Where(f => f.BlankPx > 5).ToList();
+            var stood = frames.Where(f => f.Moved > 0).ToList();
+            var after = frames.Where(f => f.Moved == 0).ToList();
+            if (stood.Count > 0)
+                lines.Add($"  of those frames, {stood.Count} held a pass that moved the view after rows went in above: their biggest gap was {(stood.Count == 0 ? 0 : stood.Max(f => f.BlankPx)):0} px "
+                          + $"(mean {(stood.Count == 0 ? 0 : stood.Average(f => f.BlankPx)):0}); every other frame's biggest was {(after.Count == 0 ? 0 : after.Max(f => f.BlankPx)):0} px");
             lines.Add($"cache length {Messages.VerticalCacheLength:0.#} viewport(s): {blanks.Count} of {frames.Count} frames left a gap in the viewport "
                       + $"(max {(blanks.Count == 0 ? 0 : blanks.Max(f => f.BlankPx)):0} px, mean {(blanks.Count == 0 ? 0 : blanks.Average(f => f.BlankPx)):0} px); "
                       + $"rows built while already on screen: mean {passes.Average(p => (double)p.VisibleBuilt):0.0} a pass; "
                       + $"{gaps.Count} passes saw the rect fall short of the viewport");
         }
         foreach (var p in passes.Where(p => p.Built > 8).OrderByDescending(p => p.Built).Take(6))
-            lines.Add($"  heavy pass: {p.Built} built of {p.Rows} arranged — {p.Visible} in the viewport, {p.Buffered} only in the cache; "
+            lines.Add($"  heavy pass: {p.Built} built of {p.Rows} arranged ({p.Fresh} new, {p.Swapped} swapped) — {p.Visible} in the viewport, {p.Buffered} only in the cache; "
                       + $"rect {p.RectY:0}..{p.RectY + p.RectH:0} px ({p.RectH:0} tall), viewport {p.ViewportY:0}..{p.ViewportY + p.ViewportH:0} px ({p.ViewportH:0} tall); "
                       + $"{p.Count} rows then, sums rebuilt: {p.Rebuilt}");
         foreach (var f in frames.OrderByDescending(f => f.Built).Take(5))
@@ -289,11 +307,24 @@ public sealed partial class MainWindow
 
         // Rows that took real time to get or measure, by kind: what building one costs.
         var rowsTaken = ChatLayout.Profile!.Where(p => !p.Kind.StartsWith('#')).ToList();
+        double Since(long at) => (at - ChatLayout.ProfileFrom) / (double)System.Diagnostics.Stopwatch.Frequency;
         if (rowsTaken.Count > 0)
             foreach (var group in rowsTaken.GroupBy(p => p.Kind).OrderByDescending(g => g.Sum(p => p.Get + p.Measure)).Take(10))
                 lines.Add($"  row {group.Key}: {group.Count()} over 0.5 ms; get {group.Average(p => p.Get):0.0} ms "
-                          + $"(max {group.Max(p => p.Get):0.0}), measure {group.Average(p => p.Measure):0.0} ms (max {group.Max(p => p.Measure):0.0})");
+                          + $"(max {group.Max(p => p.Get):0.0}), measure {group.Average(p => p.Measure):0.0} ms (max {group.Max(p => p.Measure):0.0}); "
+                          + $"first at {group.Min(p => Since(p.At)):0.0} s into it");
+        // Whether a row that took real time was the first of its kind to be built (the template's own
+        // XAML being loaded, once) or whether rows of that kind keep costing the same afterwards.
+        var dear = rowsTaken.Where(p => p.Get + p.Measure > 4).OrderByDescending(p => p.Get + p.Measure).ToList();
+        if (dear.Count > 0)
+        {
+            lines.Add($"  rows over 4 ms to build: {dear.Count}, {dear.Count(p => Since(p.At) < 3)} of them in the first 3 s; the dearest:");
+            foreach (var p in dear.Take(6))
+                lines.Add($"    {p.Kind}: get {p.Get:0.0} + measure {p.Measure:0.0} ms, {Since(p.At):0.0} s into the scroll");
+        }
 
+        if (KeepTries > 0)
+            lines.Add($"the view was moved down after rows went in above {KeepTries} time(s); {KeepRetries} needed asking again, worst shortfall {KeepShort:0} px");
         lines.Add($"pictures: {PhotoCache.Decoded - decoded} decoded, {PhotoCache.Hits - hits} taken from the cache, {PhotoCache.Misses - misses} asked for and not held");
         lines.Add($"sticker frames presented: {shown}");
         if (stillLoads > 0)

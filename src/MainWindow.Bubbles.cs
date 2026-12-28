@@ -77,6 +77,9 @@ public sealed partial class MainWindow
         NotificationsSwitch.IsOn = _ui.Notifications;
         HdMediaSwitch.IsOn = _ui.HdMedia;
         Messages.ElementPrepared += Messages_ElementPrepared;
+        // A page of older history going in above the view moves it down by the page's height, so
+        // what was being read stays where it was (MainWindow.xaml.cs, RowsWentInAbove).
+        if (Messages.Layout is Controls.ChatLayout layout) layout.Prepended = RowsWentInAbove;
         SetupMemory();
         SetupMiniPlayer();
         SetupGallery();
