@@ -556,6 +556,15 @@ public sealed partial class MainWindow
         var cycles = int.TryParse(Environment.GetEnvironmentVariable("WAFLUENT_TEST_CYCLES"), out var wanted) ? Math.Max(1, wanted) : 6;
         var idle = int.TryParse(Environment.GetEnvironmentVariable("WAFLUENT_TEST_IDLE"), out var quiet) ? Math.Max(1, quiet) : 8;
 
+        // Each chat is brought to the same depth first, so a cycle's scrolling stays inside what
+        // is loaded: without this the first visit to a chat hit its top and pulled pages, and the
+        // row count grew cycle after cycle, which is a chat getting bigger and not a leak.
+        foreach (var c in chats)
+        {
+            ViewModel.SelectedChat = c;
+            await Task.Delay(800);
+            await LoadHistoryAsync(c, []);
+        }
         ViewModel.SelectedChat = chats[0];
         await Task.Delay(4000);
         MessagesScroller.ChangeView(null, MessagesScroller.ScrollableHeight, null, disableAnimation: true);
@@ -568,16 +577,22 @@ public sealed partial class MainWindow
         lines.Add($"start: {start.Line(start, 1)}; pictures held: {PhotoCache.HeldCount} ({PhotoCache.HeldBytes / 1048576.0:0.0} MB)");
         Save();
 
+        var reached = double.MaxValue;   // the closest to the top any cycle got: 0 would mean pages came in
         for (var cycle = 1; cycle <= cycles; cycle++)
         {
             foreach (var c in chats)
             {
                 ViewModel.SelectedChat = c;
                 await Task.Delay(900);
+                // To the end of the chat and only a screen or so up from it: reading up to the
+                // top is what asks for older pages (each visit pulled thousands of rows, so the
+                // heap climbed with the chat rather than with anything being kept), and the
+                // ScrollableHeight read here is the real one, several hundred rows of it.
                 MessagesScroller.ChangeView(null, MessagesScroller.ScrollableHeight, null, disableAnimation: true);
                 await Task.Delay(250);
-                for (var notch = 0; notch < 24; notch++) { SmoothScroll.Nudge(MessagesScroller, -110); await Task.Delay(50); }
-                for (var notch = 0; notch < 6; notch++) { SmoothScroll.Nudge(MessagesScroller, 110); await Task.Delay(50); }
+                for (var notch = 0; notch < 10; notch++) { SmoothScroll.Nudge(MessagesScroller, -110); await Task.Delay(50); }
+                for (var notch = 0; notch < 3; notch++) { SmoothScroll.Nudge(MessagesScroller, 110); await Task.Delay(50); }
+                reached = Math.Min(reached, MessagesScroller.VerticalOffset);
             }
             // Back to the first chat, at its end, and left alone: this is what must not grow.
             ViewModel.SelectedChat = chats[0];
@@ -585,7 +600,8 @@ public sealed partial class MainWindow
             await Task.Delay(idle * 1000);
             var now = Footprint.Now();
             lines.Add($"cycle {cycle}: {now.Line(start, (DateTime.UtcNow - began).TotalSeconds)}");
-            lines.Add($"  pictures held: {PhotoCache.HeldCount} ({PhotoCache.HeldBytes / 1048576.0:0.0} MB); rows in this chat: {chats[0].Messages.Count}, "
+            lines.Add($"  rows {string.Join("+", chats.Select(c => c.Messages.Count))}, offset {MessagesScroller.VerticalOffset:0} of {MessagesScroller.ScrollableHeight:0} "
+                      + $"(closest to the top {reached:0}); pictures held {PhotoCache.HeldCount} ({PhotoCache.HeldBytes / 1048576.0:0.0} MB), "
                       + $"decoded {PhotoCache.Decoded}, taken {PhotoCache.Hits}, missed {PhotoCache.Misses}");
             Save();
         }
@@ -597,7 +613,11 @@ public sealed partial class MainWindow
         var after = Footprint.Now();
         lines.Add($"after a full GC: {after.Line(start, (DateTime.UtcNow - began).TotalSeconds)}");
         lines.Add($"pictures held after it: {PhotoCache.HeldCount} ({PhotoCache.HeldBytes / 1048576.0:0.0} MB)");
+        lines.Add("holding still for 30 s, so a heap dump can say what is still there");
         Save();
+        // Left alone, still holding what it holds: long enough for dotnet-gcdump to be attached
+        // and say which types the bytes are, rather than only how many.
+        await Task.Delay(30000);
     }
 
     /// <summary>The report for the mode the environment asks for, or nothing.</summary>
