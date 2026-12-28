@@ -96,6 +96,10 @@ public sealed record ReceiptDto(string User, string ChatId, string Name, int Sta
 /// <summary>The message a reply quotes.</summary>
 public sealed record ReplyDto(string Id, bool FromMe, string SenderName, PreviewDto Preview, string? Thumb = null);
 
+/// <summary>One line of a chat's text export: when, who, and the line it shows (a label or a notice
+/// the app words, or the sender's own words).</summary>
+public sealed record ExportLineDto(long Ts, string Who, PreviewDto Preview);
+
 /// <summary>Attachment details; <c>Path</c> is set once the file has been downloaded.</summary>
 public sealed record MediaDto(string Mime, int Width, int Height, int Seconds, int[]? Waveform, string? Path);
 
@@ -137,6 +141,7 @@ public sealed class CoreClient : IDisposable
     public event Action<StorageDto>? Storage;
     /// <summary>Saved copies deleted: chat, the messages that lost theirs, the room freed.</summary>
     public event Action<string, IReadOnlyList<string>, long>? MediaDeleted;
+    public event Action<string, IReadOnlyList<ExportLineDto>>? ExportLinesReceived;   // chat, its lines
     public event Action<string, string, MessageDto>? Sent;           // chat, temp id, stored message
     public event Action<string, string, string>? SendFailed;         // chat, temp id, reason
     public event Action<string, string, IReadOnlyList<string>, string?>? ReactionsReceived;   // chat, message, all, yours
@@ -326,9 +331,8 @@ public sealed class CoreClient : IDisposable
 
     public void ReportContact(string chatId) => Send(new { cmd = "reportContact", chatId });
 
-    /// <summary>Writes the whole chat as text to <paramref name="path"/> (times in this PC's zone).</summary>
-    public void ExportChat(string chatId, string path) =>
-        Send(new { cmd = "exportChat", chatId, path, utcOffsetMinutes = (int)TimeZoneInfo.Local.GetUtcOffset(DateTime.Now).TotalMinutes });
+    /// <summary>Everything this PC has of a chat, for the app to write out as text (answered by ExportLinesReceived).</summary>
+    public void ReadExportLines(string chatId) => Send(new { cmd = "exportLines", chatId });
 
     public void Forward(string chatId, string messageId, IReadOnlyList<string> to) => Send(new { cmd = "forward", chatId, messageId, to });
 
@@ -576,6 +580,11 @@ public sealed class CoreClient : IDisposable
                 var groupChat = root.GetProperty("chatId").GetString() ?? "";
                 if (root.GetProperty("info").Deserialize<GroupInfoDto>(Json) is { } groupInfo)
                     Post(() => GroupInfoReceived?.Invoke(groupChat, groupInfo));
+                break;
+            case "exportLines":
+                var exportChat = root.GetProperty("chatId").GetString() ?? "";
+                var exportLines = root.GetProperty("lines").Deserialize<List<ExportLineDto>>(Json) ?? [];
+                Post(() => ExportLinesReceived?.Invoke(exportChat, exportLines));
                 break;
             case "groupMembers":
                 var membersChat = root.GetProperty("chatId").GetString() ?? "";

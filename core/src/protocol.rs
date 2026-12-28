@@ -146,6 +146,8 @@ pub enum Event {
     ChannelSearch { query: String, results: Vec<ChannelDto> },
     /// A channel you follow posted: its posts (and the list) are worth reading again.
     ChannelChanged { chat_id: String },
+    /// A chat's whole history, for the app to write out as text.
+    ExportLines { chat_id: String, lines: Vec<ExportLineDto> },
     /// Something you asked for worked (`ok`) or didn't; `text` is for a toast.
     Notice { ok: bool, text: String },
     /// Your messages were delivered to / read by the other side. Status: 2 delivered, 3 read.
@@ -337,6 +339,19 @@ pub struct ContactDto {
 }
 
 /// One starred message, for the Starred view.
+/// One message of a chat, as the app's text export needs it: when, who and the line it shows.
+#[derive(Serialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportLineDto {
+    /// Unix seconds.
+    pub ts: i64,
+    /// Whose message it is: "You", or their name.
+    pub who: String,
+    /// What it says, in the shape a chat row's line has (a notice to be worded, a label to be
+    /// worded, or the sender's own words).
+    pub preview: PreviewDto,
+}
+
 #[derive(Serialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct StarredDto {
@@ -567,8 +582,8 @@ pub enum Command {
     },
     /// Report a contact to WhatsApp (Contact info → Report).
     ReportContact { chat_id: String },
-    /// Write the chat as text ("28/09/2026, 21:15 - Name: text") to `path`.
-    ExportChat { chat_id: String, path: String, utc_offset_minutes: i32 },
+    /// Everything stored of a chat, for the app to write out as text (answered by ExportLines).
+    ExportLines { chat_id: String },
     /// Send copies of a message to other chats.
     Forward { chat_id: String, message_id: String, to: Vec<String> },
     /// `duration`: seconds the pin lasts (86400, 604800 or 2592000; default 7 days).

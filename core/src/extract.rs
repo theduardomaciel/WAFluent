@@ -404,28 +404,22 @@ pub fn content(message: &wa::Message) -> Option<Content> {
     None
 }
 
-/// A notice in the middle of the chat ("Missed voice call", "Ali added Sara"). The text is English
-/// — the core's own words, kept for search and for rows written before a notice carried its
-/// sentence — and `notice` says which sentence it is, for the app to word.
-pub fn system(text: String, notice: Value) -> Content {
-    Content::new("system", text).with_extra(notice)
+/// A notice in the middle of the chat ("Missed voice call", "Ali added Sara"). It has no words of
+/// its own: a notice is the app's voice, so the core says which sentence it is and who it names,
+/// and the app, which knows the language it runs in, says it.
+pub fn system(notice: Value) -> Content {
+    Content::new("system", String::new()).with_extra(notice)
 }
 
-/// The argument a notice carries where it names you: the app words it ("You", "Você"), since a
-/// notice is the app's voice and "You" written by the core would stay English.
-pub const YOU: &str = "you";
+/// The argument a notice carries where it names you. The app words it ("You", "Você"): written by
+/// the core it would stay English whichever language the app runs in.
+pub const SELF: &str = "self";
 
-/// What a notice says: a key, and the names (or the timer) in it. A notice is the app's words and
-/// not somebody's, so it is translated where the language is: the core sends the sentence as a key
-/// and its arguments, and the app has the words for it.
-pub fn notice(key: &str, args: &[&str]) -> Value {
+/// What a notice says: which sentence (an id the app has words for) and its arguments, named so
+/// that neither side has to remember an order. A value is a name, a list of names (an array) or a
+/// number (a timer's seconds), and `SELF` stands where it names you.
+pub fn notice(key: &str, args: Value) -> Value {
     json!({ "notice": { "key": key, "args": args } })
-}
-
-/// A person's name as a notice's argument: the sentinel where it is you, and their name otherwise.
-/// The one rule for that, so "You" never reaches the app as words it would have to translate.
-pub fn as_arg(name: &str) -> String {
-    if name == "You" { YOU.to_string() } else { name.to_string() }
 }
 
 /// A shared contact: its name and the phone numbers in its vCard.
@@ -473,35 +467,15 @@ pub fn expiration(message: &wa::Message) -> u32 {
     context_info(message).and_then(|c| c.expiration).unwrap_or(0)
 }
 
-/// "X turned on disappearing messages…", as the phone words it; "updated the message timer"
-/// when it was already on (`previous` > 0) and only the duration changed.
-pub fn ephemeral_notice(who: &str, seconds: u32, previous: u32) -> String {
+/// Which sentence a disappearing-messages notice is. The app has the words for all three, and the
+/// timer's own length travels with it as the number it is, for the app to word too.
+pub fn ephemeral_key(seconds: u32, previous: u32) -> &'static str {
     if seconds == 0 {
-        return format!("{who} turned off disappearing messages.");
-    }
-    let did = if previous > 0 { "updated the message timer" } else { "turned on disappearing messages" };
-    format!("{who} {did}. New messages will disappear from this chat {} after they're sent, except when kept.", duration_words(seconds))
-}
-
-/// Which sentence a disappearing-messages notice is (the app has the words for all three).
-pub fn ephemeral_notice_key(seconds: u32, previous: u32) -> &'static str {
-    if seconds == 0 {
-        "system.timerOff"
+        "notice.timerOff"
     } else if previous > 0 {
-        "system.timerUpdated"
+        "notice.timerUpdated"
     } else {
-        "system.timerOn"
-    }
-}
-
-pub fn duration_words(seconds: u32) -> String {
-    match seconds {
-        86_400 => "24 hours".into(),
-        604_800 => "7 days".into(),
-        7_776_000 => "90 days".into(),
-        s if s % 86_400 == 0 => format!("{} days", s / 86_400),
-        s if s >= 3_600 => format!("{} hours", s / 3_600),
-        s => format!("{} minutes", (s / 60).max(1)),
+        "notice.timerOn"
     }
 }
 

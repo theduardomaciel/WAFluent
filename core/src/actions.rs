@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use log::warn;
+use serde_json::json;
 use whatsapp_rust::prelude::*;
 
 use crate::protocol::Event as Out;
@@ -215,8 +216,7 @@ pub async fn create_group(ctx: &Ctx, client: &Arc<Client>, subject: String, memb
             crate::add_notice(
                 ctx,
                 &chat_id,
-                format!("You created group \"{subject}\""),
-                extract::notice("system.groupCreated", &[extract::YOU, &subject]),
+                extract::notice("notice.groupCreated", json!({ "who": extract::SELF, "name": subject })),
                 store::unix_now(),
             );
             send_chat(ctx, &chat_id);
@@ -245,8 +245,7 @@ pub async fn set_group_subject(ctx: &Ctx, client: &Arc<Client>, chat_id: String,
             crate::add_notice(
                 ctx,
                 &chat_id,
-                format!("You changed the group name to \"{subject}\""),
-                extract::notice("system.groupRenamed", &[extract::YOU, &subject]),
+                extract::notice("notice.groupRenamed", json!({ "who": extract::SELF, "name": subject })),
                 store::unix_now(),
             );
         }
@@ -272,8 +271,7 @@ pub async fn set_group_description(ctx: &Ctx, client: &Arc<Client>, chat_id: Str
         Ok(()) => crate::add_notice(
             ctx,
             &chat_id,
-            "You changed the group description".into(),
-            extract::notice("system.groupDescription", &[extract::YOU]),
+            extract::notice("notice.groupDescription", json!({ "who": extract::SELF })),
             store::unix_now(),
         ),
         Err(e) => {
@@ -295,8 +293,7 @@ pub async fn set_group_picture(ctx: &Ctx, client: &Arc<Client>, chat_id: String,
             crate::add_notice(
                 ctx,
                 &chat_id,
-                "You changed this group's icon".into(),
-                extract::notice("system.groupIcon", &[extract::YOU]),
+                extract::notice("notice.groupIcon", json!({ "who": extract::SELF })),
                 store::unix_now(),
             );
             let _ = ctx.avatars.send(crate::avatars::Request { chat_id: chat_id.clone(), force: true });
@@ -322,8 +319,7 @@ pub async fn add_group_members(ctx: &Ctx, client: &Arc<Client>, chat_id: String,
         Ok(_) => crate::add_notice(
             ctx,
             &chat_id,
-            format!("You added {}", names.join(", ")),
-            extract::notice("system.membersAdded", &[extract::YOU, &names.join(", ")]),
+            extract::notice("notice.membersAdded", json!({ "who": extract::SELF, "names": names })),
             store::unix_now(),
         ),
         Err(e) => {
@@ -467,8 +463,7 @@ pub async fn pin_message(ctx: &Ctx, client: &Arc<Client>, chat_id: String, messa
                 crate::add_notice(
                     ctx,
                     &chat_id,
-                    "You pinned a message".into(),
-                    extract::notice("system.pinned", &[extract::YOU]),
+                    extract::notice("notice.pinned", json!({ "who": extract::SELF })),
                     store::unix_now(),
                 );
             }
@@ -551,27 +546,6 @@ pub async fn report_contact(ctx: &Ctx, client: &Arc<Client>, chat_id: String) {
         Err(e) => {
             warn!("report contact {chat_id} failed: {e}");
             notice(ctx, false, "Couldn't send the report.");
-        }
-    }
-}
-
-/// Writes the whole chat (everything stored on this PC) as WhatsApp's export text.
-pub fn export_chat(ctx: &Ctx, chat_id: &str, path: &str, utc_offset_minutes: i32) {
-    use chrono::{DateTime, FixedOffset};
-    let zone = FixedOffset::east_opt(utc_offset_minutes * 60).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
-    let lines = ctx.db().export_lines(chat_id);
-    let mut out = String::new();
-    for (ts, who, text) in &lines {
-        let when = DateTime::from_timestamp(*ts, 0)
-            .map(|t| t.with_timezone(&zone).format("%d/%m/%Y, %H:%M").to_string())
-            .unwrap_or_default();
-        out.push_str(&format!("{when} - {who}: {text}\n"));
-    }
-    match std::fs::write(path, out) {
-        Ok(()) => notice(ctx, true, format!("Exported {} messages", lines.len())),
-        Err(e) => {
-            warn!("export {chat_id} failed: {e}");
-            notice(ctx, false, "Couldn't write the export file.");
         }
     }
 }

@@ -30,8 +30,6 @@ phonenumber = "0.3"
 sha2 = { version = "0.11", default-features = false }
 # Poll secrets (already in whatsapp-rust's tree).
 getrandom = "0.4"
-# Chat export timestamps (wacore no longer re-exports chrono).
-chrono = "0.4"
 # Calls: the channels whatsapp-rust's voip takes sound through, and base64 for the frames
 # that cross the pipe to the app (both already in its tree).
 async-channel = "2"

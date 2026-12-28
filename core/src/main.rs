@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use log::{error, info, warn};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, mpsc};
 use whatsapp_rust::prelude::*;
@@ -545,10 +546,9 @@ fn spawn_expiry(ctx: Ctx) {
     });
 }
 
-/// A notice in the middle of a chat, shown at once: the sentence in English (the message's text,
-/// kept for search and as the fallback a row written before notices carried a key still needs) and
-/// the sentence as a key with its arguments, which is what the app words.
-pub(crate) fn add_notice(ctx: &Ctx, chat_id: &str, text: String, notice: serde_json::Value, ts: i64) {
+/// A notice in the middle of a chat, shown at once: which sentence it is and who it names. It has
+/// no text of its own — the app says it in the language it runs in.
+pub(crate) fn add_notice(ctx: &Ctx, chat_id: &str, notice: serde_json::Value, ts: i64) {
     let stored = StoredMessage {
         id: format!("notice-{ts}-{:x}", rand_u32()),
         from_me: false,
@@ -556,7 +556,7 @@ pub(crate) fn add_notice(ctx: &Ctx, chat_id: &str, text: String, notice: serde_j
         push_name: String::new(),
         ts,
         kind: "system".into(),
-        text,
+        text: String::new(),
         file_name: String::new(),
         status: 0,
     };
@@ -610,8 +610,7 @@ pub(crate) fn ephemeral_changed(ctx: &Ctx, chat_id: &str, seconds: u32, who: &st
     add_notice(
         ctx,
         chat_id,
-        extract::ephemeral_notice(who, seconds, previous),
-        extract::notice(extract::ephemeral_notice_key(seconds, previous), &[&extract::as_arg(who), &seconds.to_string()]),
+        extract::notice(extract::ephemeral_key(seconds, previous), json!({ "who": who_arg(who), "when": seconds })),
         ts,
     );
     send_chat(ctx, chat_id);
@@ -832,7 +831,10 @@ async fn on_command(ctx: &Ctx, client: &Arc<Client>, cmd: Command) {
             let (ctx, client) = (ctx.clone(), Arc::clone(client));
             tokio::spawn(async move { actions::report_contact(&ctx, &client, chat_id).await });
         }
-        Command::ExportChat { chat_id, path, utc_offset_minutes } => actions::export_chat(ctx, &chat_id, &path, utc_offset_minutes),
+        Command::ExportLines { chat_id } => {
+            let lines = ctx.db().export_lines(&chat_id);
+            ctx.send(Out::ExportLines { chat_id, lines });
+        }
         Command::Forward { chat_id, message_id, to } => {
             let (ctx, client) = (ctx.clone(), Arc::clone(client));
             tokio::spawn(async move { actions::forward(&ctx, &client, chat_id, message_id, to, true).await });
@@ -1158,8 +1160,7 @@ fn apply_control(ctx: &Ctx, chat_id: &str, control: extract::Control, who: &str)
                 add_notice(
                     ctx,
                     chat_id,
-                    format!("{who} pinned a message"),
-                    extract::notice("system.pinned", &[&extract::as_arg(who)]),
+                    extract::notice("notice.pinned", json!({ "who": who_arg(who) })),
                     if at_ms > 0 { at_ms / 1000 } else { store::unix_now() },
                 );
             }
@@ -2540,74 +2541,51 @@ fn ingest_conversation(s: &Store, conv: &wa::Conversation, upgraded: &mut Vec<(S
     Some(chat_id)
 }
 
-/// History carries WhatsApp's own notices as stubs: missed calls, group changes...
+/// History carries WhatsApp's own notices as stubs: missed calls, group changes... The app has the
+/// words for every one of them, so each is an id and the names (or the timer) it names.
 fn system_notice(s: &Store, wmi: &wa::WebMessageInfo, from_me: bool, actor: &str) -> Option<extract::Content> {
     use wa::web_message_info::StubType as T;
     let params = &wmi.message_stub_parameters;
-    let me = from_me || actor.is_empty();
-    let (who, arg_who) = if me { ("You".to_string(), extract::YOU.to_string()) } else { spelled(s, actor) };
-    let (names, arg_names) = {
-        let (names, args): (Vec<String>, Vec<String>) = params.iter().map(|p| spelled(s, p)).unzip();
-        (names.join(", "), args.join(", "))
-    };
+    let who = if from_me || actor.is_empty() { json!(extract::SELF) } else { named(s, actor) };
+    let names = Value::Array(params.iter().map(|p| named(s, p)).collect());
     let first = params.first().cloned().unwrap_or_default();
-    let (key, args, text) = match wmi.message_stub_type? {
-        T::CALL_MISSED_VOICE | T::CALL_MISSED_GROUP_VOICE => {
-            ("system.missedVoiceCall", vec![], "\u{1f4de} Missed voice call".to_string())
+    let (key, args) = match wmi.message_stub_type? {
+        T::CALL_MISSED_VOICE | T::CALL_MISSED_GROUP_VOICE => ("notice.missedVoiceCall", json!({})),
+        T::CALL_MISSED_VIDEO | T::CALL_MISSED_GROUP_VIDEO => ("notice.missedVideoCall", json!({})),
+        T::GROUP_CREATE => ("notice.groupCreated", json!({ "who": who, "name": first })),
+        T::GROUP_CHANGE_SUBJECT => ("notice.groupRenamed", json!({ "who": who, "name": first })),
+        T::GROUP_CHANGE_ICON => ("notice.groupIcon", json!({ "who": who })),
+        T::GROUP_CHANGE_DESCRIPTION => ("notice.groupDescription", json!({ "who": who })),
+        T::GROUP_PARTICIPANT_ADD => ("notice.membersAdded", json!({ "who": who, "names": names })),
+        T::GROUP_PARTICIPANT_REMOVE => ("notice.membersRemoved", json!({ "who": who, "names": names })),
+        T::GROUP_PARTICIPANT_LEAVE => ("notice.membersLeft", json!({ "names": names })),
+        T::GROUP_PARTICIPANT_PROMOTE => ("notice.memberPromoted", json!({ "who": who, "names": names })),
+        T::GROUP_PARTICIPANT_INVITE | T::GROUP_PARTICIPANT_LINKED_GROUP_JOIN | T::GROUP_PARTICIPANT_ADD_REQUEST_JOIN => {
+            ("notice.membersJoined", json!({ "names": names }))
         }
-        T::CALL_MISSED_VIDEO | T::CALL_MISSED_GROUP_VIDEO => {
-            ("system.missedVideoCall", vec![], "\u{1f4f9} Missed video call".to_string())
-        }
-        T::GROUP_CREATE => ("system.groupCreated", vec![arg_who, first.clone()], format!("{who} created group \"{first}\"")),
-        T::GROUP_CHANGE_SUBJECT => (
-            "system.groupRenamed",
-            vec![arg_who, first.clone()],
-            format!("{who} changed the group name to \"{first}\""),
-        ),
-        T::GROUP_CHANGE_ICON => ("system.groupIcon", vec![arg_who], format!("{who} changed this group's icon")),
-        T::GROUP_CHANGE_DESCRIPTION => {
-            ("system.groupDescription", vec![arg_who], format!("{who} changed the group description"))
-        }
-        T::GROUP_PARTICIPANT_ADD => ("system.membersAdded", vec![arg_who, arg_names.clone()], format!("{who} added {names}")),
-        T::GROUP_PARTICIPANT_REMOVE => {
-            ("system.membersRemoved", vec![arg_who, arg_names.clone()], format!("{who} removed {names}"))
-        }
-        T::GROUP_PARTICIPANT_LEAVE => ("system.membersLeft", vec![arg_names.clone()], format!("{names} left")),
-        T::GROUP_PARTICIPANT_PROMOTE => (
-            "system.memberPromoted",
-            vec![arg_who, arg_names.clone()],
-            format!("{who} made {names} an admin"),
-        ),
-        T::GROUP_PARTICIPANT_INVITE | T::GROUP_PARTICIPANT_LINKED_GROUP_JOIN | T::GROUP_PARTICIPANT_ADD_REQUEST_JOIN => (
-            "system.membersJoined",
-            vec![arg_names.clone()],
-            format!("{names} joined using this group's invite link"),
-        ),
         T::CHANGE_EPHEMERAL_SETTING => match first.parse::<u32>() {
-            Ok(seconds) => (
-                extract::ephemeral_notice_key(seconds, 0),
-                vec![arg_who, seconds.to_string()],
-                extract::ephemeral_notice(&who, seconds, 0),
-            ),
-            Err(_) => ("system.timerChanged", vec![arg_who], format!("{who} changed the disappearing messages setting")),
+            Ok(seconds) => (extract::ephemeral_key(seconds, 0), json!({ "who": who, "when": seconds })),
+            Err(_) => ("notice.timerChanged", json!({ "who": who })),
         },
         T::BLOCK_CONTACT => if first == "true" {
-            ("system.blocked", vec![], "You blocked this contact".to_string())
+            ("notice.blocked", json!({}))
         } else {
-            ("system.unblocked", vec![], "You unblocked this contact".to_string())
+            ("notice.unblocked", json!({}))
         },
         _ => return None,
     };
-    let args: Vec<&str> = args.iter().map(|a| a.as_str()).collect();
-    Some(extract::system(text, extract::notice(key, &args)))
+    Some(extract::system(extract::notice(key, args)))
 }
 
 /// WebMessageInfo.Status -> 1 sent, 2 delivered, 3 read.
-/// A person spelled the two ways a notice needs them: the English its text keeps ("You" for you),
-/// and the argument the app words, where you are the sentinel and everybody else their own name.
-fn spelled(s: &Store, jid: &str) -> (String, String) {
-    let name = if s.is_me(jid) { "You".to_string() } else { s.person_name(jid, "") };
-    (name.clone(), extract::as_arg(&name))
+/// Who a notice names, as the app words it: the sentinel where it is you, their name otherwise.
+fn named(s: &Store, jid: &str) -> Value {
+    if s.is_me(jid) { json!(extract::SELF) } else { json!(s.person_name(jid, "")) }
+}
+
+/// A name already in hand (not an address) as a notice's argument: the sentinel where it is you.
+fn who_arg(name: &str) -> Value {
+    if name == "You" { json!(extract::SELF) } else { json!(name) }
 }
 
 fn delivery(wmi: &wa::WebMessageInfo) -> u8 {

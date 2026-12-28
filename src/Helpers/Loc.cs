@@ -37,6 +37,13 @@ public static class Loc
     /// <summary>The text for a key, in the language the app is running in.</summary>
     public static string T(string key) => Strings.GetString(key, CultureInfo.CurrentUICulture) ?? key;
 
+    /// <summary>
+    /// The text for a key, or null when nothing carries it. A sentence whose id comes from the core
+    /// (a notice) asks this way, so an id this build doesn't know reads as nothing rather than as the
+    /// id itself.
+    /// </summary>
+    public static string? Try(string key) => Strings.GetString(key, CultureInfo.CurrentUICulture);
+
     /// <summary>Text for a key with numbers or names in it: "Quick reaction {0}: {1}".</summary>
     public static string T(string key, params object?[] parts) => string.Format(T(key), parts);
 

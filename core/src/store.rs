@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::extract::{Media, Quote};
-use crate::protocol::{CallLogDto, ChatDto, ContactDto, MediaDto, MessageDto, PhoneDto, PinnedDto, PreviewDto, ReplyDto, StarredDto};
+use crate::protocol::{CallLogDto, ChatDto, ContactDto, ExportLineDto, MediaDto, MessageDto, PhoneDto, PinnedDto, PreviewDto, ReplyDto, StarredDto};
 
 pub struct Store {
     db: Connection,
@@ -1076,48 +1076,35 @@ impl Store {
     }
 
     /// Every message of a chat, oldest first, for export: (ts, from_me, sender name, text line).
-    pub fn export_lines(&self, chat_id: &str) -> Vec<(i64, String, String)> {
+    /// A chat's whole history for the text export: when, who, and the line it shows. The line comes
+    /// in the shape a chat row's does — a label or a notice for the app to word — because a notice
+    /// has no words of its own and only the app knows the language to say one in.
+    pub fn export_lines(&self, chat_id: &str) -> Vec<ExportLineDto> {
         let Ok(mut stmt) = self.db.prepare(
-            "SELECT id, from_me, sender, push_name, ts, kind, text, file_name, status FROM messages WHERE chat_id = ?1 ORDER BY ts, rowid",
+            "SELECT m.from_me, m.sender, m.push_name, m.ts, m.kind, m.text, m.file_name, e.data
+             FROM messages m LEFT JOIN extras e ON e.chat_id = m.chat_id AND e.message_id = m.id
+             WHERE m.chat_id = ?1 ORDER BY m.ts, m.rowid",
         ) else {
             return Vec::new();
         };
-        let rows: Vec<StoredMessage> = stmt
+        let rows: Vec<(bool, String, String, i64, String, String, String, Option<String>)> = stmt
             .query_map([chat_id], |r| {
-                Ok(StoredMessage {
-                    id: r.get(0)?,
-                    from_me: r.get(1)?,
-                    sender: r.get(2)?,
-                    push_name: r.get(3)?,
-                    ts: r.get(4)?,
-                    kind: r.get(5)?,
-                    text: r.get(6)?,
-                    file_name: r.get(7)?,
-                    status: r.get(8)?,
-                })
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
             })
             .map(|rows| rows.flatten().collect())
             .unwrap_or_default();
         rows.into_iter()
-            .map(|m| {
-                let who = if m.from_me {
+            .map(|(from_me, sender, push_name, ts, kind, text, file_name, extra)| {
+                let who = if from_me {
                     "You".to_string()
-                } else if m.sender.is_empty() {
+                } else if sender.is_empty() {
                     self.person_name(chat_id, "")
                 } else {
-                    self.person_label(&m.sender, &m.push_name)
+                    self.person_label(&sender, &push_name)
                 };
-                let text = match m.kind.as_str() {
-                    "text" => m.text.clone(),
-                    "deleted" => "This message was deleted".into(),
-                    "poll" => if m.text.is_empty() { "<Poll>".to_string() } else { format!("<Poll> {}", m.text) },
-                    "viewonce" => if m.text.is_empty() { "<View once>".to_string() } else { format!("<View once {}>", m.text) },
-                    kind => {
-                        let label = preview(kind, "", &m.file_name).text;
-                        if m.text.is_empty() { format!("<{label}>") } else { format!("<{label}> {}", m.text) }
-                    }
-                };
-                (m.ts, who, text)
+                let mut preview = preview(&kind, &plain_mentions(&self.render_mentions(&text)), &file_name);
+                preview.notice = extra.and_then(|data| serde_json::from_str::<serde_json::Value>(&data).ok()).and_then(|extra| extra.get("notice").cloned());
+                ExportLineDto { ts, who, preview }
             })
             .collect()
     }
@@ -3092,6 +3079,7 @@ fn base64(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn store() -> Store {
         Store::open(std::path::Path::new(":memory:")).expect("an in-memory store")
@@ -3135,29 +3123,26 @@ mod tests {
         );
     }
 
-    /// A notice is the app's words, so what it needs from the store is which sentence it is and
-    /// the names in it. A system row written before notices carried a key keeps no notice at all,
-    /// and the app falls back to the English the row has.
+    /// A notice is the app's words, so a row carries which sentence it is and who it names, and no
+    /// words of its own: a name that has a comma in it stays one name, because the names are a list
+    /// and not a sentence the app has to split.
     #[test]
     fn a_notice_carries_which_sentence_it_is() {
         let s = store();
         let chat_id = "5511999990003@g.us";
         s.ensure_chat(chat_id, true);
-        let mut notice = message("N1", "", 100);
-        notice.kind = "system".into();
-        notice.text = "Alice added Bob".into();
-        s.insert_message(chat_id, &notice);
-        s.insert_extra(chat_id, "N1", &[], Some(&crate::extract::notice("system.membersAdded", &["Alice", "Bob"])));
-        let mut old = message("N2", "", 200);
-        old.kind = "system".into();
-        old.text = "Alice added Bob".into();
-        s.insert_message(chat_id, &old);
+        let mut row = message("N1", "", 100);
+        (row.kind, row.text) = ("system".into(), String::new());
+        s.insert_message(chat_id, &row);
+        let args = json!({ "who": crate::extract::SELF, "names": ["Alice", "Bob, the builder"] });
+        s.insert_extra(chat_id, "N1", &[], Some(&crate::extract::notice("notice.membersAdded", args)));
 
-        let dto = s.to_dto(chat_id, notice);
+        let dto = s.to_dto(chat_id, row);
+        assert_eq!(dto.text, "", "a notice has no words of its own");
         let carried = dto.extra.expect("the notice reaches the app").to_string();
-        assert!(carried.contains("\"system.membersAdded\""), "key: {carried}");
-        assert!(carried.contains("\"Bob\""), "names: {carried}");
-        assert!(s.to_dto(chat_id, old).extra.is_none(), "a row from before has no notice to word");
+        assert!(carried.contains("notice.membersAdded"), "key: {carried}");
+        assert!(carried.contains("Bob, the builder"), "names keep their commas: {carried}");
+        assert!(carried.contains(crate::extract::SELF), "who: {carried}");
     }
 
     /// A chat row says what its last message says: when that message is a notice, the row carries
@@ -3169,17 +3154,43 @@ mod tests {
         let chat_id = "5511999990010@s.whatsapp.net";
         s.ensure_chat(chat_id, false);
         let mut notice = message("N1", "", 100);
-        notice.kind = "system".into();
-        notice.text = "You pinned a message".into();
+        (notice.kind, notice.text) = ("system".into(), String::new());
         s.insert_message(chat_id, &notice);
-        s.insert_extra(chat_id, "N1", &[], Some(&crate::extract::notice("system.pinned", &[crate::extract::YOU])));
+        let args = json!({ "who": crate::extract::SELF });
+        s.insert_extra(chat_id, "N1", &[], Some(&crate::extract::notice("notice.pinned", args)));
 
         let row = s.chat(chat_id).expect("the chat");
         assert_eq!(row.preview.kind, "system");
-        assert_eq!(row.preview.text, "You pinned a message", "the English stays the fallback");
+        assert_eq!(row.preview.text, "", "the row has no English to show");
         let notice = row.preview.notice.expect("the row carries the sentence to word").to_string();
-        assert!(notice.contains("system.pinned"), "key: {notice}");
-        assert!(notice.contains(crate::extract::YOU), "who: {notice}");
+        assert!(notice.contains("notice.pinned"), "key: {notice}");
+        assert!(notice.contains(crate::extract::SELF), "who: {notice}");
+    }
+
+    /// The text export is built from the same lines the app shows, so a notice in an exported chat
+    /// is worded in the app's language too, and an attachment still names itself and keeps its
+    /// caption.
+    #[test]
+    fn an_exported_line_is_a_line_the_app_can_word() {
+        let s = store();
+        let chat_id = "5511999990011@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        let mut pinned = message("N1", "", 100);
+        (pinned.kind, pinned.text, pinned.from_me) = ("system".into(), String::new(), true);
+        s.insert_message(chat_id, &pinned);
+        let args = json!({ "who": crate::extract::SELF });
+        s.insert_extra(chat_id, "N1", &[], Some(&crate::extract::notice("notice.pinned", args)));
+        let mut photo = message("P1", chat_id, 200);
+        (photo.kind, photo.text) = ("image".into(), "The waterfall".into());
+        s.insert_message(chat_id, &photo);
+
+        let lines = s.export_lines(chat_id);
+        assert_eq!(lines.len(), 2);
+        let notice = lines.iter().find(|l| l.preview.kind == "system").expect("the notice's line");
+        assert!(notice.preview.notice.is_some(), "the export carries the sentence to word");
+        assert_eq!(notice.who, "You");
+        let media = lines.iter().find(|l| l.preview.kind == "image").expect("the photo's line");
+        assert_eq!((media.preview.text.as_str(), media.preview.label), ("The waterfall", false));
     }
 
     /// The panel's Recents are the stickers you sent, newest first, each file once: the ones
@@ -3229,9 +3240,6 @@ mod tests {
         );
     }
 
-    /// A page of a chat carries what every bubble needs — its attachment, its preview, its
-    /// flags — read with the message rather than asked for once per row.
-    #[test]
     /// The media panel and search read their rows the way a page does: the same parts, from one
     /// pass instead of six statements a message.
     #[test]
@@ -3274,6 +3282,9 @@ mod tests {
         assert_eq!(s.search(chat_id, "beach").len(), 1);
     }
 
+    /// A page of a chat carries what every bubble needs — its attachment, its preview, its flags —
+    /// read with the message rather than asked for once per row.
+    #[test]
     fn a_page_carries_what_each_bubble_needs() {
         let s = store();
         let chat_id = "5511999990005@s.whatsapp.net";

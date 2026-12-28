@@ -366,18 +366,51 @@ public sealed partial class MainViewModel
         else Notify(true, Helpers.Loc.T("text.reportedToWhatsApp"));
     }
 
-    /// <summary>Exports everything this PC has of the chat (the core writes the file; sample: what's loaded).</summary>
+    /// <summary>
+    /// Exports everything this PC has of the chat as text. The core knows the history but not the
+    /// language, so it hands over each line for the app to word, and the app writes the file.
+    /// </summary>
     public void ExportChat(Chat chat, string path)
     {
         if (_core is not null && chat.Id.Length > 0)
         {
-            _core.ExportChat(chat.Id, path);
+            _exportTo = path;
+            _core.ReadExportLines(chat.Id);
             return;
         }
-        var lines = chat.Messages.Where(m => m.Kind != MessageKind.DateDivider)
-            .Select(m => $"{m.Timestamp:dd/MM/yyyy, HH:mm} - {(m.IsOutgoing ? "You" : m.SenderName.Length > 0 ? m.SenderName : chat.Name)}: {Format.QuotePreview(m)}");
-        File.WriteAllLines(path, lines);
-        Notify(true, Helpers.Loc.T("text.exportedMessages", chat.Messages.Count(m => m.Kind != MessageKind.DateDivider)));
+        Write(chat.Name, chat.Messages.Where(m => m.Kind != MessageKind.DateDivider)
+            .Select(m => ExportLine(Format.FromUnix(m.UnixTs), m.IsOutgoing ? "You" : m.SenderName.Length > 0 ? m.SenderName : chat.Name, Format.PreviewOf(m)))
+            .ToList(), path);
+    }
+
+    /// <summary>Where the export that was asked for is going, until the core answers with its lines.</summary>
+    private string _exportTo = "";
+
+    private void OnExportLines(string chatId, IReadOnlyList<ExportLineDto> lines)
+    {
+        var path = _exportTo;
+        _exportTo = "";
+        if (path.Length == 0) return;
+        var name = _byId.TryGetValue(chatId, out var chat) ? chat.Name : "";
+        Write(name, lines.Select(l => ExportLine(Format.FromUnix(l.Ts), l.Who, l.Preview)).ToList(), path);
+    }
+
+    /// <summary>"28/09/2026, 21:15 - Name: what it says", the way WhatsApp's own export reads.</summary>
+    private static string ExportLine(DateTime when, string who, PreviewDto preview) =>
+        $"{when:dd/MM/yyyy, HH:mm} - {who}: {Format.ExportBody(preview)}";
+
+    private async void Write(string chatName, IReadOnlyList<string> lines, string path)
+    {
+        try
+        {
+            await File.WriteAllLinesAsync(path, lines);
+            Notify(true, Helpers.Loc.T("text.exportedMessages", lines.Count));
+        }
+        catch (Exception e)
+        {
+            AppLog.Write($"writing the export of {chatName} failed", e);
+            Notify(false, Helpers.Loc.T("text.couldntWriteTheExportFile"));
+        }
     }
 
     /// <summary>Photos, stickers, voice notes and files among the loaded messages.</summary>

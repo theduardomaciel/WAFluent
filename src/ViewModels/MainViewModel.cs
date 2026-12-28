@@ -57,6 +57,7 @@ public sealed partial class MainViewModel : Observable
         core.MessageReceived += OnMessage;
         core.OlderMessagesReceived += OnOlderMessages;
         core.AvatarReceived += OnAvatar;
+        core.ExportLinesReceived += OnExportLines;
         // A sticker with sound arrives as two files: the sticker, then its track, filed under the
         // message's id with a suffix so neither can take the other's place. The track has no row
         // of its own to fail on, so a failure there just leaves the button without sound.

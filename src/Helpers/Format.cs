@@ -94,7 +94,7 @@ public static class Format
     /// in front of a question; a quote shows the question and nothing else.</summary>
     public static string PreviewLine(PreviewDto preview, bool inRow = true) => preview.Kind switch
     {
-        "system" => NoticeLine(preview.Notice, preview.Text),
+        "system" => NoticeLine(preview.Notice),
         "call" when preview.Text.Length > 0 => CallTitle(preview.Text),
         "poll" when inRow && !preview.Label && preview.Text.Length > 0 => $"{Loc.T("text.poll")}: {preview.Text}",
         _ when !preview.Label => preview.Text,
@@ -113,6 +113,27 @@ public static class Format
         "viewonce" => ViewOnceNoun(preview.Text),
         _ => Loc.T("text.message"),
     };
+
+    /// <summary>
+    /// One line of a chat's text export, WhatsApp's way: what the row would say, except that an
+    /// attachment names itself in angle brackets ("&lt;Photo&gt; the beach", "&lt;Boarding pass.png&gt;").
+    /// </summary>
+    public static string ExportBody(PreviewDto preview) => preview.Kind switch
+    {
+        "poll" => preview.Text.Length > 0 ? $"<Poll> {preview.Text}" : "<Poll>",
+        "viewonce" => preview.Text.Length > 0 ? $"<View once {preview.Text}>" : "<View once>",
+        "text" or "system" or "call" or "deleted" => PreviewLine(preview),
+        _ => What(preview),
+    };
+
+    /// <summary>An attachment for the export: its label, and any caption after it.</summary>
+    private static string What(PreviewDto preview)
+    {
+        var label = preview.Label ? PreviewLine(preview)
+                  : preview.Kind == "document" ? preview.Text
+                  : PreviewLine(preview with { Label = true, Text = "" });
+        return preview.Text.Length > 0 && !preview.Label ? $"<{label}> {preview.Text}" : $"<{label}>";
+    }
 
     /// <summary>
     /// A message's own line in the shape a preview from the core comes in, so that one table above
@@ -149,78 +170,73 @@ public static class Format
     };
 
     /// <summary>
-    /// The argument a notice's sentence carries where it names you: the core sends "you" there,
-    /// since a name written by the core would be English and "You" is the app's word.
+    /// A notice's sentence, and the id it is. A notice is the app's voice and not somebody's, so it
+    /// carries no words: the core says which sentence it is (an id the app's own words are filed
+    /// under) and who it names, and the app says it in the language it runs in.
     /// </summary>
-    private const string You = "you";
+    private static (string Sentence, string Key) Notice(MessageDto dto)
+    {
+        var (key, args) = NoticeOf(NoticeIn(dto.Extra));
+        return (Loc.Try(key) is { } sentence ? Fill(sentence, args) : Loc.T("text.message"), key);
+    }
 
     /// <summary>
-    /// A notice's sentence. A notice is the app's words and not somebody's, so the core sends which
-    /// sentence it is and the names in it, and the app says it in the language it runs in. A row the
-    /// core wrote in English before notices carried a key — and a key this version of the app
-    /// doesn't know — keeps the core's text rather than showing a raw key to somebody.
+    /// A notice's sentence in the user's language. An id this build has no words for — a core newer
+    /// than the app — says "Message" rather than showing somebody a key.
     /// </summary>
-    public static string Notice(MessageDto dto) => NoticeLine(NoticeIn(dto.Extra), dto.Text);
+    private static string NoticeLine(JsonElement? notice)
+    {
+        var (key, args) = NoticeOf(notice);
+        return Loc.Try(key) is { } sentence ? Fill(sentence, args) : Loc.T("text.message");
+    }
 
-    /// <summary>Which sentence a message's notice is ("system.pinned"), or "" for a row from before.</summary>
-    private static string NoticeKey(MessageDto dto) => NoticeOf(NoticeIn(dto.Extra)).Key;
-
-    /// <summary>
-    /// A notice's sentence in the user's language, or the English the core wrote for the line when
-    /// this version doesn't know the sentence (a row from before, or a newer core).
-    /// </summary>
-    private static string NoticeLine(JsonElement? notice, string fallback) =>
-        NoticeOf(notice) is (var key, var args) && Words(key, args) is { } words ? words : fallback;
-
-    /// <summary>The notice a message's extras carry, or null for a row that has none.</summary>
+    /// <summary>The notice a message's extras carry, or null for a row that carries none.</summary>
     private static JsonElement? NoticeIn(JsonElement? extra) =>
         extra is { ValueKind: JsonValueKind.Object } blob && blob.TryGetProperty("notice", out var notice)
             ? notice
             : null;
 
-    /// <summary>Which sentence a notice is, and the names (or the timer) in it: {key, args}.</summary>
-    private static (string Key, string[] Args) NoticeOf(JsonElement? notice)
+    /// <summary>Which sentence a notice is, and the arguments it names: {key, args}.</summary>
+    private static (string Key, Dictionary<string, string> Args) NoticeOf(JsonElement? notice)
     {
         if (notice is not { ValueKind: JsonValueKind.Object } sentence
             || !sentence.TryGetProperty("key", out var key) || key.GetString() is not { Length: > 0 } id)
             return ("", []);
-        var args = sentence.TryGetProperty("args", out var list) && list.ValueKind == JsonValueKind.Array
-            ? list.EnumerateArray().Select(arg => arg.GetString() ?? "").ToArray()
-            : [];
+        var args = new Dictionary<string, string>();
+        if (sentence.TryGetProperty("args", out var named) && named.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var arg in named.EnumerateObject())
+            {
+                args[arg.Name] = ArgWords(arg.Value);
+            }
+        }
         return (id, args);
     }
 
-    /// <summary>A notice's sentence in the user's language, or null for one this version doesn't know.</summary>
-    private static string? Words(string key, string[] args) => key switch
+    /// <summary>
+    /// One of a notice's arguments, in the words the app would say it with: a name, a list of names,
+    /// or a timer's length. The sentinel the core sends where it means you is the app's "You".
+    /// </summary>
+    private static string ArgWords(JsonElement arg) => arg.ValueKind switch
     {
-        "system.groupCreated" => Loc.T("text.notice.groupCreated", Who(args, 0), Who(args, 1)),
-        "system.groupRenamed" => Loc.T("text.notice.groupRenamed", Who(args, 0), Who(args, 1)),
-        "system.groupIcon" => Loc.T("text.notice.groupIcon", Who(args, 0)),
-        "system.groupDescription" => Loc.T("text.notice.groupDescription", Who(args, 0)),
-        "system.membersAdded" => Loc.T("text.notice.membersAdded", Who(args, 0), Who(args, 1)),
-        "system.membersRemoved" => Loc.T("text.notice.membersRemoved", Who(args, 0), Who(args, 1)),
-        "system.membersLeft" => Loc.T("text.notice.membersLeft", Who(args, 0)),
-        "system.memberPromoted" => Loc.T("text.notice.memberPromoted", Who(args, 0), Who(args, 1)),
-        "system.membersJoined" => Loc.T("text.notice.membersJoined", Who(args, 0)),
-        "system.pinned" => Loc.T("text.notice.pinned", Who(args, 0)),
-        "system.blocked" => Loc.T("text.notice.blocked"),
-        "system.unblocked" => Loc.T("text.notice.unblocked"),
-        "system.missedVoiceCall" => Loc.T("text.notice.missedVoiceCall"),
-        "system.missedVideoCall" => Loc.T("text.notice.missedVideoCall"),
-        "system.timerOn" => Loc.T("text.notice.timerOn", Who(args, 0), Length(args, 1)),
-        "system.timerUpdated" => Loc.T("text.notice.timerUpdated", Who(args, 0), Length(args, 1)),
-        "system.timerOff" => Loc.T("text.notice.timerOff", Who(args, 0)),
-        "system.timerChanged" => Loc.T("text.notice.timerChanged", Who(args, 0)),
-        _ => null,
+        JsonValueKind.Array => string.Join(", ", arg.EnumerateArray().Select(ArgWords)),
+        JsonValueKind.Number when arg.TryGetUInt32(out var seconds) => DurationWords(seconds),
+        JsonValueKind.String => arg.GetString() is { } name ? (name == Self ? Loc.T("text.you") : name) : "",
+        _ => "",
     };
 
     /// <summary>
-    /// One of the people a notice names. A list of them comes as a single argument ("Alice, you"),
-    /// and each name is worded on its own, so a list reads right in a language too.
+    /// A notice's sentence with its arguments in place. The arguments are named ({who}, {names},
+    /// {when}), so a language may put them in the order it needs, and one pass means a name that
+    /// happens to look like another placeholder is left alone.
     /// </summary>
-    private static string Who(string[] args, int at) => at < args.Length
-        ? string.Join(", ", args[at].Split(", ").Select(name => name == You ? Loc.T("text.you") : name))
-        : "";
+    private static string Fill(string sentence, Dictionary<string, string> args) =>
+        Placeholder.Replace(sentence, m => args.GetValueOrDefault(m.Groups[1].Value) ?? m.Value);
+
+    private static readonly System.Text.RegularExpressions.Regex Placeholder = new(@"\{(\w+)\}");
+
+    /// <summary>Where a notice names you: the core sends this, since "You" written there would be English.</summary>
+    private const string Self = "self";
 
     /// <summary>A timer's length in the user's words ("24 hours", "3 hours").</summary>
     private static string DurationWords(uint seconds) => seconds switch
@@ -232,10 +248,6 @@ public static class Format
         _ when seconds >= 3_600 => Loc.T("text.hours", seconds / 3_600),
         _ => Loc.T("text.minutes", Math.Max(1u, seconds / 60)),
     };
-
-    /// <summary>A notice's timer argument, in words; anything unreadable is said as it came.</summary>
-    private static string Length(string[] args, int at) =>
-        at < args.Length && uint.TryParse(args[at], out var seconds) ? DurationWords(seconds) : "";
 
     /// <summary>Text with mentions as plain "@Name" (the markers and who they point at dropped).</summary>
     public static string PlainMentions(string text)
@@ -469,12 +481,8 @@ public static class Format
                      double width = 300, double height = 200, string noticeKey = "")
         {
             // A notice about disappearing messages opens with the timer's icon and ends in a link to
-            // that page: the key says so, and a row written before notices carried one is recognised
-            // by the English it still says.
-            var timerNotice = kind == MessageKind.System
-                              && (noticeKey.StartsWith("system.timer", StringComparison.Ordinal)
-                                  || text.Contains("disappearing messages", StringComparison.Ordinal)
-                                  || text.Contains("message timer", StringComparison.Ordinal));
+            // that page; the id it carries says so.
+            var timerNotice = noticeKey.StartsWith("notice.timer", StringComparison.Ordinal);
             return new()
             {
                 Id = dto.Id,
@@ -553,7 +561,8 @@ public static class Format
             case "poll" when dto.Extra is not null:
                 return Make(MessageKind.Poll, dto.Text);
             case "system":
-                return Make(MessageKind.System, Notice(dto), noticeKey: NoticeKey(dto));
+                var notice = Notice(dto);
+                return Make(MessageKind.System, notice.Sentence, noticeKey: notice.Key);
             case "call":
                 // The heading is the app's to word, as the card's details already are; the core's
                 // own English title stays what CallCard reads the two facts out of.
