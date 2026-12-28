@@ -4,6 +4,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
+using WhatsAppNative.Helpers;
 using WhatsAppNative.Models;
 using WhatsAppNative.Services;
 
@@ -99,6 +100,7 @@ public sealed partial class MainWindow
             if (e.PropertyName == nameof(ViewModel.UnreadChats) && _tray is not null) _tray.ToolTipText = TrayToolTip();
         };
         Closed += (_, _) => _tray?.Dispose();
+        Closed += (_, _) => VideoPreload.Drop();
         UpdateTrayIcon();
     }
 

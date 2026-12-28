@@ -132,6 +132,10 @@ public sealed partial class AlbumGrid : Grid
             if (more > 0 && Album is { } album) Expand?.Invoke(album);
             else Open?.Invoke(item, tile);
         };
+        // Pointing at a cell opens its video in the background (Helpers/VideoPreload.cs): opening one
+        // takes longer than the flight, so a click that follows a moment's hover is already playing.
+        if (item.Kind == MessageKind.Video && item.MediaPath is { } video && File.Exists(video))
+            tile.PointerEntered += (_, _) => _ = VideoPreload.WarmAsync(video);
         tile.ContextRequested += (_, e) => Menu?.Invoke(item, tile, e);
         tile.CanDrag = more == 0;
         tile.DragStarting += (sender, e) => DragOut?.Invoke(sender, e);
