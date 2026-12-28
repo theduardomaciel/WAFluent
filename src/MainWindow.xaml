@@ -1514,9 +1514,12 @@
                         </Button>
                     </StackPanel>
 
-                    <!-- Settings (MainWindow.Settings.cs) -->
-                    <ScrollViewer x:Name="SettingsPanel" Grid.Row="1" Grid.RowSpan="3" Visibility="Collapsed" Padding="16,4,16,16">
-                        <StackPanel Spacing="20">
+                    <!-- Settings (MainWindow.Settings.cs). No bottom padding on the scroller: padding on a
+                         ScrollViewer shrinks the viewport it clips with, so the last of the list came with a
+                         16 px band of cropped content under it. The room at the end is the panel's own
+                         margin, which scrolls with the list instead. -->
+                    <ScrollViewer x:Name="SettingsPanel" Grid.Row="1" Grid.RowSpan="3" Visibility="Collapsed" Padding="16,4,16,0">
+                        <StackPanel Spacing="20" Margin="0,0,0,16">
                             <TextBlock Text="{x:Bind helpers:Loc.T('settings.customization')}" FontWeight="SemiBold" />
                             <ComboBox x:Name="ThemeBox" Header="{x:Bind helpers:Loc.T('settings.theme')}" MinWidth="200" />
                             <StackPanel Spacing="4">
