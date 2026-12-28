@@ -113,6 +113,27 @@ every pass, which was moving the conversation while it opened.
 scroll bar's length is a guess until you have scrolled through. What is on screen is exact, since the
 view is pinned to the end and the rows next to it are measured for real.
 
+## The frame a page of older history lands on can be short of rows
+
+**Watch for:** a band of empty conversation for a single frame as an older page arrives while
+scrolling, worst in the middle of a long chat. What does *not* happen any more is the content jumping
+onto the new page: the messages being read stay where they are.
+
+**Where:** `ChatLayout.MeasureOverride` counts the rows that land in front of the first one
+(`_prepended`), reads the realization rect as if the view had already moved down by their height,
+places the rows it finds there — the ones that were on screen, still realized, nothing built — and
+then asks the window to move, through `Prepended`. `RowsWentInAbove` / `KeepView` in
+`src/MainWindow.xaml.cs` answer with a `ChangeView`, and ask again a turn later if the scroll view
+would not take it while measuring.
+
+**Why it can show:** the move is asked for from inside a measure pass. When the scroll view takes it
+only on a later turn, the frame in between has its rows placed where they now are and the offset
+still where it was, so the top of the viewport is left uncovered. Measured at up to 71 px — a row or
+two — against 60 px for frames that moved nothing, once per page arrival.
+
+**Next step if it does:** place the rows at their old coordinates on the pass that moves the view,
+and let the next pass place them where they are; the offset then always arrives before the rows move.
+
 ## The scroll trace is gone
 
 The trace that named the culprits above — every move of the conversation's view, and every ask to
