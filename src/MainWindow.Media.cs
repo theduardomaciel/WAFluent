@@ -117,13 +117,6 @@ public sealed partial class MainWindow
 
     // ───────────── Videos and GIFs ─────────────
 
-    /// <summary>Pointing at a video's bubble opens its player early, as a cell in an album does.</summary>
-    private void Video_PointerEntered(object sender, PointerRoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { Tag: Message { Kind: MessageKind.Video, MediaPath: { } path } } && File.Exists(path))
-            _ = VideoPreload.WarmAsync(path);
-    }
-
     private void Video_Tapped(object sender, TappedRoutedEventArgs e)
     {
         if (ViewModel.IsSelecting || sender is not FrameworkElement { Tag: Message m }) return;

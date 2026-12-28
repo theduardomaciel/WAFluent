@@ -4,70 +4,123 @@ using Windows.Media.Playback;
 namespace WhatsAppNative.Helpers;
 
 /// <summary>
-/// A video's player, opened before it is asked for. Opening one takes about half a second even for
-/// a small file already on this PC (measured on a 1.2 MB clip: 450–500 ms from any kind of source —
-/// a path, a file, or the bytes already in memory — against 30 ms to start it once open), which is
-/// longer than the flight out of the cell, so the first frame used to arrive after the picture had
-/// landed. Pointing at a cell gives the player that head start; the viewer takes it over from there.
+/// Players for the videos just watched, and for the one most likely to be watched next. Opening one
+/// takes 450–500 ms even for a small file already on this PC — from a path, a StorageFile or the
+/// bytes held in memory alike, so no source is quicker — against 30 ms to start it once open: the
+/// first video of a session pays that, and every viewing after it (the same video again, or the next
+/// one of its album) is ready the moment it is clicked. Two at most, so watching stays cheap: the
+/// player that has just finished, and the one after it.
 /// </summary>
 public static class VideoPreload
 {
-    /// <summary>The pointer has to rest on a cell this long before its video is opened: sweeping
-    /// across an album would otherwise open and drop a player per cell.</summary>
-    private static readonly TimeSpan Rest = TimeSpan.FromMilliseconds(120);
+    /// <summary>How many opened players are worth keeping: the video just watched, and the next one.</summary>
+    private const int Capacity = 2;
 
-    private static MediaPlayer? _player;
-    private static string? _path;
-    private static volatile bool _opened;
-    private static int _asked;
+    /// <summary>How long an open is given before the queue moves on, so one bad file can't hold it.</summary>
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(15);
 
-    /// <summary>Opens a player for a file in the background, replacing whatever was warmed before.</summary>
-    public static async Task WarmAsync(string path)
+    private static readonly Dictionary<string, MediaPlayer> Ready = [];   // by file path
+    private static readonly List<string> Order = [];                       // the oldest to be let go first
+    private static readonly Queue<string> Wanted = [];
+    private static readonly HashSet<string> Waiting = [];                  // queued, or being opened
+    private static bool Opening;
+
+    /// <summary>An opened player for a file, if one is held: it is the caller's from here.</summary>
+    public static MediaPlayer? Take(string path)
     {
-        if (path == _path && _player is not null) return;
-        var asked = ++_asked;
-        await Task.Delay(Rest);
-        if (asked != _asked) return;   // the pointer moved on to another cell (or off them all)
-        Drop();
-        _path = path;
-        _opened = false;
-        try
-        {
-            var player = new MediaPlayer { AutoPlay = false, IsMuted = true };
-            player.MediaOpened += (_, _) => _opened = true;
-            player.MediaFailed += (_, _) => _opened = false;
-            player.Source = MediaSource.CreateFromUri(new Uri(path));
-            _player = player;
-        }
-        catch (Exception e)
-        {
-            AppLog.Write($"no warm-up for {path}", e);
-        }
-    }
-
-    /// <summary>
-    /// The warmed player for a file, if that is what was warmed: it is the caller's from here, and
-    /// <paramref name="opened"/> says whether it already has a frame (a player that has opened says
-    /// so now; the MediaOpened it already raised will not come again).
-    /// </summary>
-    public static MediaPlayer? Take(string path, out bool opened)
-    {
-        opened = false;
-        if (_player is null || _path != path) return null;
-        var player = _player;
-        opened = _opened;
-        _player = null;
-        _path = null;
-        _opened = false;
+        if (!Ready.Remove(path, out var player)) return null;
+        Order.Remove(path);
         return player;
     }
 
-    /// <summary>Lets go of the warmed player (the window is closing, or another file is wanted).</summary>
+    /// <summary>Keeps a player that has just been used — paused, at its start — to be used again.</summary>
+    public static void Keep(string path, MediaPlayer player)
+    {
+        // One that never opened is no use to anybody: the next attempt should be a fresh one.
+        if (player.PlaybackSession is not { NaturalVideoWidth: > 0, NaturalVideoHeight: > 0 })
+        {
+            player.Dispose();
+            return;
+        }
+        player.Pause();
+        player.IsMuted = true;
+        player.PlaybackSession.Position = TimeSpan.Zero;
+        Hold(path, player);
+    }
+
+    /// <summary>Opens a player for a file in the background, one at a time, unless one is held already.</summary>
+    public static void Warm(string path)
+    {
+        if (Ready.ContainsKey(path) || !Waiting.Add(path)) return;
+        Wanted.Enqueue(path);
+        _ = PumpAsync();
+    }
+
+    /// <summary>Lets go of every player held (the window is closing).</summary>
     public static void Drop()
     {
-        _player?.Dispose();
-        _player = null;
-        _path = null;
-        _opened = false;
+        foreach (var player in Ready.Values) player.Dispose();
+        Ready.Clear();
+        Order.Clear();
+        Wanted.Clear();
+        Waiting.Clear();
+    }
+
+    private static void Hold(string path, MediaPlayer player)
+    {
+        if (Ready.TryGetValue(path, out var held))
+        {
+            if (!ReferenceEquals(held, player)) held.Dispose();   // the same file, opened twice
+        }
+        else Order.Add(path);
+        Ready[path] = player;
+        while (Order.Count > Capacity)
+        {
+            var oldest = Order[0];
+            Order.RemoveAt(0);
+            if (Ready.Remove(oldest, out var gone)) gone.Dispose();
+        }
+    }
+
+    private static async Task PumpAsync()
+    {
+        if (Opening) return;
+        Opening = true;
+        try
+        {
+            while (Wanted.Count > 0)
+            {
+                var path = Wanted.Dequeue();
+                Waiting.Remove(path);
+                if (Ready.ContainsKey(path)) continue;
+
+                var player = new MediaPlayer { AutoPlay = false, IsMuted = true };
+                var opened = new TaskCompletionSource<bool>();
+                void Done(MediaPlayer sender, object reason) => opened.TrySetResult(true);
+                player.MediaOpened += Done;
+                player.MediaFailed += (_, _) => opened.TrySetResult(false);
+                var ok = false;
+                try
+                {
+                    player.Source = MediaSource.CreateFromUri(new Uri(path));
+                    ok = await opened.Task.WaitAsync(Patience);
+                }
+                catch (Exception e)
+                {
+                    AppLog.Write($"no warm-up for {path}", e);
+                }
+                finally
+                {
+                    player.MediaOpened -= Done;
+                }
+                if (ok) Hold(path, player);
+                else player.Dispose();
+            }
+        }
+        finally
+        {
+            Opening = false;
+            if (Wanted.Count > 0) _ = PumpAsync();   // something asked while this was finishing
+        }
     }
 }
