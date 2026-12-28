@@ -33,6 +33,7 @@ public sealed partial class MainWindow
     private Point _viewerPanFrom;              // where the drag began,
     private double _viewerPanX, _viewerPanY;   // and the offsets it began at
     private bool _viewerPanned;                // this gesture moved the picture, so it is not a click
+    private DispatcherTimer? _viewerZooming;   // a zoom gliding into place, so a new one takes over
 
     // ───────────── Open / close ─────────────
 
@@ -107,6 +108,7 @@ public sealed partial class MainWindow
         _viewerSource = null;
         _viewerPanning = false;
         _viewerPanned = false;
+        StopGlide();
         _viewerClosing = false;
     }
 
@@ -131,6 +133,7 @@ public sealed partial class MainWindow
         var bitmap = new BitmapImage();
         _viewerBitmap = bitmap;
         LightboxImage.Source = bitmap;
+        StopGlide();
         LightboxScroller.ChangeView(0, 0, 1, disableAnimation: true);   // every picture opens at its own size
         _viewerPanning = false;
         _viewerPanned = false;
@@ -445,30 +448,82 @@ public sealed partial class MainWindow
         ShowViewerItem();
     }
 
-    private void Zoom(double factor) =>
-        ZoomAt(new Point(LightboxScroller.ViewportWidth / 2, LightboxScroller.ViewportHeight / 2), factor);
+    private void Zoom(double factor) => GlideTo(Middle(), LightboxScroller.ZoomFactor * factor);
+    private void ZoomToFit() => GlideTo(Middle(), 1);
+    private Point Middle() => new(LightboxScroller.ViewportWidth / 2, LightboxScroller.ViewportHeight / 2);
 
     /// <summary>
-    /// Zooms to <paramref name="factor"/> times the current zoom, keeping whatever is under
-    /// <paramref name="at"/> where it is — the point the wheel or the double-click is on, or the
-    /// middle of the viewer for the menu and the keyboard, where there is no pointer to hold.
+    /// A wheel notch lands where it was told: the picture is at the zoom the notch asked for, around
+    /// the pointer, at once. What the eye is following here is the notch, not the picture.
     /// </summary>
     private void ZoomAt(Point at, double factor)
     {
         var from = LightboxScroller.ZoomFactor;
         var to = Math.Clamp(from * factor, LightboxScroller.MinZoomFactor, LightboxScroller.MaxZoomFactor);
         if (Math.Abs(to - from) < 0.001) return;
-        // An offset is the zoomed picture's top-left corner below the view: the point that must not
-        // move sits at (offset + at) / from in the picture, and has to be at the same place at the
-        // new zoom, which is where these offsets put it.
-        var scale = to / from;
-        ZoomTo((LightboxScroller.HorizontalOffset + at.X) * scale - at.X,
-               (LightboxScroller.VerticalOffset + at.Y) * scale - at.Y, to);
+        StopGlide();
+        var (x, y) = Held(LightboxScroller.HorizontalOffset, LightboxScroller.VerticalOffset, from, at, to);
+        ZoomTo(x, y, to);
     }
 
-    /// <summary>The view put there at once: a wheel notch should land, not glide after it.</summary>
+    /// <summary>The view put there at once, with no animation of the viewer's own.</summary>
     private void ZoomTo(double x, double y, double? factor) =>
         LightboxScroller.ChangeView(x, y, factor is { } f ? (float)f : null, disableAnimation: true);
+
+    /// <summary>
+    /// Where the view has to sit for <paramref name="at"/> to stay put while the zoom goes from
+    /// <paramref name="from"/> to <paramref name="to"/>: an offset is the zoomed picture's top-left
+    /// corner below the view, so the point under <paramref name="at"/> is (offset + at) / from in
+    /// the picture, and these offsets leave it in the same place at the new zoom.
+    /// </summary>
+    private static (double X, double Y) Held(double offsetX, double offsetY, double from, Point at, double to)
+    {
+        var scale = to / from;
+        return ((offsetX + at.X) * scale - at.X, (offsetY + at.Y) * scale - at.Y);
+    }
+
+    // ───────────── Zooming: a double-click glides there, a notch lands ─────────────
+
+    /// <summary>How long a zoom that isn't the wheel takes to get there.</summary>
+    private static readonly TimeSpan ZoomGlide = TimeSpan.FromMilliseconds(200);
+
+    /// <summary>
+    /// Zooms to <paramref name="to"/> around <paramref name="at"/> over a beat instead of jumping:
+    /// a double-click that snapped was hard to follow, and what it landed on was lost in the same
+    /// frame it arrived. The point being held is worked out again from each step's own zoom, so the
+    /// picture eases into place without the point drifting on the way.
+    /// </summary>
+    private void GlideTo(Point at, double to)
+    {
+        StopGlide();
+        var from = LightboxScroller.ZoomFactor;
+        to = Math.Clamp(to, LightboxScroller.MinZoomFactor, LightboxScroller.MaxZoomFactor);
+        if (Math.Abs(to - from) < 0.001) return;
+        var offsetX = LightboxScroller.HorizontalOffset;
+        var offsetY = LightboxScroller.VerticalOffset;
+        var started = DateTime.UtcNow;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(15) };
+        _viewerZooming = timer;
+        timer.Tick += (_, _) =>
+        {
+            var t = Math.Clamp((DateTime.UtcNow - started).TotalMilliseconds / ZoomGlide.TotalMilliseconds, 0, 1);
+            var eased = 1 - Math.Pow(1 - t, 3);   // off the mark quickly, settling into place
+            var zoom = from + (to - from) * eased;
+            var (x, y) = Held(offsetX, offsetY, from, at, zoom);
+            ZoomTo(x, y, zoom);
+            if (t < 1) return;
+            timer.Stop();
+            if (ReferenceEquals(_viewerZooming, timer)) _viewerZooming = null;
+        };
+        timer.Start();
+    }
+
+    /// <summary>Stops a glide in flight: the wheel, a drag, or a close has taken the picture over.</summary>
+    private void StopGlide()
+    {
+        _viewerZooming?.Stop();
+        _viewerZooming = null;
+    }
 
     // ───────────── Zoom and pan with the mouse ─────────────
 
@@ -505,6 +560,7 @@ public sealed partial class MainWindow
         _viewerPanned = false;   // a new gesture: whether it ends as a click is decided from here
         _viewerPanning = false;
         if (Lightbox.Visibility != Visibility.Visible || _viewerClosing) return;
+        StopGlide();   // a drag or a click takes the picture over from a zoom that is still easing
         if (LightboxScroller.ZoomFactor < 1.01) return;   // it is all on screen: nothing to reach
         var point = e.GetCurrentPoint(LightboxScroller);
         if (!point.Properties.IsLeftButtonPressed) return;
@@ -593,7 +649,7 @@ public sealed partial class MainWindow
         Add(VirtualKey.Add, () => { if (CanZoomIn) Zoom(1.5); });
         Add(OemMinus, () => { if (CanZoomOut) Zoom(1 / 1.5); });
         Add(VirtualKey.Subtract, () => { if (CanZoomOut) Zoom(1 / 1.5); });
-        Add(VirtualKey.Number0, () => LightboxScroller.ChangeView(0, 0, 1));
+        Add(VirtualKey.Number0, ZoomToFit);
         Add(VirtualKey.C, () =>
         {
             // Let a caption text selection copy as text.
@@ -627,10 +683,11 @@ public sealed partial class MainWindow
         e.Handled = true;
         if (LightboxScroller.ZoomFactor > 1.05)
         {
-            LightboxScroller.ChangeView(0, 0, 1);
+            ZoomToFit();
             return;
         }
-        ZoomAt(e.GetPosition(LightboxScroller), 2.5);   // around the point that was double-clicked
+        // Around the point that was double-clicked, easing into it rather than arriving in one frame.
+        GlideTo(e.GetPosition(LightboxScroller), LightboxScroller.ZoomFactor * 2.5);
     }
 
     private void LightboxZoomIn_Click(object sender, RoutedEventArgs e) => Zoom(1.5);
