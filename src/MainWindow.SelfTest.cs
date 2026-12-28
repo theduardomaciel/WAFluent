@@ -99,6 +99,15 @@ public sealed partial class MainWindow
         var shown = 0;
         void Presented(Microsoft.UI.Xaml.Controls.Image _) => shown++;
         Helpers.AnimatedWebp.Presented += Presented;
+        // The still's load, split where the app splits it: the stat, then the bitmap it makes.
+        var (stillLoads, stillExists, stillExistsMax, stillBitmap, stillBitmapMax) = (0, 0.0, 0.0, 0.0, 0.0);
+        void LoadTimed(double exists, double bitmap)
+        {
+            stillLoads++;
+            stillExists += exists; stillExistsMax = Math.Max(stillExistsMax, exists);
+            stillBitmap += bitmap; stillBitmapMax = Math.Max(stillBitmapMax, bitmap);
+        }
+        Controls.StickerView.LoadTimed += LoadTimed;
         // What the eye can see, for the layout's report: the realization rect is this plus cache.
         void ViewportMoved(object? _, ScrollViewerViewChangedEventArgs __) =>
             ChatLayout.Viewport = (MessagesScroller.VerticalOffset, MessagesScroller.ViewportHeight);
@@ -179,6 +188,7 @@ public sealed partial class MainWindow
         Messages.ElementPrepared -= Prepared;
         Helpers.AnimatedWebp.Presented -= Presented;
         MessagesScroller.ViewChanged -= ViewportMoved;
+        Controls.StickerView.LoadTimed -= LoadTimed;
         var scrolled = (DateTime.UtcNow - scrollBegan).TotalSeconds;
 
         // ───────── The report ─────────
@@ -282,6 +292,9 @@ public sealed partial class MainWindow
 
         lines.Add($"pictures: {PhotoCache.Decoded - decoded} decoded, {PhotoCache.Hits - hits} taken from the cache, {PhotoCache.Misses - misses} asked for and not held");
         lines.Add($"sticker frames presented: {shown}");
+        if (stillLoads > 0)
+            lines.Add($"sticker stills: {stillLoads} loads, File.Exists {stillExists / stillLoads:0.00} ms mean (max {stillExistsMax:0.0}), "
+                      + $"BitmapImage {stillBitmap / stillLoads:0.00} ms mean (max {stillBitmapMax:0.0})");
         lines.Add("native paths that ran:");
         lines.AddRange(Helpers.NativeAudit.Lines());
         Save();

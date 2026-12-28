@@ -1,4 +1,4 @@
-using Microsoft.UI.Xaml;
+﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Dispatching;
@@ -325,11 +325,16 @@ public sealed class StickerView : Grid
     private void Load(string? path)
     {
         AnimatedWebp.Detach(_image);
+        var began = System.Diagnostics.Stopwatch.GetTimestamp();
+        var file = !string.IsNullOrEmpty(path) && File.Exists(path);
+        var existsMs = System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds;
         // Nothing yet, however the emptiness arrives: a message with no file binding an empty
         // string once went straight into new Uri() and took the window down.
-        _image.Source = string.IsNullOrEmpty(path) || !File.Exists(path)
-            ? null
-            : new BitmapImage(new Uri(path)) { DecodePixelWidth = 320 };
+        _image.Source = file ? new BitmapImage(new Uri(path!)) { DecodePixelWidth = 320 } : null;
+        LoadTimed?.Invoke(existsMs, System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds - existsMs);
         Play();
     }
+
+    /// <summary>Set by the self-test: a still's load, with the stat and the bitmap it made (ms, ms).</summary>
+    internal static Action<double, double>? LoadTimed;
 }

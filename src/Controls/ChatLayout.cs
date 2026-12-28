@@ -272,7 +272,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
                 getMs += get;
                 rowMs += measure;
                 if (Profile is { } profile && get + measure > 0.5)
-                    profile.Add(((item as Models.Message)?.Kind.ToString() ?? "?", get, measure));
+                    profile.Add(((built > wasBuilt ? "+" : "") + ((item as Models.Message)?.Kind.ToString() ?? "?"), get, measure));
             }
             height = element.DesiredSize.Height;
             Remember(i, height);
