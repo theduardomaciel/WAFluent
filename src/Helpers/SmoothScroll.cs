@@ -49,7 +49,10 @@ public static class SmoothScroll
     /// <summary>The views that have it (one handler each, however often they're attached).</summary>
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ScrollViewer, object> Hooked = new();
 
-    /// <summary>For the self-test: turns of a real wheel seen, and times a glide took hold of a row (and nothing: kept for the test's line).</summary>
+    /// <summary>
+    /// For the self-test: turns of a real wheel seen, times a glide took hold of another row, and how
+    /// far the list moved under it (older rows arriving, rows measured for real).
+    /// </summary>
     internal static int Wheels, Shifts;
     internal static double Shifted;
 
@@ -167,7 +170,12 @@ public static class SmoothScroll
             // The list grew or shrank under the view (older messages loaded above, rows measured for real):
             // the offset moved because the ruler did, not because something dragged the view, so the glide
             // carries on from there. Only a move with the ruler unchanged is somebody else taking it.
-            var regrown = _room is { } had && Math.Abs(had - room) > 0.5;
+            var regrown = false;
+            if (_room is { } had && Math.Abs(had - room) > 0.5)
+            {
+                regrown = true;
+                Shifted += Math.Abs(had - room);   // how far the list moved under the glide, which followed it
+            }
             _room = room;
             if (!regrown && _was is { } was && Math.Sign(_left) != 0 && Math.Sign(was - shown) == Math.Sign(_left) && Math.Abs(was - shown) > 2.5)
             {
