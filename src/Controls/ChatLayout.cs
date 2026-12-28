@@ -14,6 +14,13 @@ namespace WhatsAppNative.Controls;
 /// scroll, the list's total height changes under the ScrollViewer, and near the bottom the two
 /// fight: the view flickers and won't settle at the end. Here a row measured once keeps its
 /// height, so the total only changes when a never-seen row is measured for the first time.
+///
+/// Where each row sits is kept as a sum over the rows above it — its height plus the gap above
+/// it, its "slot" — in a Fenwick tree: a row's offset is a O(log n) query, a row re-measured to
+/// a different height is a O(log n) update, and the rows the window actually falls on are
+/// found by binary search. Walking every row of a long chat on every pass cost milliseconds
+/// a frame; the tree costs microseconds, and is rebuilt whole only when the rows themselves
+/// are inserted, removed or re-read after a change batch.
 /// </summary>
 public sealed partial class ChatLayout : VirtualizingLayout
 {
@@ -23,6 +30,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
     public double Spacing { get; set; } = 6;
 
     private readonly List<double> _heights = new();   // NaN: never measured
+    private readonly List<double> _gaps = new();      // the gap above each row, read with the row's message
     private List<(UIElement Element, double Top, double Height)> _arranged = new();
 
     /// <summary>The pass being built, and the rows it kept: both reused, so a pass allocates nothing.</summary>
@@ -33,15 +41,27 @@ public sealed partial class ChatLayout : VirtualizingLayout
     private int _measuredCount;
     private double _estimate = double.NaN;   // the height given to rows never measured, once settled
 
+    /// <summary>The slots' Fenwick tree, one entry per row plus one at the front. Prefix(i) is row i's y.</summary>
+    private double[] _bit = new double[65];
+    private int _bitN;                          // rows the tree currently holds
+    private bool _bitDirty = true;              // the tree no longer matches the heights and gaps
+    private bool _gapsDirty = true;             // a change batch may have moved run tails: read the gaps again
+    private double _slotEstimate = FallbackHeight;   // the estimate the tree was last built with
+
     protected override void UninitializeForContextCore(VirtualizingLayoutContext context)
     {
         _heights.Clear();
+        _gaps.Clear();
         _arranged.Clear();
         _arranging.Clear();
         _kept.Clear();
         _measuredSum = 0;
         _measuredCount = 0;
         _estimate = double.NaN;
+        _slotEstimate = FallbackHeight;
+        _bitN = 0;
+        _bitDirty = true;
+        _gapsDirty = true;
     }
 
     protected override void OnItemsChangedCore(VirtualizingLayoutContext context, object source, NotifyCollectionChangedEventArgs args)
@@ -55,28 +75,48 @@ public sealed partial class ChatLayout : VirtualizingLayout
             NotifyCollectionChangedAction.Move => $"Move from {args.OldStartingIndex} to {args.NewStartingIndex}",
             _ => "Reset",
         });
+        // Every change that moves a row's offset marks the sums stale from that row on; the gaps
+        // are re-read as well, because a change batch rewrites run tails (UpdateRuns) without
+        // telling the list row by row. The tree is rebuilt at the next pass, not here.
         switch (args.Action)
         {
             case NotifyCollectionChangedAction.Add when args.NewStartingIndex >= 0 && args.NewStartingIndex <= _heights.Count:
                 _heights.InsertRange(args.NewStartingIndex, Enumerable.Repeat(double.NaN, args.NewItems?.Count ?? 1));
+                _gaps.InsertRange(args.NewStartingIndex, Enumerable.Repeat(0.0, args.NewItems?.Count ?? 1));
+                _gapsDirty = true;
                 break;
             case NotifyCollectionChangedAction.Remove when args.OldStartingIndex >= 0:
                 var removed = Math.Min(args.OldItems?.Count ?? 1, _heights.Count - args.OldStartingIndex);
                 for (var i = 0; i < removed; i++) Forget(_heights[args.OldStartingIndex + i]);
-                if (removed > 0) _heights.RemoveRange(args.OldStartingIndex, removed);
+                if (removed > 0)
+                {
+                    _heights.RemoveRange(args.OldStartingIndex, removed);
+                    _gaps.RemoveRange(args.OldStartingIndex, removed);
+                }
+                _gapsDirty = true;
                 break;
             case NotifyCollectionChangedAction.Replace:
-                break;   // same row, new content: the old height is a good guess until it's re-measured
+                // Same row, new content: the old height is a good guess until it's re-measured,
+                // but the gaps around it follow the new message's tail.
+                _gapsDirty = true;
+                break;
             case NotifyCollectionChangedAction.Move when args.OldStartingIndex >= 0 && args.OldStartingIndex < _heights.Count:
                 var h = _heights[args.OldStartingIndex];
+                var g = _gaps[args.OldStartingIndex];
                 _heights.RemoveAt(args.OldStartingIndex);
+                _gaps.RemoveAt(args.OldStartingIndex);
                 _heights.Insert(Math.Min(args.NewStartingIndex, _heights.Count), h);
+                _gaps.Insert(Math.Min(args.NewStartingIndex, _gaps.Count), g);
+                _gapsDirty = true;
                 break;
             default:   // Reset (another chat, or the list reloaded)
                 _heights.Clear();
+                _gaps.Clear();
                 _measuredSum = 0;
                 _measuredCount = 0;
                 _estimate = double.NaN;
+                _slotEstimate = FallbackHeight;
+                _gapsDirty = true;
                 break;
         }
         InvalidateMeasure();
@@ -112,8 +152,22 @@ public sealed partial class ChatLayout : VirtualizingLayout
         var passBegan = System.Diagnostics.Stopwatch.GetTimestamp();
         var count = context.ItemCount;
         // Events and the source can disagree after a burst of changes; the source wins.
-        if (_heights.Count > count) _heights.RemoveRange(count, _heights.Count - count);
-        while (_heights.Count < count) _heights.Add(double.NaN);
+        if (_heights.Count > count)
+        {
+            _heights.RemoveRange(count, _heights.Count - count);
+            _gaps.RemoveRange(count, _gaps.Count - count);
+            _bitN = count;   // entries above the end are never read again
+        }
+        while (_heights.Count < count)
+        {
+            _heights.Add(double.NaN);
+            _gaps.Add(0);
+            _gapsDirty = true;
+        }
+
+        // The gap above a row follows its message's tail, and run tails are rewritten silently
+        // after every change batch — so after a batch the gaps are read again, once, here.
+        if (_gapsDirty) RecomputeGaps(context, count);
 
         var width = double.IsInfinity(availableSize.Width) ? 600 : availableSize.Width;
         // Rows never measured all take one height, taken from the first row measured and then kept.
@@ -121,66 +175,86 @@ public sealed partial class ChatLayout : VirtualizingLayout
         // chat opened at its end (a photo there, text above) had everything above it stretched by
         // the photos' height, which moved the window onto the text, which pulled the average down,
         // which moved the window back — a pass up and a pass down, for frame after frame.
-        if (double.IsNaN(_estimate) && _measuredCount > 0) _estimate = _measuredSum / _measuredCount;
+        if (double.IsNaN(_estimate) && _measuredCount > 0)
+        {
+            _estimate = _measuredSum / _measuredCount;
+            _slotEstimate = _estimate;
+            _bitDirty = true;   // every unmeasured row's slot takes the new estimate
+        }
         var estimate = double.IsNaN(_estimate) ? FallbackHeight : _estimate;
+        var rebuilt = _bitDirty;
+        if (rebuilt) RebuildBit(count);
+#if DEBUG
+        // The cached sums must be the numbers a full walk would produce.
+        if (rebuilt || ++_assertEvery % 128 == 0) AssertSums(count);
+#endif
         var window = context.RealizationRect;
         var anchor = context.RecommendedAnchorIndex;   // a row asked for by GetOrCreateElement (jump to message)
+        var windowTop = window.Y;
+        var windowBottom = window.Y + window.Height;
 
         var arranging = _arranging;
         arranging.Clear();
         _kept.Clear();
-        var y = 0.0;
-        object? above = null;
         var replant = false;
         var built = 0;                  // rows this pass had to build rather than got handed back
         double getMs = 0, rowMs = 0;    // what getting and measuring those rows cost (the self-test reads it)
-        for (var i = 0; i < count; i++)
-        {
-            // The row's message, read once a pass: the gap above it, the element it may have been
-            // given, and the diagnostic below all want it, and each read is a call into the
-            // repeater. Two a row is a thousand of them twice over on a long chat, every frame.
-            var item = context.GetItemAt(i);
-            if (above is not null) y += Gap(above, item);
-            above = item;
 
+        // Where the window falls in the conversation: two binary searches over the cached sums,
+        // instead of a walk over every row reading each one's message.
+        var lo = FirstReaching(windowTop, count);    // first row whose bottom edge reaches the window's top
+        var hi = FirstBelow(windowBottom, count);  // first row that starts below the window
+
+        void Realize(int i)
+        {
+            // The row's message, read once a pass: the element it may have been given and the
+            // diagnostic below both want it, and each read is a call into the repeater.
+            var item = context.GetItemAt(i);
+            var y = Prefix(i);
             var before = _heights[i];
             var height = double.IsNaN(before) ? estimate : before;
-            if ((y + height >= window.Y && y <= window.Y + window.Height) || i == anchor)
+            var ticking = Passes is not null || Profile is not null;   // the self-test's stopwatches
+            var began = ticking ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+            var element = context.GetOrCreateElementAt(i);
+            var made = ticking ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+            // A message replaced in place (a vote, an edit, a finished download) still has
+            // the old message's element: the layout, not the repeater, has to swap it.
+            // (Message rows carry their message in Tag; the repeater leaves DataContext unset.)
+            if (element is FrameworkElement { Tag: Models.Message shown } && !ReferenceEquals(shown, item))
             {
-                var ticking = Passes is not null || Profile is not null;   // the self-test's stopwatches
-                var began = ticking ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
-                var element = context.GetOrCreateElementAt(i);
-                var made = ticking ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
-                // A message replaced in place (a vote, an edit, a finished download) still has
-                // the old message's element: the layout, not the repeater, has to swap it.
-                // (Message rows carry their message in Tag; the repeater leaves DataContext unset.)
-                if (element is FrameworkElement { Tag: Models.Message shown } && !ReferenceEquals(shown, item))
-                {
-                    context.RecycleElement(element);
-                    element = context.GetOrCreateElementAt(i);
-                    replant = true;
-                    built++;
-                }
-                else if (!_previous.Contains(element)) built++;
-                element.Measure(new Size(width, double.PositiveInfinity));
-                // What a row costs, by kind (the self-test reads it): getting the element, and measuring it.
-                if (ticking)
-                {
-                    var (get, measure) = (System.Diagnostics.Stopwatch.GetElapsedTime(began, made).TotalMilliseconds, System.Diagnostics.Stopwatch.GetElapsedTime(made).TotalMilliseconds);
-                    getMs += get;
-                    rowMs += measure;
-                    if (Profile is { } profile && get + measure > 0.5)
-                        profile.Add(((item as Models.Message)?.Kind.ToString() ?? "?", get, measure));
-                }
-                height = element.DesiredSize.Height;
-                Remember(i, height);
-                arranging.Add((element, y, height));
-                _kept.Add(element);
-                // It came out a different height than the one it was placed at.
-                replant |= !double.IsNaN(before) && Math.Abs(before - height) > 0.5;
+                context.RecycleElement(element);
+                element = context.GetOrCreateElementAt(i);
+                replant = true;
+                built++;
             }
-            y += height;
+            else if (!_previous.Contains(element)) built++;
+            element.Measure(new Size(width, double.PositiveInfinity));
+            // What a row costs, by kind (the self-test reads it): getting the element, and measuring it.
+            if (ticking)
+            {
+                var (get, measure) = (System.Diagnostics.Stopwatch.GetElapsedTime(began, made).TotalMilliseconds, System.Diagnostics.Stopwatch.GetElapsedTime(made).TotalMilliseconds);
+                getMs += get;
+                rowMs += measure;
+                if (Profile is { } profile && get + measure > 0.5)
+                    profile.Add(((item as Models.Message)?.Kind.ToString() ?? "?", get, measure));
+            }
+            height = element.DesiredSize.Height;
+            Remember(i, height);
+            arranging.Add((element, y, height));
+            _kept.Add(element);
+            // It came out a different height than the one it was placed at.
+            replant |= !double.IsNaN(before) && Math.Abs(before - height) > 0.5;
         }
+
+        for (var i = lo; i < hi && i < count; i++)
+        {
+            var y = Prefix(i);
+            var before = _heights[i];
+            var height = double.IsNaN(before) ? estimate : before;
+            if ((y + height >= windowTop && y <= windowBottom) || i == anchor) Realize(i);
+        }
+        // A row asked for by index (jump to message) can sit outside the window.
+        if (anchor >= 0 && anchor < count && (anchor < lo || anchor >= hi)) Realize(anchor);
 
         // Rows that scrolled out of the window (or whose message was removed) go back to the pool.
         foreach (var (element, _, _) in _arranged)
@@ -219,7 +293,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
             repeater.InvalidateArrange();
 
         Profile?.Add(("#measure pass", measureMs, _arranged.Count));
-        return new Size(width, Math.Max(0, y));
+        return new Size(width, Math.Max(0, Prefix(count)));
     }
 
     protected override Size ArrangeOverride(VirtualizingLayoutContext context, Size finalSize)
@@ -250,12 +324,105 @@ public sealed partial class ChatLayout : VirtualizingLayout
         return !b.HasTail ? 2 : Spacing;
     }
 
+    /// <summary>Reads every row's message once to fill the gaps — once per change batch, not per pass.</summary>
+    private void RecomputeGaps(VirtualizingLayoutContext context, int count)
+    {
+        object? above = null;
+        for (var i = 0; i < count; i++)
+        {
+            var item = context.GetItemAt(i);
+            _gaps[i] = above is null ? 0 : Gap(above, item);
+            above = item;
+        }
+        _gapsDirty = false;
+        _bitDirty = true;
+    }
+
+    /// <summary>Rebuilds the tree from the heights and gaps as they stand — after rows moved in or out.</summary>
+    private void RebuildBit(int count)
+    {
+        if (_bit.Length < count + 1) Array.Resize(ref _bit, Math.Max(count + 1, _bit.Length * 2));
+        Array.Clear(_bit, 0, count + 1);
+        for (var i = 1; i <= count; i++)
+        {
+            var h = double.IsNaN(_heights[i - 1]) ? _slotEstimate : _heights[i - 1];
+            _bit[i] = h + _gaps[i - 1];
+        }
+        for (var i = 1; i <= count; i++)
+        {
+            var j = i + (i & -i);
+            if (j <= count) _bit[j] += _bit[i];
+        }
+        _bitN = count;
+        _bitDirty = false;
+    }
+
+    /// <summary>Row i's y: the sum of every slot above it, in O(log n).</summary>
+    private double Prefix(int i)
+    {
+        var s = 0.0;
+        for (var x = i; x > 0; x -= x & -x) s += _bit[x];
+        return s;
+    }
+
+    /// <summary>Row <paramref name="index"/>'s slot grew by <paramref name="delta"/> — one point update.</summary>
+    private void AddToBit(int index, double delta)
+    {
+        for (var x = index + 1; x <= _bitN; x += x & -x) _bit[x] += delta;
+    }
+
+    /// <summary>First row whose bottom edge is at or below <paramref name="y"/>.</summary>
+    private int FirstReaching(double y, int count)
+    {
+        var lo = 0; var hi = count;
+        while (lo < hi)
+        {
+            var mid = (lo + hi) / 2;
+            if (Prefix(mid + 1) >= y) hi = mid; else lo = mid + 1;
+        }
+        return lo;
+    }
+
+    /// <summary>First row that starts below <paramref name="y"/>.</summary>
+    private int FirstBelow(double y, int count)
+    {
+        var lo = 0; var hi = count;
+        while (lo < hi)
+        {
+            var mid = (lo + hi) / 2;
+            if (Prefix(mid) > y) hi = mid; else lo = mid + 1;
+        }
+        return lo;
+    }
+
+#if DEBUG
+    private int _assertEvery;
+
+    /// <summary>The cached sums against a full walk over the rows: they must be the same numbers.</summary>
+    private void AssertSums(int count)
+    {
+        var y = 0.0;
+        for (var i = 0; i < count; i++)
+        {
+            if (i % 97 == 0)
+                System.Diagnostics.Debug.Assert(Math.Abs(Prefix(i) - y) < 1e-6, $"prefix[{i}]: cached {Prefix(i)}, walked {y}");
+            var h = double.IsNaN(_heights[i]) ? _slotEstimate : _heights[i];
+            y += _gaps[i] + h;
+        }
+        System.Diagnostics.Debug.Assert(Math.Abs(Prefix(count) - y) < 1e-6, $"total: cached {Prefix(count)}, walked {y}");
+    }
+#endif
+
     private void Remember(int index, double height)
     {
-        Forget(_heights[index]);
+        var before = _heights[index];
+        Forget(before);
         _heights[index] = height;
         _measuredSum += height;
         _measuredCount++;
+        // The row's slot in the sums changed with its measured height; everything below shifts by the delta.
+        var delta = height - (double.IsNaN(before) ? _slotEstimate : before);
+        if (delta != 0) AddToBit(index, delta);
     }
 
     private void Forget(double height)
