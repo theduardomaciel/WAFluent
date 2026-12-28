@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Foundation;
 using Windows.System;
@@ -33,7 +34,8 @@ public sealed partial class MainWindow
     private Point _viewerPanFrom;              // where the drag began,
     private double _viewerPanX, _viewerPanY;   // and the offsets it began at
     private bool _viewerPanned;                // this gesture moved the picture, so it is not a click
-    private DispatcherTimer? _viewerZooming;   // a zoom gliding into place, so a new one takes over
+    private EventHandler<object>? _viewerZoomStep;   // a zoom gliding into place: one step per frame
+    private double? _viewerZoomTo;                   // ...and the zoom it is on its way to
     private bool _viewerFlying;                // the opening flight is up, and a zoom belongs to it
     private Visual? _viewerFlightVisual;       // the picture in flight, the window it shows through,
     private CompositionRoundedRectangleGeometry? _viewerFlightClip;
@@ -309,6 +311,15 @@ public sealed partial class MainWindow
     private void FlyOut(Pose pose, TimeSpan? beat = null)
     {
         if (_viewerFlightVisual is not { } visual || _viewerFlightClip is not { } clip) return;
+        if (beat <= TimeSpan.Zero)
+        {
+            // Motion off: the picture is put where it was asked to be and the flight is over, which
+            // is also what ends a flight an instant zoom interrupts.
+            _viewerSpring++;   // any run still in the air is not the one that lands
+            SetPose(visual, clip, pose);
+            Arrive();
+            return;
+        }
         var spring = ++_viewerSpring;
         var flight = _viewerFlight;
         var batch = visual.Compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
@@ -342,6 +353,7 @@ public sealed partial class MainWindow
     private void Arrive()
     {
         _viewerFlying = false;
+        _viewerZoomTo = null;   // the viewer is at the zoom the flight reached, so nothing is on its way
         _viewerFlightVisual = null;
         _viewerFlightClip = null;
         Land();                                 // hand over to the zoomable picture
@@ -383,6 +395,20 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
+    /// Trims the flight to the viewer's row of the window. Its window grows out of the whole picture
+    /// as the picture grows, so for a few frames it covers more than the viewer does, and nothing was
+    /// cutting it off — a fast zoom during the flight painted over the title bar. The flight never
+    /// travels outside the lightbox, which is the row under the title bar.
+    /// </summary>
+    private void ClipFlightCanvas()
+    {
+        var clip = ClipOf(ElementCompositionPreview.GetElementVisual(FlyCanvas));
+        clip.Offset = Vector2.Zero;
+        clip.Size = new Vector2((float)FlyCanvas.ActualWidth, (float)FlyCanvas.ActualHeight);
+        clip.CornerRadius = Vector2.Zero;
+    }
+
+    /// <summary>
     /// The rect the picture has in the viewer with no zoom on it — where the flight lays its copy
     /// out. Worked out from the picture's own size and the viewer's, since the picture is centred in
     /// the viewer while it fits, and measured from the tree it would come back with the zoom and the
@@ -399,6 +425,7 @@ public sealed partial class MainWindow
     /// <summary>Shows FlyImage at the full picture's layout rect, set to <paramref name="pose"/>.</summary>
     private (Visual Visual, CompositionRoundedRectangleGeometry Clip) StartFlight(BitmapImage bitmap, Rect full, Pose pose)
     {
+        ClipFlightCanvas();   // the viewer is on show here, so the canvas has a size to be trimmed to
         FlyImage.Source = bitmap;
         FlyImage.Width = full.Width;
         FlyImage.Height = full.Height;
@@ -584,27 +611,168 @@ public sealed partial class MainWindow
         ShowViewerItem();
     }
 
-    private void Zoom(double factor) => GlideTo(Middle(), LightboxScroller.ZoomFactor * factor);
-    private void ZoomToFit() => GlideTo(Middle(), 1);
     private Point Middle() => new(LightboxScroller.ViewportWidth / 2, LightboxScroller.ViewportHeight / 2);
 
     /// <summary>
-    /// A wheel notch lands where it was told: the picture is at the zoom the notch asked for, around
-    /// the pointer, at once. What the eye is following here is the notch, not the picture.
+    /// The zoom as far as it has been asked for: a run of notches adds up while the picture travels,
+    /// instead of each one chasing the zoom the last brought it to.
     /// </summary>
-    private void ZoomAt(Point at, double factor) => JumpTo(at, LightboxScroller.ZoomFactor * factor);
+    private double Asked => _viewerZoomTo ?? LightboxScroller.ZoomFactor;
 
-    /// <summary>The zoom there at once, held around <paramref name="at"/>: a flight in the air takes it along.</summary>
-    private void JumpTo(Point at, double to)
+    private void Zoom(double factor) => Travel(Middle(), Asked * factor);
+    private void ZoomToFit() => Travel(Middle(), 1);
+    private void ZoomAt(Point at, double factor) => Travel(at, Asked * factor);
+
+    /// <summary>
+    /// Takes the picture to a zoom, round the point it was asked for — the one answer to every way of
+    /// asking: the wheel, a double-click, Ctrl+/Ctrl−, the menu. A picture still in the air has its
+    /// flight re-aimed at it, and one that has landed is walked there by the viewer; both are timed
+    /// by <see cref="ZoomBeat"/>, so a zoom does not change character when the flight ends.
+    /// </summary>
+    private void Travel(Point at, double wanted)
     {
-        var from = LightboxScroller.ZoomFactor;
-        to = Math.Clamp(to, LightboxScroller.MinZoomFactor, LightboxScroller.MaxZoomFactor);
-        if (Math.Abs(to - from) < 0.001) return;
+        var shown = LightboxScroller.ZoomFactor;
+        var to = Math.Clamp(wanted, LightboxScroller.MinZoomFactor, LightboxScroller.MaxZoomFactor);
+        if (Math.Abs(to - shown) < 0.001) return;
         StopGlide();
-        var (x, y) = Held(LightboxScroller.HorizontalOffset, LightboxScroller.VerticalOffset, from, at, to);
+        var (x, y) = Held(LightboxScroller.HorizontalOffset, LightboxScroller.VerticalOffset, shown, at, to);
         (x, y) = Reachable(to, x, y);
-        ZoomTo(x, y, to);
-        RetargetFlight(to, x, y, ZoomInFlight);
+        var beat = ZoomBeat(shown, to);
+        if (_viewerFlying)
+        {
+            // The flight is the animation here: the viewer goes to the target at once — it is not on
+            // show — and the picture in the air travels there on the same beat the viewer would use.
+            SetView(x, y, to);
+            RetargetFlight(to, x, y, beat);
+            return;
+        }
+        if (beat <= TimeSpan.Zero)
+        {
+            SetView(x, y, to);   // nowhere to travel: it is there
+            return;
+        }
+        _viewerZoomTo = to;
+        Glide(shown, at, to, beat);
+    }
+
+    /// <summary>
+    /// Walks the viewer from where it is to <paramref name="to"/>, holding <paramref name="at"/> in
+    /// place at every step: the point is worked out again from each step's own zoom rather than slid
+    /// between the two ends, so the picture eases into place without the point drifting on the way.
+    /// </summary>
+    private void Glide(double from, Point at, double to, TimeSpan beat)
+    {
+        var offsetX = LightboxScroller.HorizontalOffset;
+        var offsetY = LightboxScroller.VerticalOffset;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        // One step per frame the compositor draws, rather than a timer of our own: a dispatcher timer
+        // fires on its own clock and lands where it likes within a frame, so the picture moved in
+        // uneven jumps — the jitter of every step was visible. This is the frame rate the rest of
+        // the window's animation runs at, on whatever display the window is on.
+        EventHandler<object>? step = null;
+        step = (_, _) =>
+        {
+            var t = Math.Clamp(clock.Elapsed.TotalMilliseconds / beat.TotalMilliseconds, 0, 1);
+            var eased = 1 - Math.Pow(1 - t, 3);   // off the mark quickly, settling into place
+            var zoom = from + (to - from) * eased;
+            var (x, y) = Held(offsetX, offsetY, from, at, zoom);
+            SetView(x, y, zoom);
+            if (t < 1) return;
+            CompositionTarget.Rendering -= step;
+            if (!ReferenceEquals(_viewerZoomStep, step)) return;
+            _viewerZoomStep = null;
+            _viewerZoomTo = null;   // arrived: from here the viewer's own zoom is the answer
+        };
+        _viewerZoomStep = step;
+        CompositionTarget.Rendering += step;
+    }
+
+    // ───────────── How long a zoom takes ─────────────
+
+    /// <summary>
+    /// Whether a zoom travels to where it was asked for, or lands there at once (Settings ›
+    /// Customization › Smooth zoom). Windows' own animation setting wins over it: with motion turned
+    /// off there, nothing here moves, whatever the preference says.
+    /// </summary>
+    private static bool SmoothZoom { get; set; } = true;
+
+    /// <summary>The stored preference, as far as Windows allows motion.</summary>
+    private void ApplyZoomMotion() => SmoothZoom = _ui.SmoothZoom && MotionAllowed();
+
+    /// <summary>
+    /// Windows' animations setting, watched: it can be turned off while the app runs — a person
+    /// reaching for reduced motion should not have to restart anything — and the switch then follows
+    /// it, off and out of reach, with the stored preference kept for when motion comes back.
+    /// </summary>
+    private Windows.UI.ViewManagement.UISettings? _motion;
+
+    private void FollowMotionSetting()
+    {
+        SmoothZoomSwitch.IsEnabled = MotionAllowed();
+        SmoothZoomSwitch.IsOn = _ui.SmoothZoom && SmoothZoomSwitch.IsEnabled;
+        ApplyZoomMotion();
+    }
+
+    private void WatchMotionSetting()
+    {
+        _motion = new Windows.UI.ViewManagement.UISettings();
+        _motion.AnimationsEnabledChanged += (_, _) => DispatcherQueue.TryEnqueue(FollowMotionSetting);
+    }
+
+    /// <summary>Windows › Accessibility › Visual effects › Animation effects.</summary>
+    private static bool MotionAllowed()
+    {
+        try { return new Windows.UI.ViewManagement.UISettings().AnimationsEnabled; }
+        catch (Exception) { return true; }   // no answer from Windows: the app's own setting decides
+    }
+
+    /// <summary>The quickest a zoom travels: a wheel notch, 15 per cent.</summary>
+    private static readonly TimeSpan QuickestZoom = TimeSpan.FromMilliseconds(90);
+
+    /// <summary>The slowest: a double-click's 2.5 times, and the long end of the range.</summary>
+    private static readonly TimeSpan SlowestZoom = TimeSpan.FromMilliseconds(200);
+
+    /// <summary>
+    /// How long a zoom travels for — as far as it has to go, counted in stops between the two ends
+    /// above. One judge for the wheel, the double-click, the shortcuts, the menu and a flight still
+    /// in the air, which is what stops a zoom changing character between one and another.
+    /// </summary>
+    private static TimeSpan ZoomBeat(double from, double to)
+    {
+        if (!SmoothZoom) return TimeSpan.Zero;   // it lands where it was told
+        var stops = Math.Abs(Math.Log2(Math.Max(to, 0.01) / Math.Max(from, 0.01)));
+        var span = (SlowestZoom - QuickestZoom).TotalMilliseconds;
+        return TimeSpan.FromMilliseconds(Math.Clamp(QuickestZoom.TotalMilliseconds + span * stops,
+            QuickestZoom.TotalMilliseconds, SlowestZoom.TotalMilliseconds));
+    }
+
+    /// <summary>
+    /// How long a drag given mid-flight takes to catch up. Short, because the picture is being held
+    /// there: a beat long enough to see is a hand no longer connected to what it holds.
+    /// </summary>
+    private static readonly TimeSpan PanInFlight = TimeSpan.FromMilliseconds(60);
+
+    /// <summary>The pose put in at once, taking off whatever was moving the picture there.</summary>
+    private static void SetPose(Visual visual, CompositionRoundedRectangleGeometry clip, Pose pose)
+    {
+        visual.StopAnimation("Scale");
+        visual.StopAnimation("Translation");
+        clip.StopAnimation("Offset");
+        clip.StopAnimation("Size");
+        clip.StopAnimation("CornerRadius");
+        visual.Scale = new Vector3(pose.Scale, pose.Scale, 1);
+        visual.Properties.InsertVector3("Translation", pose.Translation);
+        clip.Offset = pose.ClipOffset;
+        clip.Size = pose.ClipSize;
+        clip.CornerRadius = new Vector2(pose.Radius);
+    }
+
+    /// <summary>Stops a glide, and forgets the zoom it was on its way to.</summary>
+    private void StopGlide()
+    {
+        if (_viewerZoomStep is { } step) CompositionTarget.Rendering -= step;
+        _viewerZoomStep = null;
+        _viewerZoomTo = null;
     }
 
     /// <summary>
@@ -616,8 +784,8 @@ public sealed partial class MainWindow
         Math.Clamp(y, 0, Math.Max(0, LightboxImage.ActualHeight * zoom - LightboxScroller.ViewportHeight)));
 
     /// <summary>The view put there at once, with no animation of the viewer's own.</summary>
-    private void ZoomTo(double x, double y, double? factor) =>
-        LightboxScroller.ChangeView(x, y, factor is { } f ? (float)f : null, disableAnimation: true);
+    private void SetView(double? x, double? y, double? zoom) =>
+        LightboxScroller.ChangeView(x, y, zoom is { } f ? (float)f : null, disableAnimation: true);
 
     /// <summary>
     /// Where the view has to sit for <paramref name="at"/> to stay put while the zoom goes from
@@ -629,68 +797,6 @@ public sealed partial class MainWindow
     {
         var scale = to / from;
         return ((offsetX + at.X) * scale - at.X, (offsetY + at.Y) * scale - at.Y);
-    }
-
-    // ───────────── Zooming: a double-click glides there, a notch lands ─────────────
-
-    /// <summary>How long a zoom that isn't the wheel takes to get there.</summary>
-    private static readonly TimeSpan ZoomGlide = TimeSpan.FromMilliseconds(200);
-
-    /// <summary>
-    /// How long a zoom given mid-flight takes to arrive: the same beat the viewer uses once the
-    /// picture has landed, so the answer to a notch does not change when the flight ends.
-    /// </summary>
-    private static readonly TimeSpan ZoomInFlight = ZoomGlide;
-
-    /// <summary>
-    /// How long a drag given mid-flight takes to catch up. Short, because the picture is being held
-    /// there: a beat long enough to see is a hand no longer connected to what it holds.
-    /// </summary>
-    private static readonly TimeSpan PanInFlight = TimeSpan.FromMilliseconds(60);
-
-    /// <summary>
-    /// Zooms to <paramref name="to"/> around <paramref name="at"/> over a beat instead of jumping:
-    /// a double-click that snapped was hard to follow, and what it landed on was lost in the same
-    /// frame it arrived. The point being held is worked out again from each step's own zoom, so the
-    /// picture eases into place without the point drifting on the way.
-    /// </summary>
-    private void GlideTo(Point at, double to)
-    {
-        if (_viewerFlying)
-        {
-            // The flight is the animation here: its spring is started again from where the picture
-            // is and eases into the zoom itself, so a glide of the viewer's own would fight it.
-            JumpTo(at, to);
-            return;
-        }
-        StopGlide();
-        var from = LightboxScroller.ZoomFactor;
-        to = Math.Clamp(to, LightboxScroller.MinZoomFactor, LightboxScroller.MaxZoomFactor);
-        if (Math.Abs(to - from) < 0.001) return;
-        var offsetX = LightboxScroller.HorizontalOffset;
-        var offsetY = LightboxScroller.VerticalOffset;
-        var started = DateTime.UtcNow;
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(15) };
-        _viewerZooming = timer;
-        timer.Tick += (_, _) =>
-        {
-            var t = Math.Clamp((DateTime.UtcNow - started).TotalMilliseconds / ZoomGlide.TotalMilliseconds, 0, 1);
-            var eased = 1 - Math.Pow(1 - t, 3);   // off the mark quickly, settling into place
-            var zoom = from + (to - from) * eased;
-            var (x, y) = Held(offsetX, offsetY, from, at, zoom);
-            ZoomTo(x, y, zoom);
-            if (t < 1) return;
-            timer.Stop();
-            if (ReferenceEquals(_viewerZooming, timer)) _viewerZooming = null;
-        };
-        timer.Start();
-    }
-
-    /// <summary>Stops a glide in flight: the wheel, a drag, or a close has taken the picture over.</summary>
-    private void StopGlide()
-    {
-        _viewerZooming?.Stop();
-        _viewerZooming = null;
     }
 
     // ───────────── Zoom and pan with the mouse ─────────────
@@ -754,8 +860,8 @@ public sealed partial class MainWindow
         }
         // The picture follows the hand: dragging it right brings in what was off to the left.
         var (x, y) = Reachable(LightboxScroller.ZoomFactor, _viewerPanX - dx, _viewerPanY - dy);
-        ZoomTo(x, y, null);
-        RetargetFlight(LightboxScroller.ZoomFactor, x, y, PanInFlight);
+        SetView(x, y, null);
+        RetargetFlight(LightboxScroller.ZoomFactor, x, y, SmoothZoom ? PanInFlight : TimeSpan.Zero);
     }
 
     private void LightboxScroller_Released(object sender, PointerRoutedEventArgs e)
@@ -792,6 +898,7 @@ public sealed partial class MainWindow
         if (_viewerReady) return;
         _viewerReady = true;
         LightboxImage.SizeChanged += (_, e) => RoundCorners(LightboxImage, e.NewSize.Width, e.NewSize.Height);
+        FlyCanvas.SizeChanged += (_, _) => ClipFlightCanvas();
 
         // A ScrollViewer zooms under a pinch and pans under a finger; with a mouse it takes the
         // wheel as a scroll and drags nothing, so the picture could not be zoomed or moved from a
@@ -860,8 +967,8 @@ public sealed partial class MainWindow
             ZoomToFit();
             return;
         }
-        // Around the point that was double-clicked, easing into it rather than arriving in one frame.
-        GlideTo(e.GetPosition(LightboxScroller), LightboxScroller.ZoomFactor * 2.5);
+        // Around the point that was double-clicked, travelling there like any other zoom.
+        ZoomAt(e.GetPosition(LightboxScroller), 2.5);
     }
 
     private void LightboxZoomIn_Click(object sender, RoutedEventArgs e) => Zoom(1.5);

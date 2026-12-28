@@ -55,6 +55,12 @@ public sealed class UiSettings
     /// <summary>The wheel glides instead of stepping (Helpers/SmoothScroll).</summary>
     public bool SmoothScroll { get; set; } = true;
 
+    /// <summary>
+    /// A zoom travels to where it was asked for instead of landing there at once (MainWindow.Lightbox).
+    /// Windows' own animation setting wins over it: with motion off there, it is instant either way.
+    /// </summary>
+    public bool SmoothZoom { get; set; } = true;
+
     /// <summary>Chats: only the sticker under the pointer moves (its first frame otherwise).</summary>
     public bool StickersOnHover { get; set; }
 

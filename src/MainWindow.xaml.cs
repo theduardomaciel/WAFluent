@@ -63,6 +63,8 @@ public sealed partial class MainWindow : Window
         StickerHoverSwitch.IsOn = _ui.StickersOnHover;
         Controls.StickerView.AnimateOnHover = _ui.StickersOnHover;
         SmoothScroll.Enabled = _ui.SmoothScroll;
+        FollowMotionSetting();
+        WatchMotionSetting();
         Helpers.AppColors.Changed += RefreshTheme;
         ApplyDeveloperMode();
 

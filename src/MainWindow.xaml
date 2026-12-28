@@ -1528,6 +1528,7 @@
                             <ToggleSwitch x:Name="HandCursorSwitch" Header="{x:Bind helpers:Loc.T('settings.handCursor')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" Toggled="HandCursor_Toggled" />
                             <ToggleSwitch x:Name="SystemAccentSwitch" Header="{x:Bind helpers:Loc.T('settings.accent')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" Toggled="SystemAccent_Toggled" />
                             <ToggleSwitch x:Name="SmoothScrollSwitch" Header="{x:Bind helpers:Loc.T('settings.smoothScroll')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" Toggled="SmoothScroll_Toggled" />
+                            <ToggleSwitch x:Name="SmoothZoomSwitch" Header="{x:Bind helpers:Loc.T('settings.smoothZoom')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" Toggled="SmoothZoom_Toggled" />
                             <ToggleSwitch x:Name="StickerHoverSwitch" Header="{x:Bind helpers:Loc.T('settings.stickersOnHover')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" Toggled="StickerHover_Toggled" />
                             <ToggleSwitch x:Name="MinimizeToTraySwitch" Header="{x:Bind helpers:Loc.T('settings.minimizeToTray')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" />
                             <StackPanel Spacing="8">
@@ -3215,8 +3216,10 @@
                 <TextBlock x:Name="LightboxToastText" FontSize="13" />
             </Border>
 
-            <!-- The picture in flight between its bubble and the viewer; above everything, never clipped. -->
-            <Canvas Grid.RowSpan="2" IsHitTestVisible="False">
+            <!-- The picture in flight between its bubble and the viewer; above everything, and trimmed
+                 to this row of the window (MainWindow.Lightbox.cs) so its overshoot cannot reach the
+                 title bar. -->
+            <Canvas x:Name="FlyCanvas" Grid.RowSpan="2" IsHitTestVisible="False">
                 <Image x:Name="FlyImage" Stretch="Uniform" Visibility="Collapsed" />
             </Canvas>
         </Grid>

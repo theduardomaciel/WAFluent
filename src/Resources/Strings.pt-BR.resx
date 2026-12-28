@@ -124,6 +124,9 @@
   <data name="settings.smoothScroll" xml:space="preserve">
     <value>Rolagem suave</value>
   </data>
+  <data name="settings.smoothZoom" xml:space="preserve">
+    <value>Zoom suave</value>
+  </data>
   <data name="settings.theme" xml:space="preserve">
     <value>Tema</value>
   </data>

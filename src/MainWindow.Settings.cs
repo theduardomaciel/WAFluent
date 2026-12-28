@@ -181,6 +181,20 @@ public sealed partial class MainWindow
         SmoothScroll.Enabled = _ui.SmoothScroll;
     }
 
+    /// <summary>
+    /// Settings › Customization › Smooth zoom: a zoom travels to where it was asked for, or lands
+    /// there at once. With Windows' own animation setting off, the picture never travels, so the
+    /// switch is there only to say what this app would do otherwise.
+    /// </summary>
+    private void SmoothZoom_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (!SmoothZoomSwitch.IsEnabled) return;   // Windows has motion off: this isn't the user's to set
+        if (_ui.SmoothZoom == SmoothZoomSwitch.IsOn) return;
+        _ui.SmoothZoom = SmoothZoomSwitch.IsOn;
+        _ui.Save();
+        ApplyZoomMotion();
+    }
+
     /// <summary>Settings › Customization › Stickers: only the one under the pointer moves.</summary>
     private void StickerHover_Toggled(object sender, RoutedEventArgs e)
     {
