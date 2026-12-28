@@ -25,6 +25,8 @@ public sealed partial class MainWindow
             Conversation_ContextRequested(bubble, e);
             return;
         }
+        // A one-time message is this app reporting one, not a message to do anything with.
+        if (message.IsViewOnce) { e.Handled = true; return; }
         e.Handled = true;
 
         // Right-click on an email address or link: its own menu, not the message's.

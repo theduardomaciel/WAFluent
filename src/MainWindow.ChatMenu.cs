@@ -43,7 +43,7 @@ public sealed partial class MainWindow
         // In select mode a tap on a message ticks it instead of opening anything.
         Messages.AddHandler(UIElement.TappedEvent, new TappedEventHandler((_, e) =>
         {
-            if (!ViewModel.IsSelecting || RowOf(e.OriginalSource as DependencyObject) is not { Tag: Message m }) return;
+            if (!ViewModel.IsSelecting || RowOf(e.OriginalSource as DependencyObject) is not { Tag: Message m } || m.IsViewOnce) return;
             ViewModel.ToggleSelect(m);
             e.Handled = true;
         }), handledEventsToo: true);

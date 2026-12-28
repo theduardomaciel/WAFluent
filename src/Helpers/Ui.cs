@@ -50,6 +50,15 @@ public static class Ui
     /// <summary>Deleted messages read in italics.</summary>
     public static Windows.UI.Text.FontStyle Italic(bool value) => value ? Windows.UI.Text.FontStyle.Italic : Windows.UI.Text.FontStyle.Normal;
 
+    /// <summary>
+    /// A one-time message is not the sender's words but this app telling you there is one: it is
+    /// drawn faint, and it takes no clicks (a menu, a reaction, a reply, a selection) — going by
+    /// WhatsApp's own desktop app, which says the same thing in a row of its own.
+    /// </summary>
+    public static double NoticeOpacity(bool viewOnce) => viewOnce ? 0.55 : 1;
+
+    public static bool Interactive(bool viewOnce) => !viewOnce;
+
     /// <summary>Select mode: picked rows get a faint green wash.</summary>
     public static Brush SelectionTint(bool selected) =>
         new SolidColorBrush(selected ? Windows.UI.Color.FromArgb(0x33, 0x00, 0xA8, 0x84) : Microsoft.UI.Colors.Transparent);

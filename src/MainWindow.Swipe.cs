@@ -61,7 +61,7 @@ public sealed partial class MainWindow
 
         _swipeRow = RowOf(e.OriginalSource as DependencyObject);
         _swipeMessage = _swipeRow?.Tag as Message;
-        if (_swipeMessage is null || _swipeMessage.Kind == MessageKind.DateDivider
+        if (_swipeMessage is null || _swipeMessage.Kind == MessageKind.DateDivider || _swipeMessage.IsViewOnce
             || _swipeMessage.Delivery is Delivery.Pending or Delivery.Failed)
         {
             _swipeRow = null;

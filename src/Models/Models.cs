@@ -394,6 +394,13 @@ public sealed class Message : Observable
     /// <summary>Deleted for everyone: shows "This message was deleted" in italics.</summary>
     public bool IsDeleted { get; init; }
 
+    /// <summary>
+    /// A one-time (view-once) message: WhatsApp gives its content to the phone alone, so the row
+    /// here is the app saying so rather than the sender's words. It reads a little faint and takes
+    /// no clicks, the way the app treats something it is only reporting (MainWindow.xaml, Text).
+    /// </summary>
+    public bool IsViewOnce { get; init; }
+
     private IReadOnlyList<Message>? _albumItems;
 
     /// <summary>An album (photos and videos sent together): its items, oldest first. Null otherwise.</summary>

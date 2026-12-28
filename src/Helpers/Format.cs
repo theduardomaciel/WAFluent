@@ -365,6 +365,7 @@ public static class Format
             Edited = dto.Edited,
             Forwarded = dto.Forwarded,
             IsDeleted = dto.Kind == "deleted",
+            IsViewOnce = dto.Kind == "viewonce",
             Thumb = dto.Thumb,
             IsVoiceNote = dto.Kind != "audio",
             IsGif = dto.Kind == "gif",

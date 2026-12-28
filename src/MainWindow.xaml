@@ -202,7 +202,12 @@
                                          Letters="True" DisplayName="{x:Bind SenderName}" Tag="{x:Bind}"
                                          Source="{x:Bind SenderAvatar, Mode=OneWay}" Tapped="Sender_Tapped"
                                          helpers:HandCursor.On="True" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderAvatar), Mode=OneWay}" />
-                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
+                        <!-- A one-time (view-once) message never reaches this PC — WhatsApp keeps it on
+                             the phone — so its row is this app saying there is one, not the sender's
+                             words: faint, and out of reach of the menu, a reaction, a reply and a
+                             selection (Helpers/Ui.NoticeOpacity). -->
+                        <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}"
+                                    Opacity="{x:Bind helpers:Ui.NoticeOpacity(IsViewOnce)}" IsHitTestVisible="{x:Bind helpers:Ui.Interactive(IsViewOnce)}">
                             <!-- 10 px all round; the text's margins below trim the space above the first line's
                                  capitals and under the last baseline, so the words sit optically centred. -->
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Fill="{x:Bind IsPost}" Padding="10">
