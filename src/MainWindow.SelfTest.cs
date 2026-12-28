@@ -142,6 +142,7 @@ public sealed partial class MainWindow
             for (var notch = 0; notch < 40; notch++)
             {
                 SmoothScroll.Nudge(MessagesScroller, -110);
+                if (notch % 12 == 11) ViewModel.LoadOlder(chat, 300);   // a page of older history lands mid-scroll, the way it does at the top
                 await Task.Delay(60);
             }
             for (var notch = 0; notch < 10; notch++)
