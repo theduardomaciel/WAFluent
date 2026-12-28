@@ -601,6 +601,12 @@
   <data name="text.forwardSelected" xml:space="preserve">
     <value>Encaminhar selecionadas</value>
   </data>
+  <data name="text.forwarded" xml:space="preserve">
+    <value>Encaminhada</value>
+  </data>
+  <data name="text.forwardedManyTimes" xml:space="preserve">
+    <value>Encaminhada muitas vezes</value>
+  </data>
   <data name="text.forwardedTo" xml:space="preserve">
     <value>Encaminhado para {0}</value>
   </data>
@@ -711,6 +717,18 @@
   </data>
   <data name="text.linkCopied" xml:space="preserve">
     <value>Link copiado</value>
+  </data>
+  <data name="text.linkOpenWhatsApp" xml:space="preserve">
+    <value>Abra o WhatsApp no seu celular</value>
+  </data>
+  <data name="text.linkPointThePhoneAtTheScreen" xml:space="preserve">
+    <value>Aponte o celular para esta tela para ler o código QR</value>
+  </data>
+  <data name="text.linkTapLinkedDevices" xml:space="preserve">
+    <value>Toque em Dispositivos conectados e depois em Conectar um dispositivo</value>
+  </data>
+  <data name="text.linkTapMenuOrSettings" xml:space="preserve">
+    <value>Toque em Menu ⋮ no Android ou em Configurações no iPhone</value>
   </data>
   <data name="text.linkedLoadingYourChats" xml:space="preserve">
     <value>Vinculado. Carregando suas conversas…</value>
@@ -1540,6 +1558,12 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   <data name="text.unmuteNotifications" xml:space="preserve">
     <value>Reativar notificações</value>
   </data>
+  <data name="text.unofficialClient" xml:space="preserve">
+    <value>Cliente não oficial</value>
+  </data>
+  <data name="text.unofficialClientBody" xml:space="preserve">
+    <value>O WAFluent não é feito pelo WhatsApp. A Meta pode suspender contas que usam aplicativos não oficiais, então o mais seguro por enquanto é usar um número reserva.</value>
+  </data>
   <data name="text.unpin" xml:space="preserve">
     <value>Desafixar</value>
   </data>
@@ -1674,6 +1698,9 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   </data>
   <data name="text.yesterdayAt" xml:space="preserve">
     <value>Ontem às {0}</value>
+  </data>
+  <data name="text.you" xml:space="preserve">
+    <value>Você</value>
   </data>
   <data name="text.youCanUnpinAtAnyTime" xml:space="preserve">
     <value>Você pode desafixar a qualquer momento.</value>

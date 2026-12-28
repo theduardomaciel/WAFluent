@@ -3007,26 +3007,31 @@
                             <Grid ColumnSpacing="14">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                                 <Border Style="{StaticResource StepNumberStyle}"><TextBlock Text="1" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="12" /></Border>
-                                <TextBlock Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center">Open <Bold>WhatsApp</Bold> on your phone</TextBlock>
+                                <TextBlock Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center"
+                                           Text="{x:Bind helpers:Loc.T('text.linkOpenWhatsApp')}" />
                             </Grid>
                             <Grid ColumnSpacing="14">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                                 <Border Style="{StaticResource StepNumberStyle}"><TextBlock Text="2" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="12" /></Border>
-                                <TextBlock Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center">Tap <Bold>Menu ⋮</Bold> on Android, or <Bold>Settings</Bold> on iPhone</TextBlock>
+                                <TextBlock Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center"
+                                           Text="{x:Bind helpers:Loc.T('text.linkTapMenuOrSettings')}" />
                             </Grid>
                             <Grid ColumnSpacing="14">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                                 <Border Style="{StaticResource StepNumberStyle}"><TextBlock Text="3" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="12" /></Border>
-                                <TextBlock Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center">Tap <Bold>Linked devices</Bold>, then <Bold>Link a device</Bold></TextBlock>
+                                <TextBlock Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center"
+                                           Text="{x:Bind helpers:Loc.T('text.linkTapLinkedDevices')}" />
                             </Grid>
                             <Grid ColumnSpacing="14">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                                 <Border Style="{StaticResource StepNumberStyle}"><TextBlock Text="4" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="12" /></Border>
-                                <TextBlock Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center">Point your phone at this screen to scan the QR code</TextBlock>
+                                <TextBlock Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center"
+                                           Text="{x:Bind helpers:Loc.T('text.linkPointThePhoneAtTheScreen')}" />
                             </Grid>
                         </StackPanel>
-                        <InfoBar IsOpen="True" IsClosable="False" Severity="Warning" Title="Unofficial client"
-                                 Message="WAFluent isn't made by WhatsApp. Meta can suspend accounts that use unofficial apps, so a spare number is safest for now." />
+                        <InfoBar IsOpen="True" IsClosable="False" Severity="Warning"
+                                 Title="{x:Bind helpers:Loc.T('text.unofficialClient')}"
+                                 Message="{x:Bind helpers:Loc.T('text.unofficialClientBody')}" />
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" Width="280" Spacing="16" VerticalAlignment="Center">

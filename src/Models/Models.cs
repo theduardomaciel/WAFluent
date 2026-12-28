@@ -414,7 +414,7 @@ public sealed class Message : Observable
     /// <summary>Times forwarded (0: not forwarded). WhatsApp says "Forwarded many times" from 5 on.</summary>
     public int Forwarded { get; init; }
     public bool IsForwarded => Forwarded > 0;
-    public string ForwardedText => Forwarded >= 5 ? "Forwarded many times" : "Forwarded";
+    public string ForwardedText => Helpers.Loc.T(Forwarded >= 5 ? "text.forwardedManyTimes" : "text.forwarded");
 
     private bool _isSelected;
     private bool _selecting;

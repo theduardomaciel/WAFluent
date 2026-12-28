@@ -19,7 +19,7 @@ public sealed partial class MainWindow
         if (album.AlbumItems is not { Count: > 0 } items) return;
         var photos = items.Count(i => i.Kind == MessageKind.Image);
         var videos = items.Count - photos;
-        AlbumViewTitle.Text = album.IsOutgoing ? "You" : album.SenderName.Length > 0 ? album.SenderName : ViewModel.SelectedChat?.Name ?? "";
+        AlbumViewTitle.Text = album.IsOutgoing ? Helpers.Loc.T("text.you") : album.SenderName.Length > 0 ? album.SenderName : ViewModel.SelectedChat?.Name ?? "";
         AlbumViewSubtitle.Text = string.Join(", ", new[]
         {
             photos > 0 ? Helpers.Loc.T(photos == 1 ? "text.onePhoto" : "text.photos", photos) : null,
