@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices.WindowsRuntime;
+﻿using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -153,6 +153,13 @@ public static class AnimatedWebp
         (_ticker ??= NewTicker()).Start();
     }
 
+    /// <summary>
+    /// Whether stickers animate at all. The self-test turns it off to measure the ceiling: what a
+    /// scroll costs when not one frame is decoded, which is the most any change to this file can
+    /// win. A sticker then keeps the still its row drew.
+    /// </summary>
+    public static bool Animate { get; set; } = true;
+
     /// <summary>Whether <paramref name="path"/> holds an animation at all (a cheap look at its header).</summary>
     public static bool LooksAnimated(string path)
     {
@@ -195,6 +202,7 @@ public static class AnimatedWebp
     /// </summary>
     private static async Task<bool> StartAsync(Image image, string path, int generation, int errors)
     {
+        if (!Animate) return false;
         var slot = Slots.GetOrCreateValue(image);
         _ui ??= DispatcherQueue.GetForCurrentThread();
         IRandomAccessStream? stream = null;
@@ -622,6 +630,73 @@ public static class AnimatedWebp
         buffer.Seek(0, SeekOrigin.Begin);
         buffer.Write(pixels, 0, length);
         picture.Invalidate();
+    }
+
+    /// <summary>
+    /// The self-test's check that WIC hands back the same picture the WinRT decoder did, frame by
+    /// frame. Both produce the canvas at the size a sticker is shown, and the two buffers are
+    /// compared: alpha everywhere, colour only where there is alpha to carry it — in straight
+    /// alpha the colour under a fully transparent pixel is whatever the encoder left there, and
+    /// comparing it would report a difference nobody can see.
+    /// </summary>
+    internal static async Task<string?> CompareDecodersAsync(string path, int count)
+    {
+        var name = Path.GetFileName(path);
+        Animation? parsed;
+        try { parsed = Parse(await File.ReadAllBytesAsync(path)); }
+        catch (Exception e) { return $"{name}: unreadable ({e.GetType().Name})"; }
+        if (parsed is null) return null;   // a still: nothing to compare
+        var scale = Math.Max(1, (int)Math.Ceiling(Math.Max(parsed.Width, parsed.Height) / 320.0));
+        var outWidth = Math.Max(1, parsed.Width / scale);
+        var outHeight = Math.Max(1, parsed.Height / scale);
+        // WAFLUENT_TEST_NATIVE compares at the file's own size, where WIC needs no scaler.
+        var native = Environment.GetEnvironmentVariable("WAFLUENT_TEST_NATIVE") is not null;
+        if (native) { outWidth = parsed.Width; outHeight = parsed.Height; }
+        var animation = Scaled(parsed, outWidth, outHeight);
+        var wic = WicFrames.TryOpen(path, outWidth, outHeight);
+        if (wic is null) return $"{name} ({parsed.Width}x{parsed.Height} to {outWidth}x{outHeight}): WIC can't open it ({WicFrames.LastOpenError}; {WicFrames.Probe})";
+        try
+        {
+            if (wic.FrameCount != animation.Frames.Length)
+                return $"{name}: frame counts differ (WIC {wic.FrameCount}, the file {animation.Frames.Length})";
+            using var stream = await (await Windows.Storage.StorageFile.GetFileFromPathAsync(path)).OpenAsync(Windows.Storage.FileAccessMode.Read);
+            var decoder = await BitmapDecoder.CreateAsync(stream);
+            var frames = Math.Min(count, wic.FrameCount);
+            long compared = 0, off = 0, offAlpha = 0;
+            var worst = 0;
+            for (var i = 0; i < frames; i++)
+            {
+                var frame = await decoder.GetFrameAsync((uint)i);
+                var data = await frame.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight,
+                                                         new BitmapTransform { ScaledWidth = (uint)outWidth, ScaledHeight = (uint)outHeight },
+                                                         ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+                var theirs = data.DetachPixelData();
+                if (!wic.Read(i)) return $"{name}: WIC refused frame {i} ({wic.LastError})";
+                var ours = wic.Pixels;
+                if (theirs.Length != ours.Length) return $"{name}: frame {i} is {theirs.Length} bytes against {ours.Length}";
+                for (var at = 0; at < ours.Length; at += 4)
+                {
+                    compared++;
+                    var alpha = Math.Abs(ours[at + 3] - theirs[at + 3]);
+                    if (alpha > 8) offAlpha++;
+                    if (ours[at + 3] == 0 && theirs[at + 3] == 0) continue;
+                    var colour = Math.Max(Math.Abs(ours[at] - theirs[at]),
+                                          Math.Max(Math.Abs(ours[at + 1] - theirs[at + 1]), Math.Abs(ours[at + 2] - theirs[at + 2])));
+                    worst = Math.Max(worst, Math.Max(alpha, colour));
+                    if (colour > 8) off++;
+                }
+            }
+            return $"{name}: {frames} frame(s) at {outWidth}x{outHeight}, pixels off by more than 8 levels: {100.0 * off / Math.Max(1, compared):0.000}% "
+                 + $"(alpha {100.0 * offAlpha / Math.Max(1, compared):0.000}%), worst channel delta {worst}";
+        }
+        catch (Exception e)
+        {
+            return $"{name}: {e.GetType().Name}: {e.Message}";
+        }
+        finally
+        {
+            wic.Dispose();
+        }
     }
 
     /// <summary>Draws one frame's rectangle onto the canvas, in premultiplied alpha.</summary>

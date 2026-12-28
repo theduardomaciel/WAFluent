@@ -113,6 +113,9 @@ public sealed partial class MainWindow
         }
         ViewModel.SelectedChat = chat;
         await Task.Delay(7000);
+        // WAFLUENT_TEST_STICKERS=still draws every sticker as its still: the ceiling, since
+        // nothing animates and so nothing is decoded.
+        Helpers.AnimatedWebp.Animate = Environment.GetEnvironmentVariable("WAFLUENT_TEST_STICKERS") is not "still";
 
         if (longHistory) await LoadHistoryAsync(chat, lines);
 
@@ -382,7 +385,7 @@ public sealed partial class MainWindow
         if (KeepTries > 0)
             lines.Add($"the view was moved down after rows went in above {KeepTries} time(s); {KeepRetries} needed asking again, worst shortfall {KeepShort:0} px");
         lines.Add($"pictures: {PhotoCache.Decoded - decoded} decoded, {PhotoCache.Hits - hits} taken from the cache, {PhotoCache.Misses - misses} asked for and not held");
-        lines.Add($"sticker frames presented: {shown}");
+        lines.Add($"sticker frames presented: {shown} ({shown / Math.Max(0.001, scrolled):0.0} a second)");
         if (stillLoads > 0)
             lines.Add($"sticker stills: {stillLoads} loads, File.Exists {stillExists / stillLoads:0.00} ms mean (max {stillExistsMax:0.0}), "
                       + $"BitmapImage {stillBitmap / stillLoads:0.00} ms mean (max {stillBitmapMax:0.0})");
@@ -620,6 +623,28 @@ public sealed partial class MainWindow
         await Task.Delay(30000);
     }
 
+    /// <summary>
+    /// WAFLUENT_SELFTEST=wic: the WIC decoder against the one the app used, on real sticker
+    /// files, frame by frame. Nothing is scrolled and no chat is needed; the report goes to
+    /// %TEMP%\wafluent-wic.txt. WAFLUENT_TEST_FILES is how many files (8 by default) and
+    /// WAFLUENT_TEST_FRAMES how many frames of each (6).
+    /// </summary>
+    internal async Task WicReportAsync()
+    {
+        var lines = new List<string>();
+        void Save() => File.WriteAllLines(Path.Combine(Path.GetTempPath(), "wafluent-wic.txt"), lines);
+        var media = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WAFluent", "media");
+        var many = int.TryParse(Environment.GetEnvironmentVariable("WAFLUENT_TEST_FILES"), out var f) ? f : 8;
+        var depth = int.TryParse(Environment.GetEnvironmentVariable("WAFLUENT_TEST_FRAMES"), out var d) ? d : 6;
+        var files = Directory.Exists(media)
+            ? Directory.EnumerateFiles(media, "*.webp", SearchOption.AllDirectories).Where(Helpers.AnimatedWebp.LooksAnimated).Take(many).ToList()
+            : [];
+        lines.Add($"{files.Count} animated sticker file(s) under {media}; {depth} frame(s) of each, both decoders, compared pixel by pixel");
+        foreach (var file in files)
+            lines.Add(await Helpers.AnimatedWebp.CompareDecodersAsync(file, depth) ?? $"{Path.GetFileName(file)}: not an animation after all");
+        Save();
+    }
+
     /// <summary>The report for the mode the environment asks for, or nothing.</summary>
     internal void StartScrollReportIfAsked()
     {
@@ -635,6 +660,9 @@ public sealed partial class MainWindow
                 break;
             case "retained":
                 Root.Loaded += async (_, _) => await RetainedAsync();
+                break;
+            case "wic":
+                Root.Loaded += async (_, _) => await WicReportAsync();
                 break;
         }
     }
