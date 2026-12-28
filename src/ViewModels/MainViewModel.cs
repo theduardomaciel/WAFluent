@@ -914,6 +914,8 @@ public sealed partial class MainViewModel : Observable
     /// The first of a run says who wrote it, and its bubble draws the tail: the point off its top
     /// corner. So does a bubble that follows one drawn without a bubble of its own (a sticker, an
     /// emoji-only message): nothing sits above it to continue from, so it opens a run of its own.
+    /// A channel's post has none, whatever its place: WhatsApp draws each post as a card of its
+    /// own, rounded on all four corners.
     /// </summary>
     public static void UpdateRuns(Chat chat)
     {
@@ -929,7 +931,7 @@ public sealed partial class MainViewModel : Observable
             if (m.Kind == MessageKind.DateDivider) continue;
             var first = i == 0 || !SameRun(list[i - 1], m);
             m.StartsRun = first;
-            m.HasTail = first || (!m.Floats && list[i - 1].Floats);
+            m.HasTail = !m.IsPost && (first || (!m.Floats && list[i - 1].Floats));
             m.RoomAbove = m.Floats && i > 0 && !list[i - 1].Floats;
         }
     }

@@ -182,6 +182,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
     {
         if (current is not Models.Message { Kind: not Models.MessageKind.DateDivider }
             || next is not Models.Message { Kind: not Models.MessageKind.DateDivider } b) return Spacing;
+        if (b.IsPost) return Spacing;   // a channel's post is a card of its own: no tail, and the full gap either way
         return !b.HasTail ? 2 : Spacing;
     }
 
