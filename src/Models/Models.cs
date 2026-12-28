@@ -435,6 +435,12 @@ public sealed class Message : Observable
     public bool HasHeader => ShowSender || IsForwarded;
 
     /// <summary>
+    /// One of those is actually written over the content — a run only puts the name on its first
+    /// bubble, and the quote's room above depends on what is drawn there (Helpers/Ui.QuoteMargin).
+    /// </summary>
+    public bool ShowsHeader => ShowSenderName || IsForwarded;
+
+    /// <summary>
     /// Invisible run appended to the text so the last line leaves room for the time/ticks overlay.
     /// Must end in a non-whitespace character: trailing spaces take no width at a line end.
     /// </summary>

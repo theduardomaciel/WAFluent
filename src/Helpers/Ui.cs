@@ -78,6 +78,17 @@ public static class Ui
     public static Thickness SenderInset(bool showSender) => showSender ? new Thickness(36, 0, 0, 0) : new Thickness(0);
 
     /// <summary>
+    /// The room around a quoted message inside its bubble. As the bubble's first thing it keeps the
+    /// template's own inset (a negative top pulls it up into the bubble's padding, which is what
+    /// makes a reply sit flush and look like a reply). Under a name or "Forwarded" there is no
+    /// padding to tuck into: there the quote starts where the line above it ends, and the 2 px of a
+    /// name's own margin less that tuck used to leave nothing — a name read as part of the message
+    /// it quotes. The room between the two is the name's margin then.
+    /// </summary>
+    public static Thickness QuoteMargin(bool underHeader, double left, double above, double right, double below) =>
+        new(left, underHeader ? 0 : above, right, below);
+
+    /// <summary>
     /// The room around a message that floats without a bubble (a sticker, a jumbo emoji). It stands
     /// apart from the column on both sides — a sticker's picture reaching a bubble's edge reads as
     /// one block, so it keeps more air than the 1 px two bubbles give each other, above and below —

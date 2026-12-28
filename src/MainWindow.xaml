@@ -228,7 +228,7 @@
                                     </StackPanel>
                                     <!-- Replies: the quoted message, inset 4 px from the bubble edge. -->
                                     <controls:QuoteBlock Grid.Row="1" Author="{x:Bind ReplyName}" Preview="{x:Bind ReplyPreview}" Glyph="{x:Bind ReplyGlyph}"
-                                                         FromMe="{x:Bind ReplyFromMe}" x:Name="Quote" x:Load="{x:Bind HasReply}" Margin="-6,-6,-6,10"
+                                                         FromMe="{x:Bind ReplyFromMe}" x:Name="Quote" x:Load="{x:Bind HasReply}" Margin="{x:Bind helpers:Ui.QuoteMargin(ShowsHeader, -6, -6, -6, 10)}"
                                                          Tag="{x:Bind}" Tapped="Quote_Tapped" helpers:HandCursor.On="True" />
                                     <!-- The transparent TimeSpacer run reserves room for the timestamp on the last line. -->
                                     <!-- Full line spacing between lines; the negative margins trim only the space above the
@@ -417,17 +417,17 @@
                         <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="6,2,8,2">
                                 <StackPanel>
-                                    <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="0,0,0,2" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
+                                    <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="0,0,0,6" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                         <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
                                                    Foreground="{x:Bind helpers:SenderColors.Of(SenderName)}" />
                                     </controls:Redact>
                                     <!-- Forwarded: an arrow and the words, in grey italics, like WhatsApp. -->
-                                    <StackPanel x:Name="ForwardedLabel" Orientation="Horizontal" Spacing="4" Margin="0,2,0,2" x:Load="{x:Bind IsForwarded}">
+                                    <StackPanel x:Name="ForwardedLabel" Orientation="Horizontal" Spacing="4" Margin="0,2,0,6" x:Load="{x:Bind IsForwarded}">
                                         <FontIcon Glyph="&#xE97A;" FontSize="11" Foreground="{ThemeResource MetaTextBrush}" RenderTransformOrigin="0.5,0.5"><FontIcon.RenderTransform><ScaleTransform ScaleX="-1" /></FontIcon.RenderTransform></FontIcon>
                                         <TextBlock Text="{x:Bind ForwardedText}" FontSize="12" FontStyle="Italic" Foreground="{ThemeResource MetaTextBrush}" />
                                     </StackPanel>
                                     <controls:QuoteBlock Author="{x:Bind ReplyName}" Preview="{x:Bind ReplyPreview}" Glyph="{x:Bind ReplyGlyph}" Thumb="{x:Bind ReplyThumb}"
-                                                         FromMe="{x:Bind ReplyFromMe}" x:Name="Quote" x:Load="{x:Bind HasReply}" Margin="-4,0,-6,0"
+                                                         FromMe="{x:Bind ReplyFromMe}" x:Name="Quote" x:Load="{x:Bind HasReply}" Margin="{x:Bind helpers:Ui.QuoteMargin(ShowsHeader, -4, 0, -6, 0)}"
                                                          Tag="{x:Bind}" Tapped="Quote_Tapped" helpers:HandCursor.On="True" />
                                     <controls:VoicePlayer Message="{x:Bind}" />
                                 </StackPanel>
@@ -607,17 +607,17 @@
                         <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="6">
                                 <StackPanel Width="330" Spacing="4">
-                                    <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="4,2,4,0" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
+                                    <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="4,2,4,6" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                         <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
                                                    Foreground="{x:Bind helpers:SenderColors.Of(SenderName)}" TextTrimming="CharacterEllipsis" />
                                     </controls:Redact>
                                     <!-- Forwarded: an arrow and the words, in grey italics, like WhatsApp. -->
-                                    <StackPanel x:Name="ForwardedLabel" Orientation="Horizontal" Spacing="4" Margin="4,0,4,2" x:Load="{x:Bind IsForwarded}">
+                                    <StackPanel x:Name="ForwardedLabel" Orientation="Horizontal" Spacing="4" Margin="4,0,4,6" x:Load="{x:Bind IsForwarded}">
                                         <FontIcon Glyph="&#xE97A;" FontSize="11" Foreground="{ThemeResource MetaTextBrush}" RenderTransformOrigin="0.5,0.5"><FontIcon.RenderTransform><ScaleTransform ScaleX="-1" /></FontIcon.RenderTransform></FontIcon>
                                         <TextBlock Text="{x:Bind ForwardedText}" FontSize="12" FontStyle="Italic" Foreground="{ThemeResource MetaTextBrush}" />
                                     </StackPanel>
                                     <controls:QuoteBlock Author="{x:Bind ReplyName}" Preview="{x:Bind ReplyPreview}" Glyph="{x:Bind ReplyGlyph}" Thumb="{x:Bind ReplyThumb}"
-                                                         FromMe="{x:Bind ReplyFromMe}" x:Name="Quote" x:Load="{x:Bind HasReply}" Margin="-2,-2,-2,0"
+                                                         FromMe="{x:Bind ReplyFromMe}" x:Name="Quote" x:Load="{x:Bind HasReply}" Margin="{x:Bind helpers:Ui.QuoteMargin(ShowsHeader, -2, -2, -2, 0)}"
                                                          Tag="{x:Bind}" Tapped="Quote_Tapped" helpers:HandCursor.On="True" />
                                     <Border Background="{ThemeResource FileCardBrush}" CornerRadius="{x:Bind FileCardCorners}" Padding="10,12,10,10"
                                             Tag="{x:Bind}" CanDrag="True" DragStarting="Media_DragStarting">
@@ -938,7 +938,7 @@
                                         <TextBlock Text="{x:Bind ForwardedText}" FontSize="12" FontStyle="Italic" Foreground="{ThemeResource MetaTextBrush}" />
                                     </StackPanel>
                                     <controls:QuoteBlock Author="{x:Bind ReplyName}" Preview="{x:Bind ReplyPreview}" Glyph="{x:Bind ReplyGlyph}" Thumb="{x:Bind ReplyThumb}"
-                                                         FromMe="{x:Bind ReplyFromMe}" x:Name="Quote" x:Load="{x:Bind HasReply}" Margin="-2,-2,-2,4"
+                                                         FromMe="{x:Bind ReplyFromMe}" x:Name="Quote" x:Load="{x:Bind HasReply}" Margin="{x:Bind helpers:Ui.QuoteMargin(ShowsHeader, -2, -2, -2, 4)}"
                                                          Tag="{x:Bind}" Tapped="Quote_Tapped" helpers:HandCursor.On="True" />
                                     <Grid ColumnSpacing="12" Padding="4,4,4,0">
                                         <Grid.ColumnDefinitions>
@@ -1065,17 +1065,17 @@
                         <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
                             <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="10">
                                 <StackPanel Width="300" Spacing="10">
-                                    <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="0,0,0,-2" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
+                                    <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="0,0,0,6" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                         <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
                                                    Foreground="{x:Bind helpers:SenderColors.Of(SenderName)}" TextTrimming="CharacterEllipsis" />
                                     </controls:Redact>
                                     <!-- Forwarded: an arrow and the words, in grey italics, like WhatsApp. -->
-                                    <StackPanel x:Name="ForwardedLabel" Orientation="Horizontal" Spacing="4" Margin="0,0,0,-2" x:Load="{x:Bind IsForwarded}">
+                                    <StackPanel x:Name="ForwardedLabel" Orientation="Horizontal" Spacing="4" Margin="0,0,0,6" x:Load="{x:Bind IsForwarded}">
                                         <FontIcon Glyph="&#xE97A;" FontSize="11" Foreground="{ThemeResource MetaTextBrush}" RenderTransformOrigin="0.5,0.5"><FontIcon.RenderTransform><ScaleTransform ScaleX="-1" /></FontIcon.RenderTransform></FontIcon>
                                         <TextBlock Text="{x:Bind ForwardedText}" FontSize="12" FontStyle="Italic" Foreground="{ThemeResource MetaTextBrush}" />
                                     </StackPanel>
                                     <controls:QuoteBlock Author="{x:Bind ReplyName}" Preview="{x:Bind ReplyPreview}" Glyph="{x:Bind ReplyGlyph}" Thumb="{x:Bind ReplyThumb}"
-                                                         FromMe="{x:Bind ReplyFromMe}" x:Name="Quote" x:Load="{x:Bind HasReply}" Margin="-6,-6,-6,0"
+                                                         FromMe="{x:Bind ReplyFromMe}" x:Name="Quote" x:Load="{x:Bind HasReply}" Margin="{x:Bind helpers:Ui.QuoteMargin(ShowsHeader, -6, -6, -6, 0)}"
                                                          Tag="{x:Bind}" Tapped="Quote_Tapped" helpers:HandCursor.On="True" />
                                     <TextBlock Text="{x:Bind Text}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                                                ContextFlyout="{x:Null}" Margin="0,-4,0,0" />
