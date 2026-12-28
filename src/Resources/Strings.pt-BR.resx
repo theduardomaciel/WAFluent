@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <root>
   <resheader name="resmimetype">
     <value>text/microsoft-resx</value>
@@ -300,6 +300,9 @@
   </data>
   <data name="text.cancelUpload" xml:space="preserve">
     <value>Cancelar envio</value>
+  </data>
+  <data name="text.changeTimer" xml:space="preserve">
+    <value>Alterar timer</value>
   </data>
   <data name="text.chat" xml:space="preserve">
     <value>Conversa</value>
@@ -984,6 +987,60 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   </data>
   <data name="text.notNow" xml:space="preserve">
     <value>Agora não</value>
+  </data>
+  <data name="text.notice.blocked" xml:space="preserve">
+    <value>Você bloqueou este contato</value>
+  </data>
+  <data name="text.notice.groupCreated" xml:space="preserve">
+    <value>{0} criou o grupo "{1}"</value>
+  </data>
+  <data name="text.notice.groupDescription" xml:space="preserve">
+    <value>{0} mudou a descrição do grupo</value>
+  </data>
+  <data name="text.notice.groupIcon" xml:space="preserve">
+    <value>{0} mudou o ícone do grupo</value>
+  </data>
+  <data name="text.notice.groupRenamed" xml:space="preserve">
+    <value>{0} mudou o nome do grupo para "{1}"</value>
+  </data>
+  <data name="text.notice.memberPromoted" xml:space="preserve">
+    <value>{0} promoveu {1} a administrador</value>
+  </data>
+  <data name="text.notice.membersAdded" xml:space="preserve">
+    <value>{0} adicionou {1}</value>
+  </data>
+  <data name="text.notice.membersJoined" xml:space="preserve">
+    <value>{0} entrou usando o link de convite do grupo</value>
+  </data>
+  <data name="text.notice.membersLeft" xml:space="preserve">
+    <value>{0} saiu</value>
+  </data>
+  <data name="text.notice.membersRemoved" xml:space="preserve">
+    <value>{0} removeu {1}</value>
+  </data>
+  <data name="text.notice.missedVideoCall" xml:space="preserve">
+    <value>📹 Videochamada perdida</value>
+  </data>
+  <data name="text.notice.missedVoiceCall" xml:space="preserve">
+    <value>📞 Chamada de voz perdida</value>
+  </data>
+  <data name="text.notice.pinned" xml:space="preserve">
+    <value>{0} fixou uma mensagem</value>
+  </data>
+  <data name="text.notice.timerChanged" xml:space="preserve">
+    <value>{0} mudou a configuração das mensagens temporárias</value>
+  </data>
+  <data name="text.notice.timerOff" xml:space="preserve">
+    <value>{0} desativou as mensagens temporárias.</value>
+  </data>
+  <data name="text.notice.timerOn" xml:space="preserve">
+    <value>{0} ativou as mensagens temporárias. As novas mensagens vão desaparecer desta conversa {1} depois de enviadas, exceto quando mantidas.</value>
+  </data>
+  <data name="text.notice.timerUpdated" xml:space="preserve">
+    <value>{0} atualizou o timer das mensagens. As novas mensagens vão desaparecer desta conversa {1} depois de enviadas, exceto quando mantidas.</value>
+  </data>
+  <data name="text.notice.unblocked" xml:space="preserve">
+    <value>Você desbloqueou este contato</value>
   </data>
   <data name="text.notificationSettings" xml:space="preserve">
     <value>Configurações de notificação</value>

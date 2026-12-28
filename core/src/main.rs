@@ -546,7 +546,10 @@ fn spawn_expiry(ctx: Ctx) {
 }
 
 /// A notice in the chat ("You turned on disappearing messages…"), shown at once.
-pub(crate) fn add_notice(ctx: &Ctx, chat_id: &str, text: String, ts: i64) {
+/// A notice in the middle of a chat: the sentence in English (the message's text, kept for search
+/// and as the fallback a row written before notices carried a key still needs) and the sentence as
+/// a key with its arguments, which is what the app words.
+pub(crate) fn add_notice(ctx: &Ctx, chat_id: &str, text: String, notice: serde_json::Value, ts: i64) {
     let stored = StoredMessage {
         id: format!("notice-{ts}-{:x}", rand_u32()),
         from_me: false,
@@ -561,9 +564,16 @@ pub(crate) fn add_notice(ctx: &Ctx, chat_id: &str, text: String, ts: i64) {
     let dto = {
         let db = ctx.db();
         db.insert_message(chat_id, &stored);
+        db.insert_extra(chat_id, &stored.id, &[], Some(&notice));
         db.to_dto(chat_id, stored)
     };
     ctx.send(Out::Message { chat_id: chat_id.to_string(), message: dto });
+}
+
+/// The name a notice's argument carries where it names someone: the sentinel the app words as
+/// "You" when it is you, and their name otherwise.
+fn who_arg(who: &str) -> String {
+    if who == "You" { extract::YOU.to_string() } else { who.to_string() }
 }
 
 /// A call's card in its chat (like the one the phone writes): on your side when you made the
@@ -604,7 +614,13 @@ pub(crate) fn ephemeral_changed(ctx: &Ctx, chat_id: &str, seconds: u32, who: &st
     if !ctx.db().set_ephemeral(chat_id, seconds) {
         return;   // already so (our own change coming back)
     }
-    add_notice(ctx, chat_id, extract::ephemeral_notice(who, seconds, previous), ts);
+    add_notice(
+        ctx,
+        chat_id,
+        extract::ephemeral_notice(who, seconds, previous),
+        extract::notice(extract::ephemeral_notice_key(seconds, previous), &[&who_arg(who), &seconds.to_string()]),
+        ts,
+    );
     send_chat(ctx, chat_id);
 }
 
@@ -1146,7 +1162,13 @@ fn apply_control(ctx: &Ctx, chat_id: &str, control: extract::Control, who: &str)
             apply_pin(&ctx.db(), chat_id, &id, pinned, duration, at_ms);
             if pinned {
                 // "Abdullah pinned a message", like the phone shows in the chat.
-                add_notice(ctx, chat_id, format!("{who} pinned a message"), if at_ms > 0 { at_ms / 1000 } else { store::unix_now() });
+                add_notice(
+                    ctx,
+                    chat_id,
+                    format!("{who} pinned a message"),
+                    extract::notice("system.pinned", &[&who_arg(who)]),
+                    if at_ms > 0 { at_ms / 1000 } else { store::unix_now() },
+                );
             }
             send_chat(ctx, chat_id);
         }
@@ -2528,33 +2550,66 @@ fn ingest_conversation(s: &Store, conv: &wa::Conversation, upgraded: &mut Vec<(S
 /// History carries WhatsApp's own notices as stubs: missed calls, group changes...
 fn system_notice(s: &Store, wmi: &wa::WebMessageInfo, from_me: bool, actor: &str) -> Option<extract::Content> {
     use wa::web_message_info::StubType as T;
+    // Two spellings of the same names: the message's text says them in English (the fallback a row
+    // keeps), and a notice's arguments carry the sentinel the app words as "You" where it is you.
     let name = |jid: &str| if s.is_me(jid) { "You".to_string() } else { s.person_name(jid, "") };
+    let arg_name = |jid: &str| if s.is_me(jid) { extract::YOU.to_string() } else { s.person_name(jid, "") };
     let params = &wmi.message_stub_parameters;
-    let who = if from_me || actor.is_empty() { "You".to_string() } else { name(actor) };
+    let me = from_me || actor.is_empty();
+    let who = if me { "You".to_string() } else { name(actor) };
+    let arg_who = if me { extract::YOU.to_string() } else { who.clone() };
     let names = params.iter().map(|p| name(p)).collect::<Vec<_>>().join(", ");
+    let arg_names = params.iter().map(|p| arg_name(p)).collect::<Vec<_>>().join(", ");
     let first = params.first().cloned().unwrap_or_default();
-    let text = match wmi.message_stub_type? {
-        T::CALL_MISSED_VOICE | T::CALL_MISSED_GROUP_VOICE => "ðŸ“ž Missed voice call".to_string(),
-        T::CALL_MISSED_VIDEO | T::CALL_MISSED_GROUP_VIDEO => "ðŸ“¹ Missed video call".to_string(),
-        T::GROUP_CREATE => format!("{who} created group \"{first}\""),
-        T::GROUP_CHANGE_SUBJECT => format!("{who} changed the group name to \"{first}\""),
-        T::GROUP_CHANGE_ICON => format!("{who} changed this group's icon"),
-        T::GROUP_CHANGE_DESCRIPTION => format!("{who} changed the group description"),
-        T::GROUP_PARTICIPANT_ADD => format!("{who} added {names}"),
-        T::GROUP_PARTICIPANT_REMOVE => format!("{who} removed {names}"),
-        T::GROUP_PARTICIPANT_LEAVE => format!("{names} left"),
-        T::GROUP_PARTICIPANT_PROMOTE => format!("{who} made {names} an admin"),
-        T::GROUP_PARTICIPANT_INVITE | T::GROUP_PARTICIPANT_LINKED_GROUP_JOIN | T::GROUP_PARTICIPANT_ADD_REQUEST_JOIN => {
-            format!("{names} joined using this group's invite link")
+    let (key, args, text) = match wmi.message_stub_type? {
+        T::CALL_MISSED_VOICE | T::CALL_MISSED_GROUP_VOICE => {
+            ("system.missedVoiceCall", vec![], "\u{1f4de} Missed voice call".to_string())
         }
+        T::CALL_MISSED_VIDEO | T::CALL_MISSED_GROUP_VIDEO => {
+            ("system.missedVideoCall", vec![], "\u{1f4f9} Missed video call".to_string())
+        }
+        T::GROUP_CREATE => ("system.groupCreated", vec![arg_who, first.clone()], format!("{who} created group \"{first}\"")),
+        T::GROUP_CHANGE_SUBJECT => (
+            "system.groupRenamed",
+            vec![arg_who, first.clone()],
+            format!("{who} changed the group name to \"{first}\""),
+        ),
+        T::GROUP_CHANGE_ICON => ("system.groupIcon", vec![arg_who], format!("{who} changed this group's icon")),
+        T::GROUP_CHANGE_DESCRIPTION => {
+            ("system.groupDescription", vec![arg_who], format!("{who} changed the group description"))
+        }
+        T::GROUP_PARTICIPANT_ADD => ("system.membersAdded", vec![arg_who, arg_names.clone()], format!("{who} added {names}")),
+        T::GROUP_PARTICIPANT_REMOVE => {
+            ("system.membersRemoved", vec![arg_who, arg_names.clone()], format!("{who} removed {names}"))
+        }
+        T::GROUP_PARTICIPANT_LEAVE => ("system.membersLeft", vec![arg_names.clone()], format!("{names} left")),
+        T::GROUP_PARTICIPANT_PROMOTE => (
+            "system.memberPromoted",
+            vec![arg_who, arg_names.clone()],
+            format!("{who} made {names} an admin"),
+        ),
+        T::GROUP_PARTICIPANT_INVITE | T::GROUP_PARTICIPANT_LINKED_GROUP_JOIN | T::GROUP_PARTICIPANT_ADD_REQUEST_JOIN => (
+            "system.membersJoined",
+            vec![arg_names.clone()],
+            format!("{names} joined using this group's invite link"),
+        ),
         T::CHANGE_EPHEMERAL_SETTING => match first.parse::<u32>() {
-            Ok(seconds) => extract::ephemeral_notice(&who, seconds, 0),
-            Err(_) => format!("{who} changed the disappearing messages setting"),
+            Ok(seconds) => (
+                extract::ephemeral_notice_key(seconds, 0),
+                vec![arg_who, seconds.to_string()],
+                extract::ephemeral_notice(&who, seconds, 0),
+            ),
+            Err(_) => ("system.timerChanged", vec![arg_who], format!("{who} changed the disappearing messages setting")),
         },
-        T::BLOCK_CONTACT => if first == "true" { "You blocked this contact" } else { "You unblocked this contact" }.to_string(),
+        T::BLOCK_CONTACT => if first == "true" {
+            ("system.blocked", vec![], "You blocked this contact".to_string())
+        } else {
+            ("system.unblocked", vec![], "You unblocked this contact".to_string())
+        },
         _ => return None,
     };
-    Some(extract::system(text))
+    let args: Vec<&str> = args.iter().map(|a| a.as_str()).collect();
+    Some(extract::system(text, extract::notice(key, &args)))
 }
 
 /// WebMessageInfo.Status -> 1 sent, 2 delivered, 3 read.

@@ -899,7 +899,9 @@ impl Store {
         let _ = self.db.execute("DELETE FROM pins WHERE chat_id = ?1 AND message_id = ?2", [chat_id, message_id]);
     }
 
-    /// A chat's pins, newest first, with what each message says.
+    /// A chat's pins, newest first, with what each message says — in the same shape a chat's own
+    /// preview comes in (kind and label flag along with the line), since a label is the app's to
+    /// word and a pin shows one whenever the message pinned is a photo, a call, a sticker.
     pub fn pins(&self, chat_id: &str) -> Vec<PinnedDto> {
         let Ok(mut stmt) = self
             .db
@@ -912,12 +914,16 @@ impl Store {
         rows.into_iter()
             .map(|(id, expires_at)| {
                 let m = self.message(chat_id, &id);
-                PinnedDto {
-                    preview: m.as_ref().map(|m| preview(&m.kind, &plain_mentions(&self.render_mentions(&m.text)), &m.file_name).0).unwrap_or_else(|| "Message".into()),
-                    ts: m.map(|m| m.ts).unwrap_or(0),
-                    id,
-                    expires_at,
-                }
+                // A pin whose message is gone still says something, and "Message" is ours to word.
+                let (preview, preview_kind, preview_label) = match m.as_ref() {
+                    Some(m) => {
+                        let (line, label) =
+                            preview(&m.kind, &plain_mentions(&self.render_mentions(&m.text)), &m.file_name);
+                        (line, m.kind.clone(), label)
+                    }
+                    None => ("Message".to_string(), String::new(), true),
+                };
+                PinnedDto { preview, preview_kind, preview_label, ts: m.map(|m| m.ts).unwrap_or(0), id, expires_at }
             })
             .collect()
     }
@@ -3131,6 +3137,31 @@ mod tests {
         );
     }
 
+    /// A notice is the app's words, so what it needs from the store is which sentence it is and
+    /// the names in it. A system row written before notices carried a key keeps no notice at all,
+    /// and the app falls back to the English the row has.
+    #[test]
+    fn a_notice_carries_which_sentence_it_is() {
+        let s = store();
+        let chat_id = "5511999990003@g.us";
+        s.ensure_chat(chat_id, true);
+        let mut notice = message("N1", "", 100);
+        notice.kind = "system".into();
+        notice.text = "Alice added Bob".into();
+        s.insert_message(chat_id, &notice);
+        s.insert_extra(chat_id, "N1", &[], Some(&crate::extract::notice("system.membersAdded", &["Alice", "Bob"])));
+        let mut old = message("N2", "", 200);
+        old.kind = "system".into();
+        old.text = "Alice added Bob".into();
+        s.insert_message(chat_id, &old);
+
+        let dto = s.to_dto(chat_id, notice);
+        let carried = dto.extra.expect("the notice reaches the app").to_string();
+        assert!(carried.contains("\"system.membersAdded\""), "key: {carried}");
+        assert!(carried.contains("\"Bob\""), "names: {carried}");
+        assert!(s.to_dto(chat_id, old).extra.is_none(), "a row from before has no notice to word");
+    }
+
     /// The panel's Recents are the stickers you sent, newest first, each file once: the ones
     /// other people send must not push yours out.
     #[test]
@@ -3145,6 +3176,37 @@ mod tests {
 
         let recents: Vec<String> = s.recent_stickers(10).into_iter().map(|s| s.message_id).collect();
         assert_eq!(recents, ["D", "C"]);   // A is the same file as D: one tile, at its newest place
+    }
+
+    /// A pin holds what a chat's preview holds — the line, the kind, and whether the line is a
+    /// label — so the app can word it: a pinned photo reads "Foto" in a Portuguese window, and a
+    /// pinned call is not left saying "Missed voice call" whatever the language it runs in.
+    #[test]
+    fn a_pin_carries_what_the_app_needs_to_word_it() {
+        let s = store();
+        let chat_id = "5511999990009@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        let mut photo = message("P1", chat_id, 10);
+        (photo.kind, photo.text) = ("image".into(), String::new());   // no caption: a label
+        s.insert_message(chat_id, &photo);
+        let mut call = message("C1", chat_id, 20);
+        (call.kind, call.text) = ("call".into(), "Missed voice call".into());
+        s.insert_message(chat_id, &call);
+        s.add_pin(chat_id, "P1", 100, unix_now() + 3_600);
+        s.add_pin(chat_id, "C1", 200, unix_now() + 3_600);
+
+        let pins = s.pins(chat_id);
+        assert_eq!(pins.len(), 2);
+        let photo_pin = pins.iter().find(|p| p.id == "P1").expect("the photo's pin");
+        assert_eq!(
+            (photo_pin.preview.as_str(), photo_pin.preview_kind.as_str(), photo_pin.preview_label),
+            ("Photo", "image", true)
+        );
+        let call_pin = pins.iter().find(|p| p.id == "C1").expect("the call's pin");
+        assert_eq!(
+            (call_pin.preview.as_str(), call_pin.preview_kind.as_str(), call_pin.preview_label),
+            ("Missed voice call", "call", false)
+        );
     }
 
     /// A page of a chat carries what every bubble needs — its attachment, its preview, its

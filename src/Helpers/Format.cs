@@ -123,6 +123,85 @@ public static class Format
         _ => Loc.T("text.photo"),
     };
 
+    /// <summary>
+    /// The argument a notice's sentence carries where it names you: the core sends "you" there,
+    /// since a name written by the core would be English and "You" is the app's word.
+    /// </summary>
+    private const string You = "you";
+
+    /// <summary>
+    /// A notice's sentence, and the key it came from. A notice is the app's words and not
+    /// somebody's, so the core sends which sentence it is and the names in it, and the app says it
+    /// in the language it runs in. A row the core wrote in English before notices carried a key —
+    /// and a key this version of the app doesn't know — keeps the core's text rather than showing
+    /// a raw key to somebody.
+    /// </summary>
+    public static (string Text, string Key) Notice(MessageDto dto)
+    {
+        var (key, args) = NoticeOf(dto);
+        return Words(key, args) is { } words ? (words, key) : (dto.Text, "");
+    }
+
+    /// <summary>Which sentence a notice is, and the names (or the timer) in it: the core's {notice: {key, args}}.</summary>
+    private static (string Key, string[] Args) NoticeOf(MessageDto dto)
+    {
+        if (dto.Extra is not { ValueKind: JsonValueKind.Object } extra
+            || !extra.TryGetProperty("notice", out var notice) || notice.ValueKind != JsonValueKind.Object
+            || !notice.TryGetProperty("key", out var key) || key.GetString() is not { Length: > 0 } sentence)
+            return ("", []);
+        var args = notice.TryGetProperty("args", out var list) && list.ValueKind == JsonValueKind.Array
+            ? list.EnumerateArray().Select(arg => arg.GetString() ?? "").ToArray()
+            : [];
+        return (sentence, args);
+    }
+
+    /// <summary>A notice's sentence in the user's language, or null for one this version doesn't know.</summary>
+    private static string? Words(string key, string[] args) => key switch
+    {
+        "system.groupCreated" => Loc.T("text.notice.groupCreated", Who(args, 0), Who(args, 1)),
+        "system.groupRenamed" => Loc.T("text.notice.groupRenamed", Who(args, 0), Who(args, 1)),
+        "system.groupIcon" => Loc.T("text.notice.groupIcon", Who(args, 0)),
+        "system.groupDescription" => Loc.T("text.notice.groupDescription", Who(args, 0)),
+        "system.membersAdded" => Loc.T("text.notice.membersAdded", Who(args, 0), Who(args, 1)),
+        "system.membersRemoved" => Loc.T("text.notice.membersRemoved", Who(args, 0), Who(args, 1)),
+        "system.membersLeft" => Loc.T("text.notice.membersLeft", Who(args, 0)),
+        "system.memberPromoted" => Loc.T("text.notice.memberPromoted", Who(args, 0), Who(args, 1)),
+        "system.membersJoined" => Loc.T("text.notice.membersJoined", Who(args, 0)),
+        "system.pinned" => Loc.T("text.notice.pinned", Who(args, 0)),
+        "system.blocked" => Loc.T("text.notice.blocked"),
+        "system.unblocked" => Loc.T("text.notice.unblocked"),
+        "system.missedVoiceCall" => Loc.T("text.notice.missedVoiceCall"),
+        "system.missedVideoCall" => Loc.T("text.notice.missedVideoCall"),
+        "system.timerOn" => Loc.T("text.notice.timerOn", Who(args, 0), Length(args, 1)),
+        "system.timerUpdated" => Loc.T("text.notice.timerUpdated", Who(args, 0), Length(args, 1)),
+        "system.timerOff" => Loc.T("text.notice.timerOff", Who(args, 0)),
+        "system.timerChanged" => Loc.T("text.notice.timerChanged", Who(args, 0)),
+        _ => null,
+    };
+
+    /// <summary>
+    /// One of the people a notice names. A list of them comes as a single argument ("Alice, you"),
+    /// and each name is worded on its own, so a list reads right in a language too.
+    /// </summary>
+    private static string Who(string[] args, int at) => at < args.Length
+        ? string.Join(", ", args[at].Split(", ").Select(name => name == You ? Loc.T("text.you") : name))
+        : "";
+
+    /// <summary>A timer's length in the user's words ("24 hours", "3 hours").</summary>
+    public static string Duration(uint seconds) => seconds switch
+    {
+        86_400 => Loc.T("text.twentyFourHours"),
+        604_800 => Loc.T("text.sevenDays"),
+        7_776_000 => Loc.T("text.ninetyDays"),
+        _ when seconds % 86_400 == 0 => Loc.T("text.days", seconds / 86_400),
+        _ when seconds >= 3_600 => Loc.T("text.hours", seconds / 3_600),
+        _ => Loc.T("text.minutes", Math.Max(1u, seconds / 60)),
+    };
+
+    /// <summary>A notice's timer argument, in words; anything unreadable is said as it came.</summary>
+    private static string Length(string[] args, int at) =>
+        at < args.Length && uint.TryParse(args[at], out var seconds) ? Duration(seconds) : "";
+
     /// <summary>Text with mentions as plain "@Name" (the markers and who they point at dropped).</summary>
     public static string PlainMentions(string text)
     {
@@ -365,7 +444,7 @@ public static class Format
         var channel = ChannelCounts(dto);
 
         Message Make(MessageKind kind, string text = "", string fileName = "", string fileDetails = "",
-                     double width = 300, double height = 200) => new()
+                     double width = 300, double height = 200, string noticeKey = "") => new()
         {
             Id = dto.Id,
             Kind = kind,
@@ -414,6 +493,7 @@ public static class Format
             CallVideo = callCard.Video,
             CallMissed = callCard.Missed,
             CallDetail = callCard.Detail,
+            NoticeKey = noticeKey,
         };
 
         switch (dto.Kind)
@@ -440,7 +520,8 @@ public static class Format
             case "poll" when dto.Extra is not null:
                 return Make(MessageKind.Poll, dto.Text);
             case "system":
-                return Make(MessageKind.System, dto.Text);
+                var notice = Notice(dto);
+                return Make(MessageKind.System, notice.Text, noticeKey: notice.Key);
             case "call":
                 // The heading is the app's to word, as the card's details already are; the core's
                 // own English title stays what CallCard reads the two facts out of.

@@ -19,8 +19,13 @@ public sealed record GroupInfoDto(int Members, int Contacts, string Creator, lon
 /// <summary>A saved contact (New chat): their chat id, name, number (digits), picture, and whether they're blocked.</summary>
 public sealed record ContactDto(string ChatId, string Name, string Phone, string? Avatar = null, bool Blocked = false, bool HasChat = false);
 
-/// <summary>A pinned message: its id, a one-line preview, its time (to load back to it) and when the pin runs out.</summary>
-public sealed record PinnedDto(string Id, string Preview, long Ts = 0, long ExpiresAt = 0);
+/// <summary>
+/// A pinned message: its id, a one-line preview with the kind it is and whether that line is a
+/// label, its time (to load back to it) and when the pin runs out. The kind travels so the app can
+/// word a label itself, the way it words a chat's preview (Helpers/Format.PreviewLine).
+/// </summary>
+public sealed record PinnedDto(string Id, string Preview, long Ts = 0, long ExpiresAt = 0,
+                                string PreviewKind = "", bool PreviewLabel = false);
 
 /// <summary>
 /// A call's state: ringing (someone is calling you) | calling (yours is ringing there) | connecting |

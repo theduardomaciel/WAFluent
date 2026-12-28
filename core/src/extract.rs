@@ -404,9 +404,22 @@ pub fn content(message: &wa::Message) -> Option<Content> {
     None
 }
 
-/// A notice in the middle of the chat ("Missed voice call", "Ali added Sara").
-pub fn system(text: String) -> Content {
-    Content::new("system", text)
+/// A notice in the middle of the chat ("Missed voice call", "Ali added Sara"). The text is English
+/// — the core's own words, kept for search and for rows written before a notice carried its
+/// sentence — and `notice` says which sentence it is, for the app to word.
+pub fn system(text: String, notice: Value) -> Content {
+    Content::new("system", text).with_extra(notice)
+}
+
+/// The argument a notice carries where it names you: the app words it ("You", "Você"), since a
+/// notice is the app's voice and "You" written by the core would stay English.
+pub const YOU: &str = "you";
+
+/// What a notice says: a key, and the names (or the timer) in it. A notice is the app's words and
+/// not somebody's, so it is translated where the language is: the core sends the sentence as a key
+/// and its arguments, and the app has the words for it.
+pub fn notice(key: &str, args: &[&str]) -> Value {
+    json!({ "notice": { "key": key, "args": args } })
 }
 
 /// A shared contact: its name and the phone numbers in its vCard.
@@ -462,6 +475,17 @@ pub fn ephemeral_notice(who: &str, seconds: u32, previous: u32) -> String {
     }
     let did = if previous > 0 { "updated the message timer" } else { "turned on disappearing messages" };
     format!("{who} {did}. New messages will disappear from this chat {} after they're sent, except when kept.", duration_words(seconds))
+}
+
+/// Which sentence a disappearing-messages notice is (the app has the words for all three).
+pub fn ephemeral_notice_key(seconds: u32, previous: u32) -> &'static str {
+    if seconds == 0 {
+        "system.timerOff"
+    } else if previous > 0 {
+        "system.timerUpdated"
+    } else {
+        "system.timerOn"
+    }
 }
 
 pub fn duration_words(seconds: u32) -> String {

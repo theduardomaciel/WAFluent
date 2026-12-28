@@ -215,7 +215,14 @@ pub struct PhoneDto {
 #[serde(rename_all = "camelCase")]
 pub struct PinnedDto {
     pub id: String,
+    /// One line of what the pinned message says, as a chat's preview has it: its own words when it
+    /// has them, a label when there is nothing to quote ("Photo").
     pub preview: String,
+    /// What kind of message it is, so the app can word a label itself: a label is the app's to
+    /// word, and the pin banner is a place a label shows up in.
+    pub preview_kind: String,
+    /// The preview is a label ("Photo", "Voice call"), not the sender's words.
+    pub preview_label: bool,
     /// The pinned message's own time (to load back to it), Unix seconds.
     pub ts: i64,
     /// When the pin runs out, Unix seconds.

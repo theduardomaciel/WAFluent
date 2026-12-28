@@ -401,6 +401,13 @@ public sealed class Message : Observable
     /// </summary>
     public bool IsViewOnce { get; init; }
 
+    /// <summary>
+    /// Which sentence a notice is ("system.pinned", "system.timerOn"), when the core said so: a
+    /// notice is the app's words, so the app has them and this is which one to say. Empty for a
+    /// row written before notices carried a key, whose English is all there is.
+    /// </summary>
+    public string NoticeKey { get; init; } = "";
+
     private IReadOnlyList<Message>? _albumItems;
 
     /// <summary>An album (photos and videos sent together): its items, oldest first. Null otherwise.</summary>
@@ -426,11 +433,17 @@ public sealed class Message : Observable
     public bool IsLinkHovered { get => _isLinkHovered; set => Set(ref _isLinkHovered, value); }
     /// <summary>Select mode is on: every message shows its circle.</summary>
     public bool Selecting { get => _selecting; set => Set(ref _selecting, value); }
-    /// <summary>A notice about disappearing messages ("… turned on disappearing messages", "… updated the message timer").</summary>
+    /// <summary>
+    /// A notice about disappearing messages: it opens with the timer's icon and ends in a link to
+    /// that page. The key says so; a row written before notices carried one is recognised by the
+    /// English it still says.
+    /// </summary>
     public bool IsTimerNotice => Kind == MessageKind.System
-                                 && (Text.Contains("disappearing messages", StringComparison.Ordinal) || Text.Contains("message timer", StringComparison.Ordinal));
+                                 && (NoticeKey.StartsWith("system.timer", StringComparison.Ordinal)
+                                     || Text.Contains("disappearing messages", StringComparison.Ordinal)
+                                     || Text.Contains("message timer", StringComparison.Ordinal));
     /// <summary>The link at its end, which opens Disappearing messages.</summary>
-    public string NoticeLink => IsTimerNotice ? " Change timer." : "";
+    public string NoticeLink => IsTimerNotice ? " " + Helpers.Loc.T("text.changeTimer") : "";
 
     /// <summary>An incoming group message: its bubbles sit clear of the sender's circle.</summary>
     public bool ShowSender => !IsOutgoing && SenderName.Length > 0;
@@ -621,7 +634,20 @@ public sealed class Chat : Observable
     }
 
     public string PinnedMessageId => _pins.Count > 0 ? _pins[_pinIndex].Id : "";
-    public string PinnedMessagePreview => _pins.Count > 0 ? _pins[_pinIndex].Preview : "";
+
+    /// <summary>
+    /// What the pinned message says, in the user's language: the core sends the line with the kind
+    /// it is and whether that line is a label, and a label ("Photo", "Voice call") is ours to word.
+    /// </summary>
+    public string PinnedMessagePreview
+    {
+        get
+        {
+            if (_pins.Count == 0) return "";
+            var pin = _pins[_pinIndex];
+            return Helpers.Format.PreviewLine(pin.PreviewKind, pin.Preview, pin.PreviewLabel);
+        }
+    }
     public bool HasPinnedMessage => _pins.Count > 0;
     public bool HasPin(string messageId) => _pins.Any(p => p.Id == messageId);
 

@@ -212,7 +212,13 @@ pub async fn create_group(ctx: &Ctx, client: &Arc<Client>, subject: String, memb
                 archived: false,
                 mute_end: 0,
             });
-            crate::add_notice(ctx, &chat_id, format!("You created group \"{subject}\""), store::unix_now());
+            crate::add_notice(
+                ctx,
+                &chat_id,
+                format!("You created group \"{subject}\""),
+                extract::notice("system.groupCreated", &[extract::YOU, &subject]),
+                store::unix_now(),
+            );
             send_chat(ctx, &chat_id);
             ctx.send(Out::Opened { chat_id });
         }
@@ -236,7 +242,13 @@ pub async fn set_group_subject(ctx: &Ctx, client: &Arc<Client>, chat_id: String,
     match result {
         Ok(()) => {
             ctx.db().set_chat_name(&chat_id, &subject);
-            crate::add_notice(ctx, &chat_id, format!("You changed the group name to \"{subject}\""), store::unix_now());
+            crate::add_notice(
+                ctx,
+                &chat_id,
+                format!("You changed the group name to \"{subject}\""),
+                extract::notice("system.groupRenamed", &[extract::YOU, &subject]),
+                store::unix_now(),
+            );
         }
         Err(e) => {
             warn!("renaming {chat_id} failed: {e}");
@@ -257,7 +269,13 @@ pub async fn set_group_description(ctx: &Ctx, client: &Arc<Client>, chat_id: Str
         Err(e) => Err(e.to_string()),
     };
     match result {
-        Ok(()) => crate::add_notice(ctx, &chat_id, "You changed the group description".into(), store::unix_now()),
+        Ok(()) => crate::add_notice(
+            ctx,
+            &chat_id,
+            "You changed the group description".into(),
+            extract::notice("system.groupDescription", &[extract::YOU]),
+            store::unix_now(),
+        ),
         Err(e) => {
             warn!("description of {chat_id} failed: {e}");
             notice(ctx, false, "Couldn't change the group description. Only admins may be allowed to.");
@@ -274,7 +292,13 @@ pub async fn set_group_picture(ctx: &Ctx, client: &Arc<Client>, chat_id: String,
     };
     match client.groups().set_profile_picture(jid, image).await {
         Ok(_) => {
-            crate::add_notice(ctx, &chat_id, "You changed this group's icon".into(), store::unix_now());
+            crate::add_notice(
+                ctx,
+                &chat_id,
+                "You changed this group's icon".into(),
+                extract::notice("system.groupIcon", &[extract::YOU]),
+                store::unix_now(),
+            );
             let _ = ctx.avatars.send(crate::avatars::Request { chat_id: chat_id.clone(), force: true });
             send_chat(ctx, &chat_id);
         }
@@ -295,7 +319,13 @@ pub async fn add_group_members(ctx: &Ctx, client: &Arc<Client>, chat_id: String,
         return;
     }
     match client.groups().add_participants(jid, &jids).await {
-        Ok(_) => crate::add_notice(ctx, &chat_id, format!("You added {}", names.join(", ")), store::unix_now()),
+        Ok(_) => crate::add_notice(
+            ctx,
+            &chat_id,
+            format!("You added {}", names.join(", ")),
+            extract::notice("system.membersAdded", &[extract::YOU, &names.join(", ")]),
+            store::unix_now(),
+        ),
         Err(e) => {
             warn!("adding to {chat_id} failed: {e}");
             notice(ctx, false, "Couldn't add them to the group. Only admins may be allowed to.");
@@ -434,7 +464,13 @@ pub async fn pin_message(ctx: &Ctx, client: &Arc<Client>, chat_id: String, messa
                 if pin { db.add_pin(&chat_id, &message_id, now, now + secs) } else { db.remove_pin(&chat_id, &message_id) }
             }
             if pin {
-                crate::add_notice(ctx, &chat_id, "You pinned a message".into(), store::unix_now());
+                crate::add_notice(
+                    ctx,
+                    &chat_id,
+                    "You pinned a message".into(),
+                    extract::notice("system.pinned", &[extract::YOU]),
+                    store::unix_now(),
+                );
             }
             send_chat(ctx, &chat_id);
         }
