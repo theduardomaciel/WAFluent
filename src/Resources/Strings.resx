@@ -829,6 +829,12 @@ Keep WhatsApp open on your phone.</value>
   <data name="text.missedCall" xml:space="preserve">
     <value>Missed call</value>
   </data>
+  <data name="text.missedVideoCall" xml:space="preserve">
+    <value>Missed video call</value>
+  </data>
+  <data name="text.missedVoiceCall" xml:space="preserve">
+    <value>Missed voice call</value>
+  </data>
   <data name="text.more" xml:space="preserve">
     <value>More</value>
   </data>

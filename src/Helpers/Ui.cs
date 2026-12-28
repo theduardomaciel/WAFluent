@@ -47,8 +47,12 @@ public static class Ui
     public static Visibility Both(bool a, bool b) => Visible(a && b);
     public static Visibility VisibleAndNot(bool a, bool b) => Visible(a && !b);
 
-    /// <summary>Deleted messages read in italics.</summary>
-    public static Windows.UI.Text.FontStyle Italic(bool value) => value ? Windows.UI.Text.FontStyle.Italic : Windows.UI.Text.FontStyle.Normal;
+    /// <summary>
+    /// Words that aren't the sender's own read in italics: a message deleted for everyone, and a
+    /// one-time message, which is this app saying there is one (see <see cref="NoticeOpacity"/>).
+    /// </summary>
+    public static Windows.UI.Text.FontStyle Italic(bool deleted, bool viewOnce) =>
+        deleted || viewOnce ? Windows.UI.Text.FontStyle.Italic : Windows.UI.Text.FontStyle.Normal;
 
     /// <summary>
     /// A one-time message is not the sender's words but this app telling you there is one: it is

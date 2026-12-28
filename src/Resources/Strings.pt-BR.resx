@@ -828,6 +828,12 @@ Mantenha o WhatsApp aberto no seu celular.</value>
   <data name="text.missedCall" xml:space="preserve">
     <value>Chamada perdida</value>
   </data>
+  <data name="text.missedVideoCall" xml:space="preserve">
+    <value>Videochamada perdida</value>
+  </data>
+  <data name="text.missedVoiceCall" xml:space="preserve">
+    <value>Ligação de voz perdida</value>
+  </data>
   <data name="text.more" xml:space="preserve">
     <value>Mais</value>
   </data>

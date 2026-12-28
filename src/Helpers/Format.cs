@@ -87,9 +87,11 @@ public static class Format
 
     /// <summary>One line about a message for a chat's preview or a quote ("Photo", the text, the
     /// file name...). The core sends a label when there is no caption, and a label is the app's to
-    /// word; a caption is the sender's, and passes through untouched.</summary>
+    /// word; a caption is the sender's, and passes through untouched. A call is the one label that
+    /// comes as a sentence ("Voice call"), so it is worded here before that pass-through.</summary>
     public static string PreviewLine(string kind, string text, bool isLabel) => kind switch
     {
+        "call" when text.Length > 0 => CallTitle(text),
         "poll" when !isLabel && text.Length > 0 => $"{Loc.T("text.poll")}: {text}",
         _ when !isLabel => text,
         "image" => Loc.T("text.photo"),
@@ -267,7 +269,8 @@ public static class Format
     private static (bool Video, bool Missed, string Detail) CallCard(MessageDto dto)
     {
         if (dto.Kind != "call") return (false, false, "");
-        var (video, result, duration) = (dto.Text.Contains("ideo"), dto.Text.StartsWith("Missed") ? "missed" : "connected", 0L);
+        var (video, missed) = CallFacts(dto.Text);
+        var (result, duration) = (missed ? "missed" : "connected", 0L);
         if (dto.Extra is { ValueKind: JsonValueKind.Object } extra && extra.TryGetProperty("call", out var call))
         {
             if (call.TryGetProperty("video", out var v)) video = v.ValueKind == JsonValueKind.True;
@@ -286,6 +289,37 @@ public static class Format
         };
         return (video, result == "missed", detail);
     }
+
+    /// <summary>
+    /// What a call's text says it was. The core heads a call with one of WhatsApp's own four
+    /// titles ("Voice call", "Video call", "Missed voice call", "Missed video call") and writes it
+    /// into the message, so the two facts have to come back out of it — which is a fixed
+    /// vocabulary, not somebody's words, and the only place they are written down in this app.
+    /// </summary>
+    private static (bool Video, bool Missed) CallFacts(string title) =>
+        (title.Contains("ideo", StringComparison.Ordinal), title.StartsWith("Missed", StringComparison.Ordinal));
+
+    /// <summary>
+    /// A call's heading in the user's language: "Ligação de voz", "Videochamada perdida". Every
+    /// other label the core sends is worded by the app, and a call's title is a label too — it
+    /// looked like a caption only because it arrives as a whole sentence, which is why the chat
+    /// list and a quote of a call used to show it in English.
+    /// </summary>
+    public static string CallTitle(string title)
+    {
+        if (title.Length == 0) return "";
+        var (video, missed) = CallFacts(title);
+        return CallTitle(video, missed);
+    }
+
+    /// <inheritdoc cref="CallTitle(string)"/>
+    public static string CallTitle(bool video, bool missed) => (missed, video) switch
+    {
+        (true, true) => Loc.T("text.missedVideoCall"),
+        (true, false) => Loc.T("text.missedVoiceCall"),
+        (false, true) => Loc.T("text.videoCall"),
+        _ => Loc.T("text.voiceCall"),
+    };
 
     /// <summary>"430", "1.2k", "219k", "234.2m": counts the way WhatsApp shortens them.</summary>
     public static string Compact(long n) => n switch
@@ -408,7 +442,9 @@ public static class Format
             case "system":
                 return Make(MessageKind.System, dto.Text);
             case "call":
-                return Make(MessageKind.Call, dto.Text);
+                // The heading is the app's to word, as the card's details already are; the core's
+                // own English title stays what CallCard reads the two facts out of.
+                return Make(MessageKind.Call, CallTitle(callCard.Video, callCard.Missed));
         }
 
         var label = dto.Kind switch
