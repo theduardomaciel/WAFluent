@@ -195,6 +195,12 @@ pub(crate) async fn ingest_stanza_observed(
     } else {
         AckOwnership::Host
     });
+    // WAFluent patch: call-link calls with people in them go to the app (it rings you).
+    crate::wafluent_hooks::link_call(nr);
+    // WAFluent patch (diagnostics): a group-style call stanza's structure, names only.
+    if nr.children().is_some_and(|c| c.iter().any(|a| matches!(&*a.tag, "group_update" | "offer" | "offer_notice" | "waiting_room_update"))) {
+        log::info!(target: "wafluent_core", "call: stanza {}", crate::wafluent_hooks::shape(nr));
+    }
     let mut call = match parse_call_stanza(nr) {
         Ok(Some(call)) => call,
         Ok(None) => {
@@ -216,6 +222,15 @@ pub(crate) async fn ingest_stanza_observed(
             return out;
         }
     };
+    // WAFluent patch: participant id 0 is "none yet" (wafluent_hooks::settle_pids).
+    {
+        if let CallAction::GroupUpdate { update } = &mut call.action {
+            crate::wafluent_hooks::settle_pids(update);
+        }
+        if let Some(group) = call.group.as_deref_mut() {
+            crate::wafluent_hooks::settle_pids(group);
+        }
+    }
     let (direct_accept, direct_accept_alias) = match authorize_answer(&*host, &mut call, nr).await {
         AnswerAuthorization::Continue { answer, alias } => (answer, alias),
         AnswerAuthorization::Observe => {
@@ -1089,12 +1104,17 @@ fn apply_waiting_room_update(
     generation: u64,
 ) -> bool {
     let registry = host.call_registry();
-    if !registry.group_creator_authorized_if_current(
+    // WAFluent patch: WhatsApp's own messages about a link call come from the call's JID, which
+    // only the server can stamp; upstream drops them here, so a joined link never connects
+    // (wafluent_hooks::group_sender_authorized).
+    let authorized = crate::wafluent_hooks::group_sender_authorized(
+        &registry,
         &room.call_id,
         generation,
         &room.call_creator,
         &routed_call_sender(call),
-    ) {
+    );
+    if !authorized {
         warn!(
             "call: rejected waiting-room snapshot from unauthorized sender for {}",
             room.call_id

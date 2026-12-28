@@ -269,8 +269,9 @@ async fn run(dir: PathBuf) {
     ctx.status("starting", None);
     // Sticker, favourites and call-log mutations arrive as native events now (0.9.0 dispatches
     // those app-state collections itself; see on_event) — the patch's sinks for them are gone.
-    // These two stay registered but inert until their dispatch side is ported: call links and
-    // channel notes are not upstream yet.
+    // These two have their dispatch side back with the 0.9 port: every <call> stanza reaches
+    // link_call, and a channel stanza that is not a post reaches channel_note (the call sites are
+    // listed in vendor/README.md).
     whatsapp_rust::wafluent_hooks::on_link_call({
         let ctx = ctx.clone();
         move |m| calls::link_call(&ctx, m)

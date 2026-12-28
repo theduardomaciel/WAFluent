@@ -268,6 +268,12 @@ pub(crate) async fn join_registration(
         admitted_cleanup.track(&join);
     }
 
+    // WAFluent patch: participant id 0 is "none yet", and the relay's transaction id has to match
+    // the group's, or upstream rejects the very snapshot that admits this device
+    // (wafluent_hooks::settle_pids).
+    if let Some(group) = join.group.as_mut() {
+        crate::wafluent_hooks::settle_pids(group);
+    }
     let mut session = CallSession::new_outgoing(
         &join.call_id,
         Jid::new(&join.call_id, Server::Call),
@@ -541,6 +547,8 @@ async fn execute_call_link_join_request(
             client
                 .call_state()
                 .bind_pending_call_link_join_ack(response);
+            // WAFluent patch (diagnostics): the join answer's structure, names only.
+            log::info!(target: "wafluent_core", "call link: join answer {}", crate::wafluent_hooks::shape(response));
             parse_call_link_join_ack(response, token)
         },
         move |late| leave_on_late_admission(late_client, late, late_token, epoch),

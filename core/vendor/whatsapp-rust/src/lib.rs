@@ -619,7 +619,7 @@ mod retry;
 pub(crate) mod unified_session;
 
 pub mod appstate_sync;
-/// WAFluent patch: hooks for app-state data the library drops.
+/// WAFluent patch: calls through a link, and what a channel says, handed to the app.
 pub mod wafluent_hooks;
 mod history_sync;
 pub mod usync;

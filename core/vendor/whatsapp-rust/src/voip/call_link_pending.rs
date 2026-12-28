@@ -303,7 +303,8 @@ impl DirectCallState {
         state.active != 0
             && !call_id.is_empty()
             && state.accepts(call_id)
-            && sender.to_non_ad() == call_creator.to_non_ad()
+            // WAFluent patch: WhatsApp's own messages about the call count as its creator's.
+            && crate::wafluent_hooks::call_sender_ok(sender, call_creator, call_id)
             && self.call_registry.generation_of(call_id).is_none()
     }
 
@@ -365,7 +366,8 @@ impl DirectCallState {
         if state.active == 0
             || update.call_id.is_empty()
             || !state.accepts(&update.call_id)
-            || sender.to_non_ad() != update.call_creator.to_non_ad()
+            // WAFluent patch: WhatsApp's own messages about the call count as its creator's.
+            || !crate::wafluent_hooks::call_sender_ok(sender, &update.call_creator, &update.call_id)
             || self.call_registry.generation_of(&update.call_id).is_some()
         {
             return PendingCallLinkBuffer::NotPending;
