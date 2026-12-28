@@ -24,6 +24,11 @@ public sealed partial class ChatLayout : VirtualizingLayout
 
     private readonly List<double> _heights = new();   // NaN: never measured
     private List<(UIElement Element, double Top, double Height)> _arranged = new();
+
+    /// <summary>The pass being built, and the rows it kept: both reused, so a pass allocates nothing.</summary>
+    private List<(UIElement Element, double Top, double Height)> _arranging = new();
+    private readonly HashSet<UIElement> _kept = new();
+
     private double _measuredSum;
     private int _measuredCount;
     private double _estimate = double.NaN;   // the height given to rows never measured, once settled
@@ -32,6 +37,8 @@ public sealed partial class ChatLayout : VirtualizingLayout
     {
         _heights.Clear();
         _arranged.Clear();
+        _arranging.Clear();
+        _kept.Clear();
         _measuredSum = 0;
         _measuredCount = 0;
         _estimate = double.NaN;
@@ -106,12 +113,23 @@ public sealed partial class ChatLayout : VirtualizingLayout
         var window = context.RealizationRect;
         var anchor = context.RecommendedAnchorIndex;   // a row asked for by GetOrCreateElement (jump to message)
 
-        var arranged = new List<(UIElement, double, double)>();
+        var arranging = _arranging;
+        arranging.Clear();
+        _kept.Clear();
         var y = 0.0;
+        object? above = null;
+        var replant = false;
         for (var i = 0; i < count; i++)
         {
-            var known = _heights[i];
-            var height = double.IsNaN(known) ? estimate : known;
+            // The row's message, read once a pass: the gap above it, the element it may have been
+            // given, and the diagnostic below all want it, and each read is a call into the
+            // repeater. Two a row is a thousand of them twice over on a long chat, every frame.
+            var item = context.GetItemAt(i);
+            if (above is not null) y += Gap(above, item);
+            above = item;
+
+            var before = _heights[i];
+            var height = double.IsNaN(before) ? estimate : before;
             if ((y + height >= window.Y && y <= window.Y + window.Height) || i == anchor)
             {
                 var began = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -120,30 +138,33 @@ public sealed partial class ChatLayout : VirtualizingLayout
                 // A message replaced in place (a vote, an edit, a finished download) still has
                 // the old message's element: the layout, not the repeater, has to swap it.
                 // (Message rows carry their message in Tag; the repeater leaves DataContext unset.)
-                if (element is FrameworkElement { Tag: Models.Message shown } && !ReferenceEquals(shown, context.GetItemAt(i)))
+                if (element is FrameworkElement { Tag: Models.Message shown } && !ReferenceEquals(shown, item))
                 {
                     context.RecycleElement(element);
                     element = context.GetOrCreateElementAt(i);
+                    replant = true;
                 }
                 element.Measure(new Size(width, double.PositiveInfinity));
                 // What building a row costs, by kind (the self-test reads it): getting the element, and measuring it.
                 if (Profile is { } profile)
                 {
                     var (get, measure) = (System.Diagnostics.Stopwatch.GetElapsedTime(began, made).TotalMilliseconds, System.Diagnostics.Stopwatch.GetElapsedTime(made).TotalMilliseconds);
-                    if (get + measure > 0.5) profile.Add(((context.GetItemAt(i) as Models.Message)?.Kind.ToString() ?? "?", get, measure));
+                    if (get + measure > 0.5) profile.Add(((item as Models.Message)?.Kind.ToString() ?? "?", get, measure));
                 }
                 height = element.DesiredSize.Height;
                 Remember(i, height);
-                arranged.Add((element, y, height));
+                arranging.Add((element, y, height));
+                _kept.Add(element);
+                // It came out a different height than the one it was placed at.
+                replant |= !double.IsNaN(before) && Math.Abs(before - height) > 0.5;
             }
-            y += height + (i < count - 1 ? Gap(context.GetItemAt(i), context.GetItemAt(i + 1)) : 0);
+            y += height;
         }
 
         // Rows that scrolled out of the window (or whose message was removed) go back to the pool.
-        var keep = new HashSet<UIElement>(arranged.Select(a => a.Item1));
         foreach (var (element, _, _) in _arranged)
         {
-            if (keep.Contains(element)) continue;
+            if (_kept.Contains(element)) continue;
             try
             {
                 context.RecycleElement(element);
@@ -153,15 +174,19 @@ public sealed partial class ChatLayout : VirtualizingLayout
                 // Already released by the repeater.
             }
         }
-        _arranged = arranged;
+        // This pass's rows are now the ones to compare against; the list it replaced is emptied
+        // at the top of the next pass.
+        (_arranged, _arranging) = (arranging, _arranged);
 
-        // A message replaced in place (a vote, a download finishing) gets a fresh element
-        // here; if the list's size didn't change, nothing else would arrange it and it
-        // would stay unplaced (the old look) until the next scroll.
-        if (arranged.Count > 0 && VisualTreeHelper.GetParent(arranged[0].Item1) is ItemsRepeater repeater)
+        // A message replaced in place (a vote, a download finishing) gets a fresh element here,
+        // and a row that changed height needs placing again; if the list's size didn't change,
+        // nothing else would arrange either, and the row would stay unplaced (the old look, or
+        // overlapping the one below) until the next scroll. Everything else is already placed
+        // where it was, so a pass that changes nothing costs no arrange.
+        if (replant && _arranged.Count > 0 && VisualTreeHelper.GetParent(_arranged[0].Item1) is ItemsRepeater repeater)
             repeater.InvalidateArrange();
 
-        Profile?.Add(("#measure pass", System.Diagnostics.Stopwatch.GetElapsedTime(passBegan).TotalMilliseconds, arranged.Count));
+        Profile?.Add(("#measure pass", System.Diagnostics.Stopwatch.GetElapsedTime(passBegan).TotalMilliseconds, _arranged.Count));
         return new Size(width, Math.Max(0, y));
     }
 

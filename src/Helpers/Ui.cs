@@ -108,12 +108,11 @@ public static class Ui
     public static HorizontalAlignment Align(bool isOutgoing) =>
         isOutgoing ? HorizontalAlignment.Right : HorizontalAlignment.Left;
 
-    public static ImageSource? Image(string? path) =>
-        path is null ? null : new BitmapImage(new Uri(path)) { DecodePixelWidth = 640 };
+    public static ImageSource? Image(string? path) => PhotoCache.Get(path, 640);
 
     /// <summary>Media, links and docs: a photo's tile (videos show their preview only).</summary>
     public static ImageSource? GalleryImage(string? path, Models.MessageKind kind) =>
-        kind == Models.MessageKind.Image && path is not null && File.Exists(path) ? new BitmapImage(new Uri(path)) { DecodePixelWidth = 240 } : null;
+        kind == Models.MessageKind.Image ? PhotoCache.Get(path, 240) : null;
 
     public static Visibility IsVideoTile(Models.MessageKind kind) => kind == Models.MessageKind.Video ? Visibility.Visible : Visibility.Collapsed;
 

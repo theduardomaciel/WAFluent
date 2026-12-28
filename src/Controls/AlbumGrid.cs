@@ -2,7 +2,6 @@ using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
 using WhatsAppNative.Helpers;
 using WhatsAppNative.Models;
 
@@ -188,8 +187,7 @@ public sealed partial class AlbumGrid : Grid
 
     private static ImageSource? PictureOf(Message item, int decodeWidth)
     {
-        if (item.MediaPath is { } path && item.Kind == MessageKind.Image && File.Exists(path))
-            return new BitmapImage(new Uri(path)) { DecodePixelWidth = decodeWidth };
+        if (item.Kind == MessageKind.Image && PhotoCache.Get(item.MediaPath, decodeWidth) is { } picture) return picture;
         if (Ui.Thumb(item.Thumb) is { } preview) return preview;
         return item.Kind == MessageKind.Video && item.MediaPath is { } video && File.Exists(video) ? VideoPoster.Cached(video)?.Picture : null;
     }
