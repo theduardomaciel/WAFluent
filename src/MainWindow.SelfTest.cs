@@ -52,6 +52,7 @@ public sealed partial class MainWindow
         public double PageMs;     // a page of older messages taken in by the view model
         public double GcMs;       // time the GC had the process paused inside this frame
         public double AllocMb;    // managed bytes this frame allocated
+        public double PassAllocMb; // of those, inside the layout's measure passes
         public int Rows;          // rows in the conversation at that point
     }
 
@@ -125,6 +126,7 @@ public sealed partial class MainWindow
                     sample.RowMs += pass.RowMs;
                     sample.MeasureMs += pass.MeasureMs;
                     sample.ArrangeMs += pass.ArrangeMs;
+                    sample.PassAllocMb += pass.AllocBytes / 1048576.0;
                 }
                 var pages = ViewModels.MainViewModel.PageLog!;
                 for (; pageAt < pages.Count; pageAt++) sample.PageMs += pages[pageAt].TotalMs;
@@ -192,7 +194,7 @@ public sealed partial class MainWindow
             lines.Add($"  {what}: {set.Count} frames, mean {frame:0.0} ms = measure {measure:0.0} "
                       + $"(building rows {get:0.0} + measuring rows {row:0.0} + the walk {Math.Max(0, measure - get - row):0.0}) "
                       + $"+ arrange {arrange:0.0} + pages {page:0.0} + GC {gc:0.0} + the rest {rest:0.0}; "
-                      + $"allocated {set.Average(f => f.AllocMb):0.00} MB a frame");
+                      + $"allocated {set.Average(f => f.AllocMb):0.00} MB a frame (of it {set.Average(f => f.PassAllocMb):0.00} in the layout passes)");
         }
         Breakdown("every frame", frames);
         Breakdown("over 20 ms", frames.Where(f => f.Ms > 20).ToList());
@@ -206,6 +208,11 @@ public sealed partial class MainWindow
             lines.Add($"passes: {passes.Count}; rows built per pass: median {P(builds, 0.5)}, p95 {P(builds, 0.95)}, max {builds[^1]}; "
                       + $"passes building over 8: {builds.Count(b => b > 8)}, over 20: {builds.Count(b => b > 20)}; "
                       + $"rows arranged per pass: median {P(passes.Select(p => (double)p.Rows).OrderBy(x => x).ToList(), 0.5)}");
+        var idle = passes.Where(p => p.Built == 0).ToList();
+        var busy = passes.Where(p => p.Built > 0).ToList();
+        if (idle.Count > 0 || busy.Count > 0)
+            lines.Add($"  pass allocation: built 0 rows in {idle.Count} passes, mean {idle.Average(p => p.AllocBytes) / 1048576.0:0.000} MB each; "
+                      + $"built >0 in {busy.Count}, mean {busy.Average(p => p.AllocBytes) / 1048576.0:0.000} MB each (mean {busy.Average(p => p.Built):0.0} rows, max {busy.Max(p => p.Built)})");
         foreach (var f in frames.OrderByDescending(f => f.Built).Take(5))
             lines.Add($"  biggest build: {f.Built} rows in {f.Passes} pass(es) of {f.Arranged} rows, frame {f.Ms:0.0} ms "
                       + $"(get {f.GetMs:0.0} + row measure {f.RowMs:0.0} inside a {f.MeasureMs:0.0} ms measure, arrange {f.ArrangeMs:0.0})");

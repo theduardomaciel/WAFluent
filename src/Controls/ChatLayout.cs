@@ -130,7 +130,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
     /// build (the rest it was handed already built), what getting and measuring those rows cost,
     /// and what the pass itself cost — measure then the arrange that follows it.
     /// </summary>
-    internal static List<(int Rows, int Built, double GetMs, double RowMs, double MeasureMs, double ArrangeMs)>? Passes;
+    internal static List<(int Rows, int Built, double GetMs, double RowMs, double MeasureMs, double ArrangeMs, double AllocBytes)>? Passes;
 
     /// <summary>The elements handed out last pass, so a pass can tell a row it built from a row it got back.</summary>
     private readonly HashSet<UIElement> _previous = new();
@@ -150,6 +150,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
     protected override Size MeasureOverride(VirtualizingLayoutContext context, Size availableSize)
     {
         var passBegan = System.Diagnostics.Stopwatch.GetTimestamp();
+        var passAllocFrom = Passes is not null ? GC.GetTotalAllocatedBytes() : 0;   // the self-test's allocation probe
         var count = context.ItemCount;
         // Events and the source can disagree after a burst of changes; the source wins.
         if (_heights.Count > count)
@@ -278,7 +279,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
         // fills in its own half (the self-test reads it).
         if (Passes is { } passes)
         {
-            passes.Add((_arranged.Count, built, getMs, rowMs, measureMs, 0));
+            passes.Add((_arranged.Count, built, getMs, rowMs, measureMs, 0, GC.GetTotalAllocatedBytes() - passAllocFrom));
             _passIndex = passes.Count - 1;
         }
         _previous.Clear();
@@ -306,7 +307,7 @@ public sealed partial class ChatLayout : VirtualizingLayout
         if (Passes is { } passes && _passIndex >= 0 && _passIndex < passes.Count)
         {
             var pass = passes[_passIndex];
-            passes[_passIndex] = (pass.Rows, pass.Built, pass.GetMs, pass.RowMs, pass.MeasureMs, ms);
+            passes[_passIndex] = (pass.Rows, pass.Built, pass.GetMs, pass.RowMs, pass.MeasureMs, ms, pass.AllocBytes);
         }
         _passIndex = -1;
         return finalSize;

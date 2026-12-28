@@ -27,8 +27,12 @@ public sealed partial class MainWindow
             // pattern here never matches and nothing is ever released (the self-test's native
             // tally showed the event firing over a thousand times with zero releases).
             if (e.Element is not FrameworkElement { Tag: Message m } row) return;
-            Release(row);
-            _released.AddOrUpdate(row, m);
+            Helpers.NativeAudit.Hit("memory.release");
+            // A message with no picture of any kind has nothing for the walk below to let go of,
+            // and its row would be re-bound on its way back in for nothing — text rows are most
+            // of a chat, and the self-test showed thousands of clears a run finding no image.
+            if (!m.HasMediaFile && !m.HasThumb && m.ReplyThumb is null && !m.HasLink) return;
+            if (Release(row)) _released.AddOrUpdate(row, m);
         };
         Messages.ElementPrepared += (_, e) =>
         {
@@ -47,34 +51,40 @@ public sealed partial class MainWindow
         };
     }
 
-    private static void Release(DependencyObject parent)
+    /// <summary>Drops the pictures in the row's tree; true when there was one to drop.</summary>
+    private static bool Release(DependencyObject parent)
     {
-        Helpers.NativeAudit.Hit("memory.release");
+        var cleared = false;
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
         {
             switch (VisualTreeHelper.GetChild(parent, i))
             {
                 case AlbumGrid album:
                     album.Release();
+                    cleared = true;
                     continue;
                 case MapView or GifPlayer or QuoteBlock:
                     continue;   // they look after their own
                 case Image image:
                     image.Source = null;
+                    cleared = true;
                     continue;
                 case Border { Background: ImageBrush brush } border:
                     brush.ImageSource = null;
-                    Release(border);
+                    cleared = true;
+                    cleared |= Release(border);
                     continue;
                 case Panel { Background: ImageBrush brush } panel:
                     brush.ImageSource = null;
-                    Release(panel);
+                    cleared = true;
+                    cleared |= Release(panel);
                     continue;
                 case var child:
-                    Release(child);
+                    cleared |= Release(child);
                     continue;
             }
         }
+        return cleared;
     }
 
     private static void Restore(DependencyObject parent)
