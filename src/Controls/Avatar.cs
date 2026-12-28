@@ -69,6 +69,19 @@ public sealed partial class Avatar : UserControl
 
     private readonly Ellipse _photo = new() { Visibility = Visibility.Collapsed };
 
+    /// <summary>
+    /// The picture, one object for the life of this avatar: asked for a different file rather than
+    /// replaced by a new one. A chat list row and a message bubble are handed from message to
+    /// message hundreds of times in a session, and each change of <see cref="Source"/> used to make
+    /// a new <see cref="BitmapImage"/>, a new brush and a new failure handler for a picture that is
+    /// often the same one — objects created and dropped at the rate avatars arrive.
+    /// </summary>
+    private readonly BitmapImage _picture = new();
+
+    /// <summary>Which file, at which size, the picture is showing now.</summary>
+    private string? _shownPath;
+    private int _shownDecode = -1;
+
     // WhatsApp's default picture, measured from the app: in a 100-unit circle the head is a
     // circle (r 7.9) centred 8.5 above the middle, the shoulders a dome 30.5 wide from 52.8 to 65.8.
     private const string FigureData =
@@ -91,6 +104,14 @@ public sealed partial class Avatar : UserControl
         root.Children.Add(_photo);
         Content = root;
         IsTabStop = false;
+        // One handler, on the one picture object, for the whole life of this avatar: it is the same
+        // object for every file shown here, so nothing subscribes to something that is about to go.
+        _picture.ImageFailed += (_, _) =>
+        {
+            _shownPath = null;   // asked again on the next rebind, in case the file turns up
+            _photo.Visibility = Visibility.Collapsed;
+        };
+        _photo.Fill = new ImageBrush { ImageSource = _picture, Stretch = Stretch.UniformToFill };
         ActualThemeChanged += (_, _) => Update();
         Update();
     }
@@ -128,16 +149,25 @@ public sealed partial class Avatar : UserControl
 
     private void UpdatePhoto()
     {
-        if (string.IsNullOrEmpty(Source) || !File.Exists(Source))
+        var path = Source;
+        if (string.IsNullOrEmpty(path) || !File.Exists(path))
         {
+            _shownPath = null;
             _photo.Visibility = Visibility.Collapsed;
-            _photo.Fill = null;
+            _picture.UriSource = null;   // let go of the file it was showing
             return;
         }
         // Decode near display size (x2.5 covers 250% scaling) instead of the full 640 px.
-        var image = new BitmapImage { DecodePixelWidth = (int)Math.Ceiling(Inner * 2.5), UriSource = new Uri(Source) };
-        image.ImageFailed += (_, _) => _photo.Visibility = Visibility.Collapsed;
-        _photo.Fill = new ImageBrush { ImageSource = image, Stretch = Stretch.UniformToFill };
+        var decode = (int)Math.Ceiling(Inner * 2.5);
+        if (path == _shownPath && decode == _shownDecode)
+        {
+            _photo.Visibility = Visibility.Visible;   // already this picture at this size: nothing to do
+            return;
+        }
+        _shownPath = path;
+        _shownDecode = decode;
+        _picture.DecodePixelWidth = decode;
+        _picture.UriSource = new Uri(path);
         _photo.Visibility = Visibility.Visible;
     }
 
