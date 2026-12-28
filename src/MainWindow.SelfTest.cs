@@ -56,6 +56,39 @@ public sealed partial class MainWindow
         public double BlankPx;    // the viewport the rows leave uncovered once the frame is drawn
         public int Moved;         // passes in it that moved the view because rows went in above
         public int Rows;          // rows in the conversation at that point
+        public int Gen2;          // gen2 collections that finished inside this frame
+    }
+
+    /// <summary>
+    /// What the process holds, as the report reads it: the managed heap, the large object heap in
+    /// it, what the process has private, and what it has resident. Read from the process counters
+    /// rather than from the GC alone, so a native side that never gives bytes back shows up too.
+    /// </summary>
+    private readonly record struct Footprint(long Heap, long Loh, long Private, long Resident, int Gen2, int Gen0, long Allocated)
+    {
+        private static readonly System.Diagnostics.Process Me = System.Diagnostics.Process.GetCurrentProcess();
+
+        public static Footprint Now()
+        {
+            Me.Refresh();
+            var memory = GC.GetGCMemoryInfo();
+            return new Footprint(
+                GC.GetTotalMemory(false),
+                memory.GenerationInfo[3].SizeAfterBytes,
+                Me.PrivateMemorySize64,
+                Me.WorkingSet64,
+                GC.CollectionCount(2),
+                GC.CollectionCount(0),
+                GC.GetTotalAllocatedBytes());
+        }
+
+        /// <summary>The line the reports print it on, with /s rates against a moment before it.</summary>
+        public string Line(Footprint before, double seconds) =>
+            $"heap {Mb(Heap):0.0} MB (LOH {Mb(Loh):0.0}), private {Mb(Private):0.0} MB, working set {Mb(Resident):0.0} MB, "
+            + $"gen2 {(Gen2 - before.Gen2) / seconds:0.00}/s ({(Gen2 - before.Gen2)} in {seconds:0} s), gen0 {(Gen0 - before.Gen0) / seconds:0.00}/s, "
+            + $"allocated {(Allocated - before.Allocated) / 1048576.0:0.0} MB";
+
+        public static double Mb(long bytes) => bytes / 1048576.0;
     }
 
     internal async Task ScrollReportAsync(bool longHistory)
@@ -71,7 +104,7 @@ public sealed partial class MainWindow
             return;
         }
         var id = File.ReadAllText(idFile).Trim();
-        for (var i = 0; i < 60 && ViewModel.ChatById(id) is null; i++) await Task.Delay(500);
+        for (var i = 0; i < SetupWait * 2 && ViewModel.ChatById(id) is null; i++) await Task.Delay(500);
         if (ViewModel.ChatById(id) is not { } chat)
         {
             lines.Add("the chat isn't listed");
@@ -128,6 +161,7 @@ public sealed partial class MainWindow
         long last = 0;
         var paused = GC.GetTotalPauseDuration();
         var allocated = GC.GetTotalAllocatedBytes();
+        var gen2At = GC.CollectionCount(2);
         EventHandler<object> read = (_, _) =>
         {
             var tick = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -140,6 +174,9 @@ public sealed partial class MainWindow
                 var allocatedNow = GC.GetTotalAllocatedBytes();
                 sample.AllocMb = (allocatedNow - allocated) / 1048576.0;
                 allocated = allocatedNow;
+                var gen2Now = GC.CollectionCount(2);
+                sample.Gen2 = gen2Now - gen2At;
+                gen2At = gen2Now;
                 var passes = ChatLayout.Passes!;
                 for (; passAt < passes.Count; passAt++)
                 {
@@ -169,8 +206,13 @@ public sealed partial class MainWindow
             last = tick;
         };
         Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += read;
+        var heldFrom = Footprint.Now();
         var scrollBegan = DateTime.UtcNow;
 
+        // A file that says the scrolling has begun, so a profiler outside the app can attach at
+        // that moment instead of tracing the whole launch (most of the bytes are in the launch).
+        var marker = Path.Combine(Path.GetTempPath(), "wafluent-scrolling.txt");
+        File.WriteAllText(marker, $"{Environment.ProcessId} {scrollBegan:O} {chat.Messages.Count} rows\n");
         var pullPages = Environment.GetEnvironmentVariable("WAFLUENT_TEST_PAGES") is not "0";
 
         // Up a long way, back down a little, again: the way it is read when it stutters.
@@ -220,6 +262,20 @@ public sealed partial class MainWindow
         lines.Add($"{frames.Count} frames over {scrolled:0.0} s: median {P(times, 0.5):0.0} ms, p90 {P(times, 0.90):0.0}, p95 {P(times, 0.95):0.0}, "
                   + $"max {times[^1]:0}; over 16.7 ms: {frames.Count(f => f.Ms > 16.7)}, over 20: {frames.Count(f => f.Ms > 20)}, "
                   + $"over 33: {frames.Count(f => f.Ms > 33)}, over 50: {frames.Count(f => f.Ms > 50)}");
+
+        // What the process held, and what the collections cost: a frame's own GC time says
+        // nothing about which generation paused it, so the frames that carried a gen2 collection
+        // are counted apart from the rest. A gen2 pause is the one that stops the world for
+        // milliseconds; a gen0 is cheap by design and mostly invisible.
+        var heldTo = Footprint.Now();
+        lines.Add($"memory: {heldTo.Line(heldFrom, scrolled)}");
+        var collected = frames.Where(f => f.Gen2 > 0).ToList();
+        var quiet = frames.Where(f => f.Gen2 == 0).ToList();
+        lines.Add($"  collections: {collected.Count} frame(s) carried a gen2 ({(collected.Count == 0 ? 0 : collected.Average(f => f.GcMs)):0.0} ms of GC in them on average, "
+                  + $"{collected.Sum(f => f.GcMs) / Math.Max(1, scrolled):0.0} ms of every second); "
+                  + $"{quiet.Count} frame(s) carried none ({(quiet.Count == 0 ? 0 : quiet.Average(f => f.GcMs)):0.0} ms of GC on average); "
+                  + $"allocation rate {frames.Sum(f => f.AllocMb) / Math.Max(0.001, scrolled):0.0} MB a second");
+        lines.Add($"  pictures held: {PhotoCache.HeldCount} decoded ({PhotoCache.HeldBytes / 1048576.0:0.0} MB)");
 
         // Where the time went. A frame is its measure pass, the arrange after it, and the rest;
         // and inside the measure pass, the rows it had to build, the rows it measured, and the
@@ -346,6 +402,15 @@ public sealed partial class MainWindow
         typeof(MainWindow).Assembly.GetCustomAttributes(typeof(System.Diagnostics.DebuggableAttribute), false)
             is [System.Diagnostics.DebuggableAttribute { IsJITOptimizerDisabled: false }] ? "optimized" : "Debug";
 
+    /// <summary>
+    /// How long a run waits for the app to list the chat it wants, in seconds: 30 by default, or
+    /// WAFLUENT_TEST_WAIT. A linked account syncs its history from the phone at launch, and on a
+    /// big account that took longer than the old fixed wait, so the run said "the chat isn't listed"
+    /// and measured nothing.
+    /// </summary>
+    private static int SetupWait =>
+        int.TryParse(Environment.GetEnvironmentVariable("WAFLUENT_TEST_WAIT"), out var seconds) ? Math.Max(1, seconds) : 30;
+
     /// <summary>A quantile of an already sorted list.</summary>
     private static double P(List<double> sorted, double at) =>
         sorted.Count == 0 ? 0 : sorted[Math.Clamp((int)Math.Round(at * (sorted.Count - 1)), 0, sorted.Count - 1)];
@@ -403,7 +468,7 @@ public sealed partial class MainWindow
         var chats = new List<Chat>();
         foreach (var id in ids)
         {
-            for (var i = 0; i < 60 && ViewModel.ChatById(id) is null; i++) await Task.Delay(500);
+            for (var i = 0; i < SetupWait * 2 && ViewModel.ChatById(id) is null; i++) await Task.Delay(500);
             if (ViewModel.ChatById(id) is { } found) chats.Add(found);
             else lines.Add($"the chat isn't listed: {id}");
         }
@@ -456,6 +521,85 @@ public sealed partial class MainWindow
         Save();
     }
 
+    /// <summary>
+    /// WAFLUENT_SELFTEST=retained: does what a reader does over and over — changes chat, reads up,
+    /// comes back — and then leaves the first chat alone, so what memory never comes back shows up
+    /// as a number that climbs cycle after cycle. One line a cycle: the managed heap, the large
+    /// object heap in it, private bytes and working set as the process reports them, gen2 rate and
+    /// the pictures the cache holds. WAFLUENT_TEST_CYCLES is how many (6 by default),
+    /// WAFLUENT_TEST_IDLE how many seconds the quiet at the end of each lasts (8).
+    ///
+    /// The last line is after a full, compacting collection with finalizers: what is still there
+    /// afterwards is reachable rather than merely not yet collected, which is the difference
+    /// between a cache filling up once and a leak.
+    /// </summary>
+    internal async Task RetainedAsync()
+    {
+        var lines = new List<string>();
+        void Save() => File.WriteAllLines(Path.Combine(Path.GetTempPath(), "wafluent-selftest.txt"), lines);
+
+        var multiFile = Path.Combine(Path.GetTempPath(), "wafluent-test-chats.txt");
+        var idFile = Path.Combine(Path.GetTempPath(), "wafluent-test-chat.txt");
+        var ids = File.Exists(multiFile)
+            ? File.ReadAllLines(multiFile).Select(l => l.Trim()).Where(l => l.Length > 0).ToList()
+            : File.Exists(idFile) ? [File.ReadAllText(idFile).Trim()] : [];
+        if (ids.Count == 0) { lines.Add($"no chat: {idFile} is missing"); Save(); return; }
+        var chats = new List<Chat>();
+        foreach (var id in ids)
+        {
+            for (var i = 0; i < SetupWait * 2 && ViewModel.ChatById(id) is null; i++) await Task.Delay(500);
+            if (ViewModel.ChatById(id) is { } found) chats.Add(found);
+            else lines.Add($"the chat isn't listed: {id}");
+        }
+        if (chats.Count == 0) { Save(); return; }
+
+        var cycles = int.TryParse(Environment.GetEnvironmentVariable("WAFLUENT_TEST_CYCLES"), out var wanted) ? Math.Max(1, wanted) : 6;
+        var idle = int.TryParse(Environment.GetEnvironmentVariable("WAFLUENT_TEST_IDLE"), out var quiet) ? Math.Max(1, quiet) : 8;
+
+        ViewModel.SelectedChat = chats[0];
+        await Task.Delay(4000);
+        MessagesScroller.ChangeView(null, MessagesScroller.ScrollableHeight, null, disableAnimation: true);
+        await Task.Delay(1500);
+
+        var began = DateTime.UtcNow;
+        var start = Footprint.Now();
+        lines.Add($"mode retained; {Build()} build");
+        lines.Add($"retained: {cycles} cycle(s) over {chats.Count} chat(s) {string.Join(", ", chats.Select(c => c.Messages.Count + " rows"))}, {idle} s of quiet at the end of each");
+        lines.Add($"start: {start.Line(start, 1)}; pictures held: {PhotoCache.HeldCount} ({PhotoCache.HeldBytes / 1048576.0:0.0} MB)");
+        Save();
+
+        for (var cycle = 1; cycle <= cycles; cycle++)
+        {
+            foreach (var c in chats)
+            {
+                ViewModel.SelectedChat = c;
+                await Task.Delay(900);
+                MessagesScroller.ChangeView(null, MessagesScroller.ScrollableHeight, null, disableAnimation: true);
+                await Task.Delay(250);
+                for (var notch = 0; notch < 24; notch++) { SmoothScroll.Nudge(MessagesScroller, -110); await Task.Delay(50); }
+                for (var notch = 0; notch < 6; notch++) { SmoothScroll.Nudge(MessagesScroller, 110); await Task.Delay(50); }
+            }
+            // Back to the first chat, at its end, and left alone: this is what must not grow.
+            ViewModel.SelectedChat = chats[0];
+            MessagesScroller.ChangeView(null, MessagesScroller.ScrollableHeight, null, disableAnimation: true);
+            await Task.Delay(idle * 1000);
+            var now = Footprint.Now();
+            lines.Add($"cycle {cycle}: {now.Line(start, (DateTime.UtcNow - began).TotalSeconds)}");
+            lines.Add($"  pictures held: {PhotoCache.HeldCount} ({PhotoCache.HeldBytes / 1048576.0:0.0} MB); rows in this chat: {chats[0].Messages.Count}, "
+                      + $"decoded {PhotoCache.Decoded}, taken {PhotoCache.Hits}, missed {PhotoCache.Misses}");
+            Save();
+        }
+
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        await Task.Delay(1000);
+        var after = Footprint.Now();
+        lines.Add($"after a full GC: {after.Line(start, (DateTime.UtcNow - began).TotalSeconds)}");
+        lines.Add($"pictures held after it: {PhotoCache.HeldCount} ({PhotoCache.HeldBytes / 1048576.0:0.0} MB)");
+        Save();
+    }
+
     /// <summary>The report for the mode the environment asks for, or nothing.</summary>
     internal void StartScrollReportIfAsked()
     {
@@ -468,6 +612,9 @@ public sealed partial class MainWindow
                 break;
             case "churn":
                 Root.Loaded += async (_, _) => await ChurnAsync();
+                break;
+            case "retained":
+                Root.Loaded += async (_, _) => await RetainedAsync();
                 break;
         }
     }

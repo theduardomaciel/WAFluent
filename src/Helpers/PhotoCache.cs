@@ -50,6 +50,10 @@ public static class PhotoCache
     /// </summary>
     internal static int Hits, Misses, Decoded;
 
+    /// <summary>What it holds right now (the self-test reads it): pictures, and the bytes it counts them as.</summary>
+    internal static int HeldCount => Found.Count;
+    internal static long HeldBytes => _held;
+
     /// <summary>A picture of the file at this size, decoded on the first ask and kept for the next.</summary>
     public static ImageSource? Get(string? path, int decodeWidth)
     {
