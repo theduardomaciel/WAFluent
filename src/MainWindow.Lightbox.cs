@@ -17,8 +17,8 @@ namespace WhatsAppNative;
 /// Full-window photo viewer. Opens like macOS Quick Look: the picture springs out of its
 /// chat bubble to full size while the background dims, and flies back in on close.
 /// Zoom: the wheel around the pointer, a pinch, a double-click, Ctrl+/Ctrl-; drag to pan once
-/// zoomed; right-click for zoom/copy/save/open; ←/→ step through the chat's pictures; Esc or a
-/// click outside closes.
+/// zoomed — though a sticker is shown as it arrives and is not zoomed at all; right-click for
+/// zoom/copy/save/open; ←/→ step through the chat's pictures; Esc or a click outside closes.
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -134,7 +134,11 @@ public sealed partial class MainWindow
         _viewerBitmap = bitmap;
         LightboxImage.Source = bitmap;
         StopGlide();
+        // Back to its own size first: with zooming off below, the factor could not be put back.
         LightboxScroller.ChangeView(0, 0, 1, disableAnimation: true);   // every picture opens at its own size
+        // A sticker is shown as it arrives, small and moving: nothing here zooms it (its frames are
+        // drawn by Helpers/AnimatedWebp, and a zoom would stretch the canvas they land on).
+        LightboxScroller.ZoomMode = m.Kind == MessageKind.Sticker ? ZoomMode.Disabled : ZoomMode.Enabled;
         _viewerPanning = false;
         _viewerPanned = false;
 
@@ -546,7 +550,7 @@ public sealed partial class MainWindow
 
     private void WheelZoom(PointerRoutedEventArgs e)
     {
-        if (Lightbox.Visibility != Visibility.Visible || _viewerClosing) return;
+        if (!Zoomable || Lightbox.Visibility != Visibility.Visible || _viewerClosing) return;
         var point = e.GetCurrentPoint(LightboxScroller);
         var delta = point.Properties.MouseWheelDelta;
         if (delta == 0) return;
@@ -561,7 +565,7 @@ public sealed partial class MainWindow
         _viewerPanning = false;
         if (Lightbox.Visibility != Visibility.Visible || _viewerClosing) return;
         StopGlide();   // a drag or a click takes the picture over from a zoom that is still easing
-        if (LightboxScroller.ZoomFactor < 1.01) return;   // it is all on screen: nothing to reach
+        if (!Zoomable || LightboxScroller.ZoomFactor < 1.01) return;   // all on screen: nothing to reach
         var point = e.GetCurrentPoint(LightboxScroller);
         if (!point.Properties.IsLeftButtonPressed) return;
         _viewerPanning = true;
@@ -597,8 +601,11 @@ public sealed partial class MainWindow
 
     private void LightboxScroller_Lost(object sender, PointerRoutedEventArgs e) => _viewerPanning = false;
 
-    private bool CanZoomIn => LightboxScroller.ZoomFactor < LightboxScroller.MaxZoomFactor - 0.01;
-    private bool CanZoomOut => LightboxScroller.ZoomFactor > LightboxScroller.MinZoomFactor + 0.01;
+    /// <summary>What is shown can be zoomed and pushed around: everything but a sticker.</summary>
+    private bool Zoomable => _viewerItems.Count > 0 && _viewerItems[_viewerIndex].Kind != MessageKind.Sticker;
+
+    private bool CanZoomIn => Zoomable && LightboxScroller.ZoomFactor < LightboxScroller.MaxZoomFactor - 0.01;
+    private bool CanZoomOut => Zoomable && LightboxScroller.ZoomFactor > LightboxScroller.MinZoomFactor + 0.01;
 
     /// <summary>Right-click menu: zoom items are greyed out at the limits.</summary>
     private void LightboxMenu_Opening(object? sender, object e)
@@ -681,6 +688,7 @@ public sealed partial class MainWindow
     private void LightboxImage_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
         e.Handled = true;
+        if (!Zoomable) return;
         if (LightboxScroller.ZoomFactor > 1.05)
         {
             ZoomToFit();
