@@ -168,13 +168,17 @@ public sealed partial class MainWindow
         Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += read;
         var scrollBegan = DateTime.UtcNow;
 
+        var pullPages = Environment.GetEnvironmentVariable("WAFLUENT_TEST_PAGES") is not "0";
+
         // Up a long way, back down a little, again: the way it is read when it stutters.
         for (var cycle = 0; cycle < 3; cycle++)
         {
             for (var notch = 0; notch < 40; notch++)
             {
                 SmoothScroll.Nudge(MessagesScroller, -110);
-                if (notch % 12 == 11) ViewModel.LoadOlder(chat, 300);   // a page of older history lands mid-scroll, the way it does at the top
+                // A page of older history lands mid-scroll, the way it does at the top — unless
+                // WAFLUENT_TEST_PAGES=0, which keeps the scroll in the middle of what is loaded.
+                if (pullPages && notch % 12 == 11) ViewModel.LoadOlder(chat, 300);
                 await Task.Delay(60);
             }
             for (var notch = 0; notch < 10; notch++)

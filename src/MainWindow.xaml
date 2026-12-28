@@ -2308,7 +2308,7 @@
                             </StackPanel>
                             <Grid>
                                 <!-- Drag a message to the right to reply (MainWindow.Swipe.cs). -->
-                                <ItemsRepeater x:Name="Messages" VerticalCacheLength="2"
+                                <ItemsRepeater x:Name="Messages" VerticalCacheLength="4"
                                                ItemsSource="{x:Bind ViewModel.SelectedChat.Messages, Mode=OneWay}"
                                                ItemTemplate="{StaticResource MessageTemplates}">
                                     <ItemsRepeater.Layout>
