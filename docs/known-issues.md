@@ -2,7 +2,9 @@
 
 Seams left in place on purpose. Each one has the symptom to watch for, where the code is, and what
 to do if it turns into an issue. Most are seams with nothing wrong on screen today; the sticker
-panel's colours are the one blemish here that is wrong now and left on purpose.
+panel's colours are the one blemish here that is wrong now and left on purpose. The last entry is
+not a seam: an undiagnosed crash, written down with what the dumps said so the next look starts from
+there instead of from the beginning.
 
 ## A chat's scroll can still carry into the next one
 
@@ -117,3 +119,71 @@ The trace that named the culprits above — every move of the conversation's vie
 move it, into `%TEMP%\wafluent-scroll.txt` — was removed once the work was done. It is in the history
 if the scroll ever needs looking into again: `git show 4681bf0 -- src/MainWindow.xaml.cs`, a
 `TraceScroll` helper and a line at each place the view is moved, run by a Debug build.
+
+## The window dies on its own, and the dump blames the heap rather than the code
+
+**Watch for:** the window getting slow and clunky over a long session — scrolling worst — and then
+closing by itself, Visual Studio's output ending at `0xc000027b` in `CoreMessagingXP.dll`. Also
+deaths with no slowdown before them, and with nothing on screen to connect them: six in the 27 hours
+of 26–27 December, four of them `0xc0000374` (heap corruption) in `ntdll.dll`, one an access
+violation inside `clrjit.dll`, one the `0xc000027b`. The minidumps are kept in
+`%LOCALAPPDATA%\CrashDumps`.
+
+**Where:** not in the app's own log, which is what makes it slippery. `%LOCALAPPDATA%\WAFluent\crash.log`
+caught the mechanism twice (08:16 and 23:29 on 27 December):
+
+```
+System.NullReferenceException
+   at System.Runtime.InteropServices.Marshal.Release(IntPtr pUnk)
+   at WinRT.IObjectReference.Release()  ObjectReference.cs:line 413
+   at WinRT.IObjectReference.Dispose()  line 384
+   at WinRT.IObjectReference.Finalize() line 150
+   at System.GC.RunFinalizers()
+```
+
+The dump for the 16:39 crash (`WAFluent.exe.16632.dmp`, thread `0x66c8`) has that same managed stack
+underneath the heap corruption: the heap was found damaged *inside* `Marshal.Release`, on the
+finalizer thread.
+
+**Why:** a WinRT object's COM pointer is being released after the object behind it is gone — a
+reference released twice, or released by both its wrapper and its owner. That never fails where the
+mistake is: it damages the native heap, and the next allocation anywhere finds it, which is why the
+dumps point at the JIT, at XAML and at CoreMessaging instead of at the code that did it. The
+`0xc000027b` is the same family one step later: `E_UNEXPECTED` (0x8000FFFF) recorded at `combase`,
+the managed↔native boundary, with the fail-fast raised out of the window's message dispatch and
+nothing reaching `App.UnhandledException`. That is the shape of an exception thrown in a callback
+WinUI makes outside its own dispatch — a `CompositionTarget.Rendering` handler, a composition
+batch's `Completed`, a `SizeChanged`.
+
+The slow decline is a separate observation, not a proven cause: the same session threw sixty-odd
+`OperationCanceledException`s (work cancelled and begun again) and one `COMException 0x80070490`
+"Element not found" at startup. The latter is what WinUI throws from `TransformToVisual` and
+`GetElementVisual` on an element whose visual is not in a live tree — which `SmoothScroll.Frame`
+does once a row has been recycled, and which the picture viewer's `SizeChanged` handlers do if the
+lightbox has gone.
+
+The zoom and pan work of 28 December is not implicated: the first crash was 26 December 21:35, hours
+before those commits.
+
+**Not the machine, as far as the machine can say:** no WHEA (machine check) events, no bug check, no
+`disk`/`stornvme`/NTFS retries, the NVMe reporting `Healthy`, no memory-diagnostics record, no
+unclean shutdown, and no other process on this PC has hit heap corruption. The RAM is soldered
+LPDDR5 at 4800 MT/s, where a failing cell would show in none of those logs — one `mdsched.exe` run,
+or MemTest86 overnight, is what would settle it.
+
+**Next step if it does:** give the failure somewhere to land before chasing the object.
+
+1. Wrap the four frame steps in a `try`/`catch` that writes to `AppLog` and stands the step down:
+   `SmoothScroll.Frame` ([`src/Helpers/SmoothScroll.cs`](../src/Helpers/SmoothScroll.cs)), `DragFrame`
+   and the `_widthAnimation` lambda ([`src/MainWindow.ChatListPane.cs`](../src/MainWindow.ChatListPane.cs)),
+   the `Glide` step ([`src/MainWindow.Lightbox.cs`](../src/MainWindow.Lightbox.cs)). Add a
+   first-chance logger under `#if DEBUG` in `App`'s constructor — skipping `OperationCanceledException`
+   and capped at ten a second — so an exception swallowed at the WinRT boundary is written with its
+   stack, which is the only place those are visible at all.
+2. Keep a full dump: `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\WAFluent.exe`
+   with `DumpType` 2. The minidumps kept so far hold the stacks and nothing of the heap, so
+   `dumpheap`/`gcroot` cannot name the object being released.
+3. Then bisect the WinRT `Dispose`s that run across threads, starting where one thread lets go of
+   something another is still using: `AnimatedWebp.Stop` disposing `player.Stream` while the worker
+   is parked in `Decoder.GetFrameAsync`, `GifPlayer.LetGo` disposing a `MediaPlayer` on a thread-pool
+   thread, the `VideoPreload` handover, and the camera and audio buffers in `CallCamera`/`CallAudio`.
