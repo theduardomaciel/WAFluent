@@ -113,9 +113,7 @@ public sealed partial class MainWindow
         }
         ViewModel.SelectedChat = chat;
         await Task.Delay(7000);
-        // WAFLUENT_TEST_STICKERS=still draws every sticker as its still: the ceiling, since
-        // nothing animates and so nothing is decoded.
-        Helpers.AnimatedWebp.Animate = Environment.GetEnvironmentVariable("WAFLUENT_TEST_STICKERS") is not "still";
+        Helpers.AnimatedWebp.DecodeClock = System.Diagnostics.Stopwatch.StartNew();
 
         if (longHistory) await LoadHistoryAsync(chat, lines);
 
@@ -386,6 +384,18 @@ public sealed partial class MainWindow
             lines.Add($"the view was moved down after rows went in above {KeepTries} time(s); {KeepRetries} needed asking again, worst shortfall {KeepShort:0} px");
         lines.Add($"pictures: {PhotoCache.Decoded - decoded} decoded, {PhotoCache.Hits - hits} taken from the cache, {PhotoCache.Misses - misses} asked for and not held");
         lines.Add($"sticker frames presented: {shown} ({shown / Math.Max(0.001, scrolled):0.0} a second)");
+        var frameCount = Helpers.AnimatedWebp.WicFramesRead + Helpers.AnimatedWebp.WinRtFramesRead;
+        var clock = Helpers.AnimatedWebp.DecodeClock;
+        // Read and scale are the WIC path's halves, DecodeTicks is what WinRT's read cost: a run
+        // that fell back part way through needs both, so the two are added.
+        var decodeMs = Ticks(Helpers.AnimatedWebp.DecodeTicks
+            + Helpers.AnimatedWebp.ReadTicks + Helpers.AnimatedWebp.ScaleTicks);
+        lines.Add($"frames decoded: {Helpers.AnimatedWebp.WicFramesRead} through WIC, {Helpers.AnimatedWebp.WinRtFramesRead} through WinRT; "
+                  + $"{Helpers.AnimatedWebp.WorkersOnWic} sticker(s) on WIC, {Helpers.AnimatedWebp.WorkersFallenBack} fell back; "
+                  + $"decoding took {decodeMs:0} ms of the {scrolled:0.0} s of scrolling "
+                  + $"({(frameCount == 0 ? 0 : decodeMs / frameCount):0.00} ms a frame, {(frameCount == 0 ? 0 : frameCount / Math.Max(0.001, scrolled)):0.0} frames a second)"
+                  + (Helpers.AnimatedWebp.WicFramesRead == 0 ? "" : $"; of that, reading through WIC {Ticks(Helpers.AnimatedWebp.ReadTicks):0} ms and scaling {Ticks(Helpers.AnimatedWebp.ScaleTicks):0} ms"));
+        Helpers.AnimatedWebp.DecodeClock = null;
         if (stillLoads > 0)
             lines.Add($"sticker stills: {stillLoads} loads, File.Exists {stillExists / stillLoads:0.00} ms mean (max {stillExistsMax:0.0}), "
                       + $"BitmapImage {stillBitmap / stillLoads:0.00} ms mean (max {stillBitmapMax:0.0})");
@@ -399,6 +409,9 @@ public sealed partial class MainWindow
         ChatLayout.Told = null;
         ViewModels.MainViewModel.PageLog = null;
     }
+
+    /// <summary>Stopwatch ticks as milliseconds.</summary>
+    private static double Ticks(long ticks) => ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 
     /// <summary>Which build wrote the report: the timings of one are not the timings of the other.</summary>
     private static string Build() =>
@@ -639,9 +652,15 @@ public sealed partial class MainWindow
         var files = Directory.Exists(media)
             ? Directory.EnumerateFiles(media, "*.webp", SearchOption.AllDirectories).Where(Helpers.AnimatedWebp.LooksAnimated).Take(many).ToList()
             : [];
-        lines.Add($"{files.Count} animated sticker file(s) under {media}; {depth} frame(s) of each, both decoders, compared pixel by pixel");
+        var pictures = Path.Combine(Path.GetTempPath(), "wafluent-wic");
+        lines.Add($"{files.Count} animated sticker file(s) under {media}; {depth} frame(s) of each, both decoders, compared pixel by pixel; "
+                  + $"pictures of the first frames to {pictures} (old | new | difference x4)");
         foreach (var file in files)
-            lines.Add(await Helpers.AnimatedWebp.CompareDecodersAsync(file, depth) ?? $"{Path.GetFileName(file)}: not an animation after all");
+        {
+            var compared = await Helpers.AnimatedWebp.CompareDecodersAsync(file, depth, pictures);
+            if (compared.Count == 0) lines.Add($"{Path.GetFileName(file)}: not an animation after all");
+            else lines.AddRange(compared);
+        }
         Save();
     }
 

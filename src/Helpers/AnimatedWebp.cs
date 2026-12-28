@@ -1,4 +1,5 @@
-﻿using System.Runtime.InteropServices.WindowsRuntime;
+﻿using System.Diagnostics;
+using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -74,6 +75,7 @@ public static class AnimatedWebp
         public required Slot Slot;
         public int Generation;                     // the load this player belongs to
         public int OutWidth, OutHeight;
+        public int NativeWidth, NativeHeight;   // the canvas the file draws at, before it is scaled
         public int Index = -1;           // the frame last composited
         public DateTime Created = DateTime.UtcNow;
         public DateTime Due;             // when the next prepared frame should appear (fixed timeline)
@@ -160,7 +162,30 @@ public static class AnimatedWebp
     /// scroll costs when not one frame is decoded, which is the most any change to this file can
     /// win. A sticker then keeps the still its row drew.
     /// </summary>
-    public static bool Animate { get; set; } = true;
+    // WAFLUENT_TEST_STICKERS=still draws every sticker as its still: the ceiling, since nothing
+    // animates and so nothing is decoded. Read here, not from the self-test, so the setting holds
+    // before the chat is shown: a worker that attached earlier keeps the decoder it started with.
+    public static bool Animate { get; set; } =
+        Environment.GetEnvironmentVariable("WAFLUENT_TEST_STICKERS") is not "still";
+
+    /// <summary>
+    /// Whether frames are read through WIC into a buffer of ours (<see cref="WicFrames"/>), rather
+    /// than through WinRT, which allocates one per frame. The self-test turns it off to compare.
+    /// </summary>
+    /// <remarks>
+    /// WAFLUENT_TEST_DECODE=winrt forces the old path, for comparison. Read here for the same
+    /// reason as <see cref="Animate"/>.
+    /// </remarks>
+    public static bool UseWic { get; set; } =
+        Environment.GetEnvironmentVariable("WAFLUENT_TEST_DECODE") is not "winrt";
+
+    /// <summary>
+    /// How the frames were read since the process started, and what reading them cost: the
+    /// self-test prints all four, so a fast run can't be one where the fallback did the work.
+    /// </summary>
+    internal static int WicFramesRead, WinRtFramesRead, WorkersOnWic, WorkersFallenBack;
+    internal static long DecodeTicks, ReadTicks, ScaleTicks;
+    internal static Stopwatch? DecodeClock;
 
     /// <summary>Whether <paramref name="path"/> holds an animation at all (a cheap look at its header).</summary>
     public static bool LooksAnimated(string path)
@@ -230,6 +255,8 @@ public static class AnimatedWebp
             // A sticker is shown at 150-200 px: decoding each frame already at that size (see
             // Scaled) means the canvas is the shown size too, the decoder transfers a quarter
             // of the bytes, and the separate sampling pass disappears.
+            var nativeWidth = animation.Width;
+            var nativeHeight = animation.Height;
             var scale = Math.Max(1, (int)Math.Ceiling(Math.Max(animation.Width, animation.Height) / 320.0));
             var outWidth = Math.Max(1, animation.Width / scale);
             var outHeight = Math.Max(1, animation.Height / scale);
@@ -249,6 +276,8 @@ public static class AnimatedWebp
                 Canvas = Buffers.Lease(animation.Width * animation.Height * 4),
                 OutWidth = outWidth,
                 OutHeight = outHeight,
+                NativeWidth = nativeWidth,
+                NativeHeight = nativeHeight,
                 Picture = new WriteableBitmap(outWidth, outHeight),
                 Still = image.Source,
                 Slot = slot,
@@ -454,6 +483,9 @@ public static class AnimatedWebp
     {
         var cancel = player.Cts.Token;
         var writeIndex = 0;
+        WicFrames? wic = null;
+        AreaScale? scaler = null;
+        byte[]? scaled = null;
         try
         {
             // This worker's own view of the file, closed by this worker when it ends. A worker
@@ -465,6 +497,35 @@ public static class AnimatedWebp
                     .OpenAsync(Windows.Storage.FileAccessMode.Read);
                 decoder = await BitmapDecoder.CreateAsync(stream);
             }
+
+            // WIC for the frames, when it will have them: it reads into a buffer this worker owns
+            // and reuses, at the size the file draws its canvas, and the area scale takes that to
+            // the size the sticker is shown — the tap weights worked out once for the pair of
+            // sizes. A file WIC won't open, or one whose frame count disagrees with the header
+            // this app parsed itself, is WinRT's: that is the fallback, and it is counted.
+            if (UseWic)
+            {
+                wic = WicFrames.TryOpen(player.Path);
+                if (wic is not null && wic.FrameCount == player.Animation.Frames.Length)
+                {
+                    WorkersOnWic++;
+                    NativeAudit.Hit("sticker.decode-wic");
+                    if (wic.Width != player.Animation.Width || wic.Height != player.Animation.Height)
+                    {
+                        scaler = new AreaScale(wic.Width, wic.Height, player.Animation.Width, player.Animation.Height);
+                        scaled = Buffers.Lease(player.Animation.Width * player.Animation.Height * 4);
+                    }
+                }
+                else
+                {
+                    wic?.Dispose();
+                    wic = null;
+                    WorkersFallenBack++;
+                    NativeAudit.Hit("sticker.decode-winrt");
+                }
+            }
+            else NativeAudit.Hit("sticker.decode-winrt");
+
             while (true)
             {
                 if (player.Stopped || token != player.WorkerToken) return;
@@ -480,17 +541,53 @@ public static class AnimatedWebp
                             Array.Clear(player.Canvas, ((gone.Y + y) * animation.Width + gone.X) * 4, gone.Width * 4);
                     }
 
-                    var frame = await decoder.GetFrameAsync((uint)index);
-                    if (player.Stopped || token != player.WorkerToken) return;
-                    // The decoder hands every frame back canvas-sized, its content already sitting at
-                    // the frame's own place, so the transform scales the whole canvas to the
-                    // shown size in one pass. Scaling a frame's sub-rectangle instead would
-                    // squash the canvas into it and leave the composite reading past the data.
-                    var data = await frame.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight,
-                                                             new BitmapTransform { ScaledWidth = (uint)animation.Width, ScaledHeight = (uint)animation.Height },
-                                                             ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
-                    if (player.Stopped || token != player.WorkerToken) return;
-                    Composite(player.Canvas, animation.Width, animation.Frames[index], data.DetachPixelData());
+                    // WIC reads the frame at the size the file draws its canvas, into a buffer this
+                    // worker owns; the area scale takes it to the size the sticker is shown. WinRT
+                    // is still here, opened, for a file WIC won't read or a frame it refuses: that
+                    // path allocates a frame's bytes, but it is the fallback and it is counted.
+                    var began = DecodeClock?.ElapsedTicks ?? 0;
+                    byte[] pixels;
+                    if (wic is not null && wic.Read(index))
+                    {
+                        var read = DecodeClock?.ElapsedTicks ?? 0;
+                        if (scaler is null) pixels = wic.Pixels;
+                        else
+                        {
+                            scaler.Into(wic.Pixels, scaled!);
+                            pixels = scaled!;
+                        }
+                        if (DecodeClock is { } clock2)
+                        {
+                            var done = clock2.ElapsedTicks;
+                            Interlocked.Add(ref ReadTicks, read - began);
+                            Interlocked.Add(ref ScaleTicks, done - read);
+                        }
+                        WicFramesRead++;
+                    }
+                    else
+                    {
+                        if (wic is not null)
+                        {
+                            wic.Dispose();
+                            wic = null;          // this file is WinRT's from here on
+                            WorkersFallenBack++;
+                            NativeAudit.Hit("sticker.decode-winrt-midway");
+                        }
+                        var frame = await decoder.GetFrameAsync((uint)index);
+                        if (player.Stopped || token != player.WorkerToken) return;
+                        // The decoder hands every frame back canvas-sized, its content already sitting at
+                        // the frame's own place, so the transform scales the whole canvas to the
+                        // shown size in one pass. Scaling a frame's sub-rectangle instead would
+                        // squash the canvas into it and leave the composite reading past the data.
+                        var data = await frame.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight,
+                                                                 new BitmapTransform { ScaledWidth = (uint)animation.Width, ScaledHeight = (uint)animation.Height },
+                                                                 ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+                        if (player.Stopped || token != player.WorkerToken) return;
+                        pixels = data.DetachPixelData();
+                        if (DecodeClock is { } clock) Interlocked.Add(ref DecodeTicks, clock.ElapsedTicks - began);
+                        WinRtFramesRead++;
+                    }
+                    Composite(player.Canvas, animation.Width, animation.Frames[index], pixels);
                     // The canvas is already the shown size; the publish buffer snapshots it.
                     Array.Copy(player.Canvas, output[writeIndex], player.Canvas.Length);
                     player.Index = index;
@@ -544,6 +641,8 @@ public static class AnimatedWebp
         {
             Helpers.NativeAudit.Hit("webp.stream-close");
             stream?.Dispose();   // nothing is reading it now: this is the only place it is closed
+            wic?.Dispose();
+            Buffers.Release(scaled);
             Buffers.Release(output[0]);
             Buffers.Release(output[1]);
             bool last;
@@ -665,69 +764,297 @@ public static class AnimatedWebp
     }
 
     /// <summary>
-    /// The self-test's check that WIC hands back the same picture the WinRT decoder did, frame by
-    /// frame. Both produce the canvas at the size a sticker is shown, and the two buffers are
-    /// compared: alpha everywhere, colour only where there is alpha to carry it — in straight
-    /// alpha the colour under a fully transparent pixel is whatever the encoder left there, and
-    /// comparing it would report a difference nobody can see.
+    /// The self-test's check of the new decode path against the old one, frame by frame and then
+    /// as a whole animation.
+    ///
+    /// Per frame: WinRT's scaled output (what the app drew until now) against WIC's native frame
+    /// taken to the same size by <see cref="AreaScale"/>. Alpha is compared everywhere, colour
+    /// only where there is alpha to carry it — in straight alpha the colour under a fully
+    /// transparent pixel is whatever the encoder left there — so a small difference here is the
+    /// filter, and a large one is a mistake.
+    ///
+    /// As a whole: every frame composited in order, with the file's own blend and disposal, into two
+    /// canvases. That is what catches a trail — a frame that fails to replace what it should leaves
+    /// something behind, and it shows in the finished canvas and in no single frame.
+    ///
+    /// And, when <paramref name="pngFolder"/> is given, two frames written out as pictures: what the
+    /// app drew, what this draws, and the difference amplified four times, over grey so that
+    /// transparency reads as transparency.
     /// </summary>
-    internal static async Task<string?> CompareDecodersAsync(string path, int count)
+    internal static async Task<List<string>> CompareDecodersAsync(string path, int count, string? pngFolder)
     {
+        var lines = new List<string>();
         var name = Path.GetFileName(path);
         Animation? parsed;
         try { parsed = Parse(await File.ReadAllBytesAsync(path)); }
-        catch (Exception e) { return $"{name}: unreadable ({e.GetType().Name})"; }
-        if (parsed is null) return null;   // a still: nothing to compare
+        catch (Exception e) { lines.Add($"{name}: unreadable ({e.GetType().Name})"); return lines; }
+        if (parsed is null) return lines;
+
         var scale = Math.Max(1, (int)Math.Ceiling(Math.Max(parsed.Width, parsed.Height) / 320.0));
-        var outWidth = Math.Max(1, parsed.Width / scale);
-        var outHeight = Math.Max(1, parsed.Height / scale);
-        // WAFLUENT_TEST_NATIVE compares at the file's own size, where WIC needs no scaler.
-        var native = Environment.GetEnvironmentVariable("WAFLUENT_TEST_NATIVE") is not null;
-        if (native) { outWidth = parsed.Width; outHeight = parsed.Height; }
-        var animation = Scaled(parsed, outWidth, outHeight);
-        var wic = WicFrames.TryOpen(path, outWidth, outHeight);
-        if (wic is null) return $"{name} ({parsed.Width}x{parsed.Height} to {outWidth}x{outHeight}): WIC can't open it ({WicFrames.LastOpenError}; {WicFrames.Probe})";
+        var width = Math.Max(1, parsed.Width / scale);
+        var height = Math.Max(1, parsed.Height / scale);
+        var animation = Scaled(parsed, width, height);
+
+        var wic = WicFrames.TryOpen(path);
+        if (wic is null)
+        {
+            lines.Add($"{name}: WIC can't open it ({WicFrames.LastOpenError})");
+            return lines;
+        }
         try
         {
             if (wic.FrameCount != animation.Frames.Length)
-                return $"{name}: frame counts differ (WIC {wic.FrameCount}, the file {animation.Frames.Length})";
-            using var stream = await (await Windows.Storage.StorageFile.GetFileFromPathAsync(path)).OpenAsync(Windows.Storage.FileAccessMode.Read);
+            {
+                lines.Add($"{name}: frame counts differ (WIC {wic.FrameCount}, the file {animation.Frames.Length})");
+                return lines;
+            }
+            using var stream = await (await Windows.Storage.StorageFile.GetFileFromPathAsync(path))
+                .OpenAsync(Windows.Storage.FileAccessMode.Read);
             var decoder = await BitmapDecoder.CreateAsync(stream);
+            var scaler = wic.Width == width && wic.Height == height ? null : new AreaScale(wic.Width, wic.Height, width, height);
+            var ours = new byte[width * height * 4];
+
             var frames = Math.Min(count, wic.FrameCount);
             long compared = 0, off = 0, offAlpha = 0;
             var worst = 0;
-            for (var i = 0; i < frames; i++)
+            long shaped = 0, shapedOff = 0;
+            var shapedWorst = 0;
+            long opaques = 0;
+            long biasBlue = 0, biasGreen = 0, biasRed = 0;
+
+            var canvasOld = new byte[width * height * 4];
+            var canvasNew = new byte[width * height * 4];
+            long trailOff = 0, trailPixels = 0;
+            var trailWorst = 0;
+
+            for (var i = 0; i < wic.FrameCount; i++)
             {
                 var frame = await decoder.GetFrameAsync((uint)i);
                 var data = await frame.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight,
-                                                         new BitmapTransform { ScaledWidth = (uint)outWidth, ScaledHeight = (uint)outHeight },
+                                                         new BitmapTransform { ScaledWidth = (uint)width, ScaledHeight = (uint)height },
                                                          ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
-                var theirs = data.DetachPixelData();
-                if (!wic.Read(i)) return $"{name}: WIC refused frame {i} ({wic.LastError})";
-                var ours = wic.Pixels;
-                if (theirs.Length != ours.Length) return $"{name}: frame {i} is {theirs.Length} bytes against {ours.Length}";
-                for (var at = 0; at < ours.Length; at += 4)
+                var old = data.DetachPixelData();
+                if (!wic.Read(i)) { lines.Add($"{name}: WIC refused frame {i} ({wic.LastError})"); return lines; }
+                if (scaler is null) System.Buffer.BlockCopy(wic.Pixels, 0, ours, 0, ours.Length);
+                else scaler.Into(wic.Pixels, ours);
+
+                if (i > 0 && animation.Frames[i - 1].Clear)
                 {
-                    compared++;
-                    var alpha = Math.Abs(ours[at + 3] - theirs[at + 3]);
-                    if (alpha > 8) offAlpha++;
-                    if (ours[at + 3] == 0 && theirs[at + 3] == 0) continue;
-                    var colour = Math.Max(Math.Abs(ours[at] - theirs[at]),
-                                          Math.Max(Math.Abs(ours[at + 1] - theirs[at + 1]), Math.Abs(ours[at + 2] - theirs[at + 2])));
-                    worst = Math.Max(worst, Math.Max(alpha, colour));
-                    if (colour > 8) off++;
+                    var gone = animation.Frames[i - 1];
+                    for (var y = 0; y < gone.Height; y++)
+                    {
+                        Array.Clear(canvasOld, ((gone.Y + y) * width + gone.X) * 4, gone.Width * 4);
+                        Array.Clear(canvasNew, ((gone.Y + y) * width + gone.X) * 4, gone.Width * 4);
+                    }
+                }
+                Composite(canvasOld, width, animation.Frames[i], old);
+                Composite(canvasNew, width, animation.Frames[i], ours);
+
+                if (i < frames)
+                {
+                    for (var at = 0; at < ours.Length; at += 4)
+                    {
+                        compared++;
+                        var alpha = Math.Abs(ours[at + 3] - old[at + 3]);
+                        if (alpha > 8) offAlpha++;
+                        if (ours[at + 3] == 0 && old[at + 3] == 0) continue;
+                        var colour = Math.Max(Math.Abs(ours[at] - old[at]),
+                                              Math.Max(Math.Abs(ours[at + 1] - old[at + 1]), Math.Abs(ours[at + 2] - old[at + 2])));
+                        worst = Math.Max(worst, Math.Max(alpha, colour));
+                        if (colour > 8) off++;
+                        if (old[at + 3] > 0)
+                        {
+                            opaques++;
+                            biasBlue += ours[at] - old[at];
+                            biasGreen += ours[at + 1] - old[at + 1];
+                            biasRed += ours[at + 2] - old[at + 2];
+                        }
+                    }
+                    // The same picture four times smaller: high-frequency detail averages away in
+                    // both, so what is left is shape, placement and colour — the things a broken
+                    // path gets wrong and a different filter does not.
+                    var (oldSmall, smallWidth, smallHeight) = Quarter(old, width, height);
+                    var (newSmall, _, _) = Quarter(ours, width, height);
+                    for (var at = 0; at < oldSmall.Length; at += 4)
+                    {
+                        shaped++;
+                        var d = Math.Max(Math.Abs(newSmall[at] - oldSmall[at]),
+                                         Math.Max(Math.Abs(newSmall[at + 1] - oldSmall[at + 1]),
+                                                  Math.Max(Math.Abs(newSmall[at + 2] - oldSmall[at + 2]), Math.Abs(newSmall[at + 3] - oldSmall[at + 3]))));
+                        if (d > 8) shapedOff++;
+                        shapedWorst = Math.Max(shapedWorst, d);
+                    }
+                    if (pngFolder is not null && i < 2) await SaveComparisonAsync(pngFolder, name, i, old, ours, width, height);
                 }
             }
-            return $"{name}: {frames} frame(s) at {outWidth}x{outHeight}, pixels off by more than 8 levels: {100.0 * off / Math.Max(1, compared):0.000}% "
-                 + $"(alpha {100.0 * offAlpha / Math.Max(1, compared):0.000}%), worst channel delta {worst}";
+
+            var (trailOld, trailWidth, trailHeight) = Quarter(canvasOld, width, height);
+            var (trailNew, _, _) = Quarter(canvasNew, width, height);
+            _ = trailWidth + trailHeight;
+            for (var at = 0; at < trailOld.Length; at += 4)
+            {
+                trailPixels++;
+                var d = Math.Max(Math.Abs(trailNew[at] - trailOld[at]),
+                                 Math.Max(Math.Abs(trailNew[at + 1] - trailOld[at + 1]),
+                                          Math.Max(Math.Abs(trailNew[at + 2] - trailOld[at + 2]), Math.Abs(trailNew[at + 3] - trailOld[at + 3]))));
+                if (d > 8) trailOff++;
+                trailWorst = Math.Max(trailWorst, d);
+            }
+
+            // The area scale against a slow, direct one worked out in doubles: the two pass version
+            // rounds to bytes between its passes, so a level or two is expected — more than that
+            // would be a bug in this file and not a difference of filters.
+            long naivePixels = 0, naiveOff = 0;
+            var naiveWorst = 0;
+            if (scaler is not null && wic.Read(0))
+            {
+                var direct = NaiveScale(wic.Pixels, wic.Width, wic.Height, width, height);
+                if (scaler is null) System.Buffer.BlockCopy(wic.Pixels, 0, ours, 0, ours.Length);
+                else scaler.Into(wic.Pixels, ours);
+                for (var at = 0; at < direct.Length; at += 4)
+                {
+                    naivePixels++;
+                    var d = Math.Max(Math.Abs(direct[at] - ours[at]),
+                                     Math.Max(Math.Abs(direct[at + 1] - ours[at + 1]),
+                                              Math.Max(Math.Abs(direct[at + 2] - ours[at + 2]), Math.Abs(direct[at + 3] - ours[at + 3]))));
+                    if (d > 8) naiveOff++;
+                    naiveWorst = Math.Max(naiveWorst, d);
+                }
+            }
+            lines.Add($"{name}: {frames} frame(s) at {width}x{height} from {wic.Width}x{wic.Height}; pixel for pixel: {100.0 * off / Math.Max(1, compared):0.0}% "
+                      + $"of them off by more than 8 levels (the filter), worst {worst}, alpha {100.0 * offAlpha / Math.Max(1, compared):0.000}%");
+            lines.Add($"  four times smaller, where a filter difference fades and a mistake does not: {100.0 * shapedOff / Math.Max(1, shaped):0.000}% of pixels off by more than 8, "
+                      + $"worst {shapedWorst}; channel bias B {biasBlue / (double)Math.Max(1, opaques):0.00} G {biasGreen / (double)Math.Max(1, opaques):0.00} R {biasRed / (double)Math.Max(1, opaques):0.00}");
+            lines.Add($"  whole animation ({wic.FrameCount} frames composited, four times smaller): {100.0 * trailOff / Math.Max(1, trailPixels):0.000}% off by more than 8, worst {trailWorst}");
+            if (naivePixels > 0)
+                lines.Add($"  area scale against a direct one: worst {naiveWorst} level(s), {100.0 * naiveOff / naivePixels:0.000}% of pixels off by more than 8");
         }
         catch (Exception e)
         {
-            return $"{name}: {e.GetType().Name}: {e.Message}";
+            lines.Add($"{name}: {e.GetType().Name}: {e.Message}");
         }
         finally
         {
             wic.Dispose();
+        }
+        return lines;
+    }
+
+    /// <summary>
+    /// The same scale done the obvious way, in doubles and over both axes at once, with no shared
+    /// buffer between passes: the reference the fast one is checked against.
+    /// </summary>
+    private static byte[] NaiveScale(byte[] source, int fromWidth, int fromHeight, int width, int height)
+    {
+        var destination = new byte[width * height * 4];
+        for (var y = 0; y < height; y++)
+        {
+            var top = y * (double)fromHeight / height;
+            var bottom = (y + 1) * (double)fromHeight / height;
+            for (var x = 0; x < width; x++)
+            {
+                var left = x * (double)fromWidth / width;
+                var right = (x + 1) * (double)fromWidth / width;
+                double blue = 0, green = 0, red = 0, alpha = 0, area = 0;
+                for (var sy = (int)Math.Floor(top); sy < Math.Ceiling(bottom) && sy < fromHeight; sy++)
+                {
+                    var wy = Math.Min(bottom, sy + 1) - Math.Max(top, sy);
+                    if (wy <= 0) continue;
+                    for (var sx = (int)Math.Floor(left); sx < Math.Ceiling(right) && sx < fromWidth; sx++)
+                    {
+                        var wx = Math.Min(right, sx + 1) - Math.Max(left, sx);
+                        if (wx <= 0) continue;
+                        var at = (sy * fromWidth + sx) * 4;
+                        var weight = wy * wx;
+                        var a = source[at + 3] * weight;
+                        blue += source[at] * a;
+                        green += source[at + 1] * a;
+                        red += source[at + 2] * a;
+                        alpha += a;
+                        area += weight;
+                    }
+                }
+                var to = (y * width + x) * 4;
+                if (alpha <= 0)
+                {
+                    destination[to] = 0; destination[to + 1] = 0; destination[to + 2] = 0;
+                    continue;
+                }
+                destination[to + 3] = (byte)Math.Clamp(Math.Round(alpha / Math.Max(1e-9, area)), 0, 255);
+                destination[to] = (byte)Math.Clamp(Math.Round(blue / alpha), 0, 255);
+                destination[to + 1] = (byte)Math.Clamp(Math.Round(green / alpha), 0, 255);
+                destination[to + 2] = (byte)Math.Clamp(Math.Round(red / alpha), 0, 255);
+            }
+        }
+        return destination;
+    }
+
+    /// <summary>The same picture a quarter of the size each way, by the same area average.</summary>
+    private static (byte[] Pixels, int Width, int Height) Quarter(byte[] pixels, int width, int height)
+    {
+        var w = Math.Max(1, width / 4);
+        var h = Math.Max(1, height / 4);
+        var small = new byte[w * h * 4];
+        new AreaScale(width, height, w, h).Into(pixels, small);
+        return (small, w, h);
+    }
+
+    /// <summary>
+    /// Three tiles side by side on grey: what the app drew, what this draws, and the difference
+    /// between them amplified four times.
+    /// </summary>
+    private static async Task SaveComparisonAsync(string folder, string name, int index, byte[] old, byte[] now, int width, int height)
+    {
+        const int gap = 6;
+        const byte grey = 0x60;
+        var wide = width * 3 + gap * 2;
+        var canvas = new byte[wide * height * 4];
+        for (var at = 0; at < canvas.Length; at += 4)
+        {
+            canvas[at] = grey; canvas[at + 1] = grey; canvas[at + 2] = grey; canvas[at + 3] = 0xFF;
+        }
+        void Tile(byte[] source, int column, bool difference)
+        {
+            var left = column * (width + gap);
+            for (var y = 0; y < height; y++)
+            {
+                for (var x = 0; x < width; x++)
+                {
+                    var from = (y * width + x) * 4;
+                    var to = (y * wide + left + x) * 4;
+                    if (difference)
+                    {
+                        canvas[to] = (byte)Math.Min(255, Math.Abs(source[from] - old[from]) * 4);
+                        canvas[to + 1] = (byte)Math.Min(255, Math.Abs(source[from + 1] - old[from + 1]) * 4);
+                        canvas[to + 2] = (byte)Math.Min(255, Math.Abs(source[from + 2] - old[from + 2]) * 4);
+                        canvas[to + 3] = 0xFF;
+                        continue;
+                    }
+                    // Over the grey, so what is transparent reads as grey rather than as black.
+                    var a = source[from + 3] / 255f;
+                    canvas[to] = (byte)(source[from] * a + grey * (1 - a));
+                    canvas[to + 1] = (byte)(source[from + 1] * a + grey * (1 - a));
+                    canvas[to + 2] = (byte)(source[from + 2] * a + grey * (1 - a));
+                    canvas[to + 3] = 0xFF;
+                }
+            }
+        }
+        Tile(old, 0, false);
+        Tile(now, 1, false);
+        Tile(now, 2, true);
+        try
+        {
+            Directory.CreateDirectory(folder);
+            var file = await (await Windows.Storage.StorageFolder.GetFolderFromPathAsync(folder))
+                .CreateFileAsync($"{Path.GetFileNameWithoutExtension(name)}-f{index:00}.png", Windows.Storage.CreationCollisionOption.ReplaceExisting);
+            using var target = await file.OpenAsync(Windows.Storage.FileAccessMode.ReadWrite);
+            var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, target);
+            encoder.SetSoftwareBitmap(SoftwareBitmap.CreateCopyFromBuffer(canvas.AsBuffer(), BitmapPixelFormat.Bgra8, wide, height, BitmapAlphaMode.Premultiplied));
+            await encoder.FlushAsync();
+        }
+        catch (Exception e)
+        {
+            AppLog.Write($"A decoder comparison picture would not save: {folder}", e);
         }
     }
 
