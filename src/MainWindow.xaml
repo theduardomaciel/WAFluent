@@ -415,7 +415,7 @@
                                          Source="{x:Bind SenderAvatar, Mode=OneWay}" Tapped="Sender_Tapped"
                                          helpers:HandCursor.On="True" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderAvatar), Mode=OneWay}" />
                         <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Width="{x:Bind helpers:Ui.PostWidth(IsPost)}">
-                            <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="8,4,10,4">
+                            <controls:Bubble IsOutgoing="{x:Bind IsOutgoing}" Tail="{x:Bind HasTail, Mode=OneWay}" Padding="6,2,8,2">
                                 <StackPanel>
                                     <controls:Redact x:Name="Sender" HorizontalAlignment="Left" Margin="0,0,0,2" x:Load="{x:Bind ShowSender}" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
                                         <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"

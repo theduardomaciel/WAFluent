@@ -2,6 +2,7 @@ using System.Runtime.InteropServices.WindowsRuntime;
 using Concentus;
 using Concentus.Enums;
 using Concentus.Oggfile;
+using Concentus.Structs;
 using Windows.Media.Audio;
 using Windows.Media.Capture;
 using Windows.Media.Render;
@@ -233,12 +234,23 @@ public sealed class VoiceRecorder : IAsyncDisposable
         try
         {
             var samples = new List<short>();
+            var concealed = 0;
             using (var input = File.OpenRead(ogg))
             {
-                var reader = new OpusOggReadStream(OpusCodecFactory.CreateDecoder(Rate, 1), input);
+                var decoder = OpusCodecFactory.CreateDecoder(Rate, 1);
+                var reader = new OpusOggReadStream(decoder, input);
+                // Packets are read and decoded one at a time rather than through DecodeNextPacket,
+                // which answers null for a packet Concentus' port refuses and leaves the stream
+                // where it was: HasNextPacket stays true and the walk spins on that packet for
+                // ever, so the note never played and a core stayed busy. ReadNextRawPacket always
+                // moves on, and a packet that won't decode is concealed instead (see DecodeOne).
                 while (reader.HasNextPacket)
-                    if (reader.DecodeNextPacket() is { } packet) samples.AddRange(packet);
+                {
+                    if (reader.ReadNextRawPacket() is not { } packet) break;
+                    samples.AddRange(DecodeOne(decoder, packet, ref concealed));
+                }
             }
+            if (concealed > 0) Helpers.AppLog.Write($"{concealed} packet(s) of a voice note would not decode and were filled in ({ogg})");
             if (samples.Count == 0) return null;
             var path = DecodedPath(ogg);
             Directory.CreateDirectory(DecodedFolder);
@@ -264,6 +276,31 @@ public sealed class VoiceRecorder : IAsyncDisposable
             Helpers.AppLog.Write($"decoding a voice note failed ({ogg})", ex);
             return null;
         }
+    }
+
+    /// <summary>
+    /// One packet's PCM. Some of the packets WhatsApp sends — six frames to a packet, one of them
+    /// empty — are valid Opus (libopus decodes them) but Concentus' port cannot slice them; those
+    /// are concealed the way a lost packet is, over the length the packet declares, so one bad
+    /// packet costs its own 120 ms of sound instead of the rest of the note.
+    /// </summary>
+    private static short[] DecodeOne(IOpusDecoder decoder, byte[] packet, ref int concealed)
+    {
+        int count;
+        try { count = Math.Max(1, OpusPacketInfo.GetNumSamples(packet.AsSpan(), Rate)); }
+        catch (Exception) { return []; }   // not a packet whose length can even be read
+
+        var pcm = new short[count];
+        try
+        {
+            decoder.Decode(packet.AsSpan(), pcm.AsSpan(), count, false);
+            return pcm;
+        }
+        catch (OpusException) { }
+        concealed++;
+        try { decoder.Decode(ReadOnlySpan<byte>.Empty, pcm.AsSpan(), count, false); }
+        catch (OpusException) { Array.Clear(pcm); }
+        return pcm;
     }
 
     /// <summary>Encodes a 48 kHz mono 16-bit WAV (the self-test uses this without a microphone).</summary>

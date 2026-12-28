@@ -13,9 +13,11 @@
       [❚❚] [····•······]    [1.5×]          playing: the speed pill in the picture's place
 
       Spacing is tuned by eye: the meta line is light text, so the gap under it is a touch
-      smaller than the gap above the (solid) picture, which reads as equal.
+      smaller than the gap above the (solid) picture, which reads as equal. Both are small
+      because the bubble around this adds its own: WhatsApp keeps a voice note's frame tight,
+      the picture and the play button standing about 8 px from the edges.
     -->
-    <Grid Width="320" Margin="0,10,0,6" RowSpacing="5">
+    <Grid Width="320" Margin="0,6,0,4" RowSpacing="5">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />

@@ -37,6 +37,7 @@ public sealed partial class VoicePlayer : UserControl
         Loaded += (_, _) => { AudioPlayback.Changed += Refresh; Refresh(); };
         Unloaded += (_, _) => AudioPlayback.Changed -= Refresh;
         ActualThemeChanged += (_, _) => { _playedBars = -1; Refresh(); };
+        Wave.SizeChanged += (_, _) => SizeBars();
     }
 
     private void OnMessageChanged(Message? old)
@@ -94,6 +95,26 @@ public sealed partial class VoicePlayer : UserControl
             _bars.Add(bar);
             Bars.Children.Add(bar);
         }
+        SizeBars();
+    }
+
+    /// <summary>
+    /// The bars fill the row between the play button and the picture, the width the dot's travel
+    /// is measured on. Left at a fixed 3 px they stopped short of it — the row was laid out
+    /// narrower than the space it was given — so the dot ran off the end of the waveform as the
+    /// note neared its close, and sat ahead of the bars changing colour all the way through.
+    /// </summary>
+    private void SizeBars()
+    {
+        var width = (Wave.ActualWidth - Bars.Spacing * (BarCount - 1)) / BarCount;
+        if (_bars.Count == 0 || width <= 0) return;
+        foreach (var bar in _bars)
+        {
+            bar.Width = width;
+            bar.RadiusX = bar.RadiusY = width / 2;   // round ends
+        }
+        _playedBars = -1;   // newly sized bars need their colour again
+        Refresh();
     }
 
     private void Refresh()
