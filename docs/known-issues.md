@@ -201,19 +201,58 @@ unclean shutdown, and no other process on this PC has hit heap corruption. The R
 LPDDR5 at 4800 MT/s, where a failing cell would show in none of those logs — one `mdsched.exe` run,
 or MemTest86 overnight, is what would settle it.
 
+**Where it stands on 28 December:** ten dumps are kept — eight WER minidumps in
+`%LOCALAPPDATA%\CrashDumps` (26 Dec 21:36 through 28 Dec 04:06) and two full procdump dumps of the
+Release build (`%TEMP%\wafleak\dumps\crash.dmp`, `crash-1.dmp`, 28 Dec 04:53/04:54). Eight are
+`0xc0000374` in `ntdll.dll` at one of three offsets (`0x112F75`, `0x1675A4`, `0x166F44`); two are
+`0xc0000005` in `coreclr.dll+0x35948F` — one of them on the finalizer thread in
+`Marshal.Release ← IObjectReference.Finalize`, the other in `IObjectReference..ctor`
+(`GC.AddMemoryPressure`), both the same instruction: a COM pointer used after its object is gone.
+The 27 Dec 19:41 death is the same family at the boundary: `E_UNEXPECTED` at `combase+0x3CA1A`.
+
+A reproducer was built to force the finalizer path: `WAFLUENT_SELFTEST=churn` opens the test chat(s),
+scrolls up and down in cycles while a second task forces a full GC with finalizers every 150 ms, and
+ends its report (`%TEMP%\wafluent-selftest.txt`) with a tally of every manual native-release site that
+ran ([`src/Helpers/NativeAudit.cs`](../src/Helpers/NativeAudit.cs)). In that scenario the only
+manual-release paths that execute are the animated-sticker workers closing their own file (37–285 a
+run), one `CircleImage` stream and one tray dispose. The H264 encoder, the shell icon path, the
+secret store and the media buffers never run there — they belong to calls and settings, not to
+scrolling. Two findings came out of the tally:
+
+- `AnimatedWebp.Stop` disposing `player.Stream` while the worker was parked in `GetFrameAsync` was
+  exactly the shape of this crash — a stream closed underneath an in-flight native read, damage that
+  surfaces later anywhere. Fixed in `2655e1a`: each worker now owns its stream and decoder and closes
+  the stream only in its own `finally`; `Stop` only cancels. **Every dump on record predates that
+  commit** (last crash 28 Dec 04:54, fix committed 05:01).
+- `MainWindow.Memory`'s release/restore never ran at all: `ElementClearing` fires (1,567–1,714
+  times per churn run) but by then the repeater has already taken the row's `DataContext` back, so the
+  `DataContext: Message` pattern matched zero times and no row ever dropped its pictures. Fixed to
+  match on the row's `Tag` (which is where the templates put the message), so rows now really do let
+  go of their pictures when they scroll away and take them back when they return.
+
+After the fix: 0 crashes in 40 churn runs on the current build (28 of them with full page heap on —
+`GlobalFlag=0x2000000`, `PageHeapFlags=0x3` under Image File Execution Options, set for the experiment
+and removed again afterwards; page heap covers the process heap, not the COM heap where these WinRT
+objects live). The reproducer did not reproduce the crash even on the pre-fix build (0/10), so there
+is no before/after rate yet — the evidence is that all dumps predate the fix plus an audit showing no
+remaining release path that runs in the crash scenario. Not proof; the hypothesis stands.
+
 **Next step if it does:** give the failure somewhere to land before chasing the object.
 
-1. Wrap the four frame steps in a `try`/`catch` that writes to `AppLog` and stands the step down:
+1. Keep a full dump: `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\WAFluent.exe`
+   with `DumpType` 2. The minidumps kept so far hold the stacks and nothing of the heap, so
+   `dumpheap`/`gcroot` cannot name the object being released. The two full procdump dumps are in
+   `%TEMP%\wafleak\dumps\`.
+2. Get a before-rate: run the pre-`2655e1a` build (Release, where the 04:53 deaths happened) through the
+   churn reproducer 15–20 times and count deaths, against the 0/40 on the fixed build.
+3. Wrap the frame steps in a `try`/`catch` that writes to `AppLog` and stands the step down:
    `SmoothScroll.Frame` ([`src/Helpers/SmoothScroll.cs`](../src/Helpers/SmoothScroll.cs)), `DragFrame`
    and the `_widthAnimation` lambda ([`src/MainWindow.ChatListPane.cs`](../src/MainWindow.ChatListPane.cs)),
    the `Glide` step ([`src/MainWindow.Lightbox.cs`](../src/MainWindow.Lightbox.cs)). Add a
    first-chance logger under `#if DEBUG` in `App`'s constructor — skipping `OperationCanceledException`
    and capped at ten a second — so an exception swallowed at the WinRT boundary is written with its
    stack, which is the only place those are visible at all.
-2. Keep a full dump: `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\WAFluent.exe`
-   with `DumpType` 2. The minidumps kept so far hold the stacks and nothing of the heap, so
-   `dumpheap`/`gcroot` cannot name the object being released.
-3. Then bisect the WinRT `Dispose`s that run across threads, starting where one thread lets go of
-   something another is still using: `AnimatedWebp.Stop` disposing `player.Stream` while the worker
-   is parked in `Decoder.GetFrameAsync`, `GifPlayer.LetGo` disposing a `MediaPlayer` on a thread-pool
-   thread, the `VideoPreload` handover, and the camera and audio buffers in `CallCamera`/`CallAudio`.
+4. Remaining cross-thread `Dispose`s to bisect if it comes back: `GifPlayer.LetGo` disposing a
+   `MediaPlayer` on a thread-pool thread (audited 28 Dec: the view is detached on the UI thread
+   first, so no XAML use overlaps the dispose), the `VideoPreload` handover, and the camera and
+   audio buffers in `CallCamera`/`CallAudio` (calls only; not exercised by the churn reproducer).

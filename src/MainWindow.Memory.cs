@@ -22,13 +22,11 @@ public sealed partial class MainWindow
     {
         Messages.ElementClearing += (_, e) =>
         {
-            // Probe: does the event fire at all, and does the DataContext still hold the message?
-            Helpers.NativeAudit.Hit("memory.clearing");
-            if (e.Element is not FrameworkElement { DataContext: Message m } row)
-            {
-                Helpers.NativeAudit.Hit("memory.clearing-nomatch");
-                return;
-            }
+            // The message is on the row's Tag, not its DataContext: by the time the repeater
+            // clears an element it has already taken the DataContext back, so a DataContext
+            // pattern here never matches and nothing is ever released (the self-test's native
+            // tally showed the event firing over a thousand times with zero releases).
+            if (e.Element is not FrameworkElement { Tag: Message m } row) return;
             Release(row);
             _released.AddOrUpdate(row, m);
         };
@@ -36,10 +34,11 @@ public sealed partial class MainWindow
         {
             if (!_released.TryGetValue(e.Element, out var before)) return;
             _released.Remove(e.Element);
-            if (e.Element is not FrameworkElement row) return;
+            if (e.Element is not FrameworkElement { Tag: Message } row) return;
             // Back for another message: its bindings already drew it. Back for the same one:
-            // the bindings don't run again by themselves, so they're asked to.
-            if (ReferenceEquals(row.DataContext, before))
+            // the bindings don't run again by themselves, so they're asked to — the children
+            // bind to the DataContext, so that is what gets poked, not the Tag.
+            if (ReferenceEquals(row.Tag, before))
             {
                 row.DataContext = null;
                 row.DataContext = before;
