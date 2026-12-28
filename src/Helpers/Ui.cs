@@ -63,9 +63,15 @@ public static class Ui
 
     public static bool Interactive(bool viewOnce) => !viewOnce;
 
-    /// <summary>Select mode: picked rows get a faint green wash.</summary>
-    public static Brush SelectionTint(bool selected) =>
-        new SolidColorBrush(selected ? Windows.UI.Color.FromArgb(0x33, 0x00, 0xA8, 0x84) : Microsoft.UI.Colors.Transparent);
+    /// <summary>
+    /// Select mode: picked rows get a faint green wash. The two shades are made once and shared:
+    /// this is read from a row's background every time its bindings run, and a brush per read was
+    /// a dependency object per row on every pass over the list, for a colour that never changes.
+    /// </summary>
+    public static Brush SelectionTint(bool selected) => selected ? SelectedTint : ClearTint;
+
+    private static readonly SolidColorBrush SelectedTint = new(Windows.UI.Color.FromArgb(0x33, 0x00, 0xA8, 0x84));
+    private static readonly SolidColorBrush ClearTint = new(Microsoft.UI.Colors.Transparent);
 
     /// <summary>
     /// A link's card: its own fill, or a shade of it under the pointer — the only way it says it's a
