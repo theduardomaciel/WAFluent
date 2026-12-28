@@ -1,4 +1,4 @@
-using System.Collections.Specialized;
+﻿using System.Collections.Specialized;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -125,12 +125,35 @@ public sealed partial class ChatLayout : VirtualizingLayout
     /// <summary>Set by the self-test: every row that took time to get or measure (kind, ms, ms).</summary>
     internal static List<(string Kind, double Get, double Measure)>? Profile;
 
+    /// <summary>One measure pass, as the self-test reads it.</summary>
+    internal struct PassRecord
+    {
+        public int Rows;           // rows it arranged
+        public int Built;          // rows it had to build rather than got handed back
+        public double GetMs;       // getting those rows' elements
+        public double RowMs;       // measuring those rows
+        public double MeasureMs;   // the pass entire
+        public double ArrangeMs;   // the arrangement that followed
+        public double AllocBytes;  // managed bytes the pass allocated
+        public double RectY;       // the realization rect it was asked for
+        public double RectH;
+        public double ViewportY;   // the part of that rect the eye can see
+        public double ViewportH;
+        public int Visible;        // rows it arranged inside the viewport
+        public int Buffered;       // rows it arranged only in the cache around it
+        public int Count;          // rows in the conversation at that point
+        public bool Rebuilt;       // the sums were rebuilt in this pass (something changed before it)
+    }
+
     /// <summary>
     /// Set by the self-test: every pass, with the rows it arranged, how many of those it had to
     /// build (the rest it was handed already built), what getting and measuring those rows cost,
     /// and what the pass itself cost — measure then the arrange that follows it.
     /// </summary>
-    internal static List<(int Rows, int Built, double GetMs, double RowMs, double MeasureMs, double ArrangeMs, double AllocBytes)>? Passes;
+    internal static List<PassRecord>? Passes;
+
+    /// <summary>Set by the self-test: what part of the conversation the window shows, for the report.</summary>
+    internal static (double Top, double Height) Viewport;
 
     /// <summary>The elements handed out last pass, so a pass can tell a row it built from a row it got back.</summary>
     private readonly HashSet<UIElement> _previous = new();
@@ -193,6 +216,11 @@ public sealed partial class ChatLayout : VirtualizingLayout
         var anchor = context.RecommendedAnchorIndex;   // a row asked for by GetOrCreateElement (jump to message)
         var windowTop = window.Y;
         var windowBottom = window.Y + window.Height;
+        // What the eye sees, for the self-test's report: the realization rect is the viewport plus
+        // the list's cache around it, and the two are what a pass that builds many rows is asked for.
+        var (viewportTop, viewportHeight) = Viewport;
+        var visible = 0;
+        var buffered = 0;
 
         var arranging = _arranging;
         arranging.Clear();
@@ -243,6 +271,8 @@ public sealed partial class ChatLayout : VirtualizingLayout
             Remember(i, height);
             arranging.Add((element, y, height));
             _kept.Add(element);
+            if (viewportHeight > 0 && y + height > viewportTop && y < viewportTop + viewportHeight) visible++;
+            else buffered++;
             // It came out a different height than the one it was placed at.
             replant |= !double.IsNaN(before) && Math.Abs(before - height) > 0.5;
         }
@@ -279,7 +309,23 @@ public sealed partial class ChatLayout : VirtualizingLayout
         // fills in its own half (the self-test reads it).
         if (Passes is { } passes)
         {
-            passes.Add((_arranged.Count, built, getMs, rowMs, measureMs, 0, GC.GetTotalAllocatedBytes() - passAllocFrom));
+            passes.Add(new PassRecord
+            {
+                Rows = _arranged.Count,
+                Built = built,
+                GetMs = getMs,
+                RowMs = rowMs,
+                MeasureMs = measureMs,
+                AllocBytes = GC.GetTotalAllocatedBytes() - passAllocFrom,
+                RectY = windowTop,
+                RectH = windowBottom - windowTop,
+                ViewportY = viewportTop,
+                ViewportH = viewportHeight,
+                Visible = visible,
+                Buffered = buffered,
+                Count = count,
+                Rebuilt = rebuilt,
+            });
             _passIndex = passes.Count - 1;
         }
         _previous.Clear();
@@ -307,7 +353,8 @@ public sealed partial class ChatLayout : VirtualizingLayout
         if (Passes is { } passes && _passIndex >= 0 && _passIndex < passes.Count)
         {
             var pass = passes[_passIndex];
-            passes[_passIndex] = (pass.Rows, pass.Built, pass.GetMs, pass.RowMs, pass.MeasureMs, ms, pass.AllocBytes);
+            pass.ArrangeMs = ms;
+            passes[_passIndex] = pass;
         }
         _passIndex = -1;
         return finalSize;

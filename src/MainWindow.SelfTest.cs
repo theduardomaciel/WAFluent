@@ -1,4 +1,4 @@
-using Microsoft.UI.Xaml;
+﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using WhatsAppNative.Controls;
@@ -90,6 +90,15 @@ public sealed partial class MainWindow
         var prepared = 0;
         void Prepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs e) => prepared++;
         Messages.ElementPrepared += Prepared;
+        // Sticker frames actually shown: each was a decoder frame and a composite while playing.
+        var shown = 0;
+        void Presented(Microsoft.UI.Xaml.Controls.Image _) => shown++;
+        Helpers.AnimatedWebp.Presented += Presented;
+        // What the eye can see, for the layout's report: the realization rect is this plus cache.
+        void ViewportMoved(object? _, ScrollViewerViewChangedEventArgs __) =>
+            ChatLayout.Viewport = (MessagesScroller.VerticalOffset, MessagesScroller.ViewportHeight);
+        ChatLayout.Viewport = (MessagesScroller.VerticalOffset, MessagesScroller.ViewportHeight);
+        MessagesScroller.ViewChanged += ViewportMoved;
 
         // The instruments, empty, from before the first frame that is counted.
         ChatLayout.Passes = [];
@@ -153,9 +162,11 @@ public sealed partial class MainWindow
                 await Task.Delay(60);
             }
         }
-        await Task.Delay(1500);
+        await Task.Delay(2500);   // the last stickers in the window keep playing a moment
         Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= read;
         Messages.ElementPrepared -= Prepared;
+        Helpers.AnimatedWebp.Presented -= Presented;
+        MessagesScroller.ViewChanged -= ViewportMoved;
         var scrolled = (DateTime.UtcNow - scrollBegan).TotalSeconds;
 
         // ───────── The report ─────────
@@ -213,6 +224,12 @@ public sealed partial class MainWindow
         if (idle.Count > 0 || busy.Count > 0)
             lines.Add($"  pass allocation: built 0 rows in {idle.Count} passes, mean {idle.Average(p => p.AllocBytes) / 1048576.0:0.000} MB each; "
                       + $"built >0 in {busy.Count}, mean {busy.Average(p => p.AllocBytes) / 1048576.0:0.000} MB each (mean {busy.Average(p => p.Built):0.0} rows, max {busy.Max(p => p.Built)})");
+        // The passes that build many rows at once: how much of what they built is on screen, how
+        // much is only in the list's cache around it, and what the pass was handed.
+        foreach (var p in passes.Where(p => p.Built > 8).OrderByDescending(p => p.Built).Take(6))
+            lines.Add($"  heavy pass: {p.Built} built of {p.Rows} arranged — {p.Visible} in the viewport, {p.Buffered} only in the cache; "
+                      + $"rect {p.RectY:0}..{p.RectY + p.RectH:0} px ({p.RectH:0} tall), viewport {p.ViewportY:0}..{p.ViewportY + p.ViewportH:0} px ({p.ViewportH:0} tall); "
+                      + $"{p.Count} rows then, sums rebuilt: {p.Rebuilt}");
         foreach (var f in frames.OrderByDescending(f => f.Built).Take(5))
             lines.Add($"  biggest build: {f.Built} rows in {f.Passes} pass(es) of {f.Arranged} rows, frame {f.Ms:0.0} ms "
                       + $"(get {f.GetMs:0.0} + row measure {f.RowMs:0.0} inside a {f.MeasureMs:0.0} ms measure, arrange {f.ArrangeMs:0.0})");
@@ -243,6 +260,7 @@ public sealed partial class MainWindow
                           + $"(max {group.Max(p => p.Get):0.0}), measure {group.Average(p => p.Measure):0.0} ms (max {group.Max(p => p.Measure):0.0})");
 
         lines.Add($"pictures: {PhotoCache.Decoded - decoded} decoded, {PhotoCache.Hits - hits} taken from the cache, {PhotoCache.Misses - misses} asked for and not held");
+        lines.Add($"sticker frames presented: {shown}");
         lines.Add("native paths that ran:");
         lines.AddRange(Helpers.NativeAudit.Lines());
         Save();
