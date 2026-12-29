@@ -1332,7 +1332,8 @@
                         <FontIcon Glyph="&#xE7B8;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="{x:Bind helpers:Loc.T('rail.settings')}" Tag="Settings">
+                <!-- The dot this item wears when an update is waiting is set in MainWindow.Updates.cs. -->
+                <NavigationViewItem x:Name="SettingsNavItem" Content="{x:Bind helpers:Loc.T('rail.settings')}" Tag="Settings">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE713;" />
                     </NavigationViewItem.Icon>
@@ -1580,6 +1581,21 @@
                             <ComboBox x:Name="DownloadAudioBox" Header="{x:Bind helpers:Loc.T('settings.downloads.voice')}" MinWidth="300" SelectionChanged="Downloads_Changed" />
                             <ComboBox x:Name="DownloadDocumentsBox" Header="{x:Bind helpers:Loc.T('settings.downloads.documents')}" MinWidth="300" SelectionChanged="Downloads_Changed" />
                             <ToggleSwitch x:Name="PauseDownloadsSwitch" Header="{x:Bind helpers:Loc.T('settings.downloads.metered')}" OffContent="{x:Bind helpers:Loc.T('settings.off')}" OnContent="{x:Bind helpers:Loc.T('settings.on')}" Toggled="PauseDownloads_Toggled" />
+
+                            <!-- About (MainWindow.Updates.cs): the version this copy is, what the fork has
+                                 published since, and the update itself. What a check finds fills these in:
+                                 the button that installs, the notes, and the dot on Settings. -->
+                            <TextBlock Text="{x:Bind helpers:Loc.T('settings.about')}" FontWeight="SemiBold" Margin="0,10,0,0" />
+                            <StackPanel Spacing="6">
+                                <TextBlock x:Name="UpdateVersionText" Style="{StaticResource MetaTextStyle}" />
+                                <TextBlock x:Name="UpdateStatusText" TextWrapping="Wrap" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="CheckUpdatesButton" Content="{x:Bind helpers:Loc.T('settings.about.check')}" Click="CheckUpdates_Click" />
+                                    <Button x:Name="InstallUpdateButton" Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed" Click="InstallUpdate_Click" />
+                                </StackPanel>
+                                <HyperlinkButton x:Name="ReleaseNotesLink" Content="{x:Bind helpers:Loc.T('settings.about.releaseNotes')}" Padding="0"
+                                                 Visibility="Collapsed" Click="ReleaseNotes_Click" />
+                            </StackPanel>
                         </StackPanel>
                     </ScrollViewer>
                     <!-- ───── Calls (MainWindow.CallsPage.cs): search, Favourites, Recent ───── -->

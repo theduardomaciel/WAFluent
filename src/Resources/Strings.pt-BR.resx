@@ -40,6 +40,36 @@
   <data name="rail.status" xml:space="preserve">
     <value>Status</value>
   </data>
+  <data name="settings.about" xml:space="preserve">
+    <value>Sobre</value>
+  </data>
+  <data name="settings.about.available" xml:space="preserve">
+    <value>A versão {0} está disponível.</value>
+  </data>
+  <data name="settings.about.check" xml:space="preserve">
+    <value>Procurar atualizações</value>
+  </data>
+  <data name="settings.about.checking" xml:space="preserve">
+    <value>Procurando atualizações…</value>
+  </data>
+  <data name="settings.about.failed" xml:space="preserve">
+    <value>Não foi possível procurar atualizações: {0}</value>
+  </data>
+  <data name="settings.about.noReleases" xml:space="preserve">
+    <value>Nenhuma versão foi publicada ainda.</value>
+  </data>
+  <data name="settings.about.releaseNotes" xml:space="preserve">
+    <value>Notas da versão</value>
+  </data>
+  <data name="settings.about.update" xml:space="preserve">
+    <value>Atualizar para {0}</value>
+  </data>
+  <data name="settings.about.upToDate" xml:space="preserve">
+    <value>O WAFluent está atualizado.</value>
+  </data>
+  <data name="settings.about.version" xml:space="preserve">
+    <value>WAFluent {0}</value>
+  </data>
   <data name="settings.accent" xml:space="preserve">
     <value>Usar a cor de destaque do Windows</value>
   </data>
@@ -1863,5 +1893,47 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   </data>
   <data name="text.zoomOut" xml:space="preserve">
     <value>Diminuir zoom</value>
+  </data>
+  <data name="update.checksum" xml:space="preserve">
+    <value>O download de {0} não é o arquivo publicado na versão. Tente de novo.</value>
+  </data>
+  <data name="update.downloading" xml:space="preserve">
+    <value>Baixando o WAFluent {0}…</value>
+  </data>
+  <data name="update.downloadingPercent" xml:space="preserve">
+    <value>Baixando o WAFluent {0}… {1}%</value>
+  </data>
+  <data name="update.failed" xml:space="preserve">
+    <value>A atualização não terminou: {0}</value>
+  </data>
+  <data name="update.incomplete" xml:space="preserve">
+    <value>O download de {0} parou no meio. Tente de novo.</value>
+  </data>
+  <data name="update.install" xml:space="preserve">
+    <value>Instalar e reiniciar</value>
+  </data>
+  <data name="update.later" xml:space="preserve">
+    <value>Depois</value>
+  </data>
+  <data name="update.noInstaller" xml:space="preserve">
+    <value>A versão {0} não tem instalador anexado.</value>
+  </data>
+  <data name="update.quote.important" xml:space="preserve">
+    <value>Importante</value>
+  </data>
+  <data name="update.quote.note" xml:space="preserve">
+    <value>Observação</value>
+  </data>
+  <data name="update.quote.tip" xml:space="preserve">
+    <value>Dica</value>
+  </data>
+  <data name="update.quote.warning" xml:space="preserve">
+    <value>Atenção</value>
+  </data>
+  <data name="update.rateLimited" xml:space="preserve">
+    <value>O GitHub pediu para aguardar um pouco antes de perguntar de novo.</value>
+  </data>
+  <data name="update.title" xml:space="preserve">
+    <value>WAFluent {0}</value>
   </data>
 </root>

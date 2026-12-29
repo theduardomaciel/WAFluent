@@ -53,6 +53,14 @@ try {
       )
     }
     @{
+      # The version a build from source reports to Services/Updater.cs: the release workflow passes
+      # the tag's version instead, and this keeps a local build from claiming to be newer than it.
+      Path  = 'src\WhatsAppNative.csproj'
+      Edits = @(
+        @{ Pattern = '(?m)^(\s*<Version>)\d+\.\d+\.\d+(</Version>)$'; Replacement = '${1}' + $Version + '${2}' }
+      )
+    }
+    @{
       Path  = 'README.md'
       Edits = @(
         @{ Pattern = '(-p:Version=)\d+\.\d+\.\d+'; Replacement = '${1}' + $Version }
@@ -80,7 +88,7 @@ try {
 
   $released = $PSCmdlet.ShouldProcess("$branch -> $Remote", "commit, tag $tag and push")
   if ($released) {
-    git add tools/installer.iss README.md
+    git add tools/installer.iss src/WhatsAppNative.csproj README.md
     if ($LASTEXITCODE -ne 0) { throw 'git add failed.' }
     git commit -m "Release $tag"
     if ($LASTEXITCODE -ne 0) { throw 'git commit failed.' }

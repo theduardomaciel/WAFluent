@@ -29,6 +29,8 @@
 - **Calls**: voice and video calls with one person, call history, favourites and call links.
 - **Status and Channels**: read your contacts' updates and the channels you follow.
 - **Windows**: notifications you can reply from, a tray icon, light and dark themes.
+- **Updates**: the app checks this fork's releases and installs the new version itself, with the notes of what changed
+  (**Settings → About**), so a new version no longer means coming back here for the installer.
 
 Group calls and posting your own status aren't supported yet.
 

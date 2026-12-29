@@ -96,6 +96,8 @@ jobs:
           It installs for your user only, with no admin prompt, and needs nothing else installed.
           Requires Windows 10 version 2004 or later, 64-bit.
 
+          Already on an older version? WAFluent updates itself: **Settings → About → Check for updates**, then **Install and restart**.
+
           > [!WARNING]
           > WAFluent is unofficial and not affiliated with WhatsApp or Meta. Unofficial clients can get accounts suspended.
           > Use a spare number while trying it.
@@ -105,16 +107,27 @@ jobs:
           $commits
           "@ | Set-Content -Path release-notes.md -Encoding utf8
 
+      # Checked by the app before it runs what it downloaded (Services/Updater.cs): a transfer that
+      # stopped half way, or a file that isn't the one this build made, is never installed. ASCII, so
+      # there is no BOM in front of the hash.
+      - name: Checksum the installer
+        shell: pwsh
+        run: |
+          $asset = "dist\WAFluent-$env:VERSION-setup.exe"
+          $hash = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  WAFluent-$env:VERSION-setup.exe" | Set-Content -Path "$asset.sha256" -Encoding ascii -NoNewline
+
       - name: Publish the release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $asset = "dist\WAFluent-$env:VERSION-setup.exe"
+          $files = @($asset, "$asset.sha256")
           gh release view $env:TAG --repo $env:GITHUB_REPOSITORY 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $env:TAG $asset --repo $env:GITHUB_REPOSITORY --clobber
+            gh release upload $env:TAG @files --repo $env:GITHUB_REPOSITORY --clobber
           } else {
-            gh release create $env:TAG $asset --repo $env:GITHUB_REPOSITORY `
+            gh release create $env:TAG @files --repo $env:GITHUB_REPOSITORY `
               --title "WAFluent $env:VERSION" --notes-file release-notes.md --verify-tag
           }

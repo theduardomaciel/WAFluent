@@ -52,6 +52,12 @@ public sealed class UiSettings
     /// <summary>When the Calls page was last looked at (Unix seconds): missed calls after it are counted on the rail.</summary>
     public long CallsSeenAt { get; set; }
 
+    /// <summary>
+    /// When the app last asked the fork for a new version by itself (Unix seconds, MainWindow.Updates.cs):
+    /// a check the user asks for always asks again.
+    /// </summary>
+    public long UpdatesCheckedAt { get; set; }
+
     /// <summary>The camera video calls use ("" = Windows' default).</summary>
     public string CameraId { get; set; } = "";
 

@@ -7,6 +7,13 @@
     <AssemblyName>WAFluent</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
+    <!--
+      The version this copy reports (Services/Updater.cs compares it with the fork's newest release).
+      A release build passes -p:Version from the tag and this value is only the fallback; tools\release.ps1
+      bumps it along with the other files that carry a version, so a build from source doesn't claim to
+      be newer than the release it came from.
+    -->
+    <Version>0.1.0</Version>
     <Platforms>x64;ARM64</Platforms>
     <Platform Condition="'$(Platform)' == '' or '$(Platform)' == 'AnyCPU'">x64</Platform>
     <RuntimeIdentifier Condition="'$(Platform)' == 'x64'">win-x64</RuntimeIdentifier>

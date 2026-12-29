@@ -66,3 +66,14 @@ Name: "{autodesktop}\WAFluent"; Filename: "{app}\WAFluent.exe"; Tasks: desktopic
 
 [Run]
 Filename: "{app}\WAFluent.exe"; Description: "Open WAFluent"; Flags: nowait postinstall skipifsilent
+; An update the app itself started (Services/Updater.cs runs this installer with /SILENT) brings it
+; back: the app closed so its files could be replaced, and nothing else would open it again.
+Filename: "{app}\WAFluent.exe"; Flags: nowait; Check: RelaunchAfterUpdate
+
+[Code]
+// A silent run is the app updating itself. The wizard's own checkbox above covers every other run,
+// including one started by hand with /SILENT, which is as good a reason to open the app as any.
+function RelaunchAfterUpdate: Boolean;
+begin
+  Result := WizardSilent;
+end.
