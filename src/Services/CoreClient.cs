@@ -301,7 +301,7 @@ public sealed class CoreClient : IDisposable
         Send(new { cmd = "sendPoll", chatId, question, options, multiple, hideVoters, endTime });
 
     /// <summary>Uploads and sends an MP4 from GIF search as a GIF; <paramref name="thumb"/> is a JPEG preview file.</summary>
-    public void SendGif(string to, string path, int width, int height, string? thumb) => Send(new { cmd = "sendGif", to, path, width, height, thumb });
+    public void SendGif(string to, string path, int width, int height, int seconds, string? thumb) => Send(new { cmd = "sendGif", to, path, width, height, seconds, thumb });
 
     /// <summary>Your choice in a poll (none = take your vote back).</summary>
     public void VotePoll(string chatId, string messageId, IReadOnlyList<string> options) =>

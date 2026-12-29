@@ -2059,6 +2059,9 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   <data name="toast.mediaCouldNotBeUploaded" xml:space="preserve">
     <value>Não foi possível preparar {what} para envio.</value>
   </data>
+  <data name="toast.mediaFormatMismatch" xml:space="preserve">
+    <value>O formato de {what} não corresponde ao formato declarado: {reason}.</value>
+  </data>
   <data name="toast.messageNotForwardableYet" xml:space="preserve">
     <value>Esta mensagem ainda não pode ser encaminhada.</value>
   </data>
@@ -2241,5 +2244,8 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   </data>
   <data name="toast.stickerCouldNotSync" xml:space="preserve">
     <value>Não foi possível sincronizar a alteração da figurinha. Tente novamente.</value>
+  </data>
+  <data name="text.mediaCouldntBePrepared" xml:space="preserve">
+    <value>Não foi possível preparar a mídia para envio: {0}</value>
   </data>
 </root>

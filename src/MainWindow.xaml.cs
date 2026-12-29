@@ -708,28 +708,61 @@ public sealed partial class MainWindow : Window
             Messages.Loaded += async (_, _) =>
             {
                 var lines = new List<string>();
+                var failures = 0;
+                void Check(bool condition, string name)
+                {
+                    lines.Add($"{(condition ? "PASS" : "FAIL")} {name}");
+                    if (!condition) failures++;
+                }
                 foreach (var hd in new[] { false, true })
                 {
                     try
                     {
                         var photo = Environment.GetEnvironmentVariable("WAFLUENT_TEST_PHOTO")!;
                         var (p, w, h) = await MediaCompression.PhotoAsync(photo, hd);
+                        Check(w > 0 && h > 0 && File.Exists(p), $"photo {(hd ? "HD" : "SD")} output exists with nonzero dimensions");
                         lines.Add($"photo {(hd ? "HD" : "SD")}: {w}x{h} {new FileInfo(p).Length / 1024} KB (from {new FileInfo(photo).Length / 1024} KB)");
                         if (Environment.GetEnvironmentVariable("WAFLUENT_TEST_GIF") is { Length: > 0 } gif)
                         {
                             lines.Add($"sniffed: {MediaCompression.Sniff(gif)}");
-                            if (await MediaCompression.GifAsync(gif) is var (gp, gw, gh, gs))
-                                lines.Add($"gif: {gw}x{gh} {gs}s {new FileInfo(gp).Length / 1024} KB -> {gp}");
-                            else
-                                lines.Add("gif: one frame (sent as a photo)");
+                            if (await MediaCompression.GifAsync(gif) is { } preparedGif)
+                            {
+                                var gifOk = preparedGif.Outcome != MediaPreparationOutcome.Failed
+                                    && preparedGif.Width > 0 && preparedGif.Height > 0 && File.Exists(preparedGif.Path);
+                                Check(gifOk, $"GIF preparation: {preparedGif.Reason}");
+                                if (gifOk)
+                                {
+                                    var actual = Mp4Parser.Parse(preparedGif.Path);
+                                    Check(actual.Error is null && actual.ContainerMime == "video/mp4"
+                                        && actual.VideoTracks.Count == 1 && actual.VideoTracks[0].Codec == Mp4Codec.Avc,
+                                        $"GIF output is one H.264 MP4 track: {actual.Error ?? actual.ContainerMime}");
+                                }
+                                lines.Add($"gif: {preparedGif.Outcome} {preparedGif.Width}x{preparedGif.Height} {preparedGif.Seconds}s {preparedGif.Mime} -> {preparedGif.Path}");
+                            }
+                            else lines.Add("gif: one frame (sent as a photo)");
                         }
                         var video = Environment.GetEnvironmentVariable("WAFLUENT_TEST_VIDEO")!;
+                        var metadata = await VideoMetadataAsync(await Windows.Storage.StorageFile.GetFileFromPathAsync(video));
                         var sw = System.Diagnostics.Stopwatch.StartNew();
-                        var (vp, vw, vh) = await MediaCompression.VideoAsync(video, 1920, 1080, hd, CancellationToken.None);
-                        lines.Add($"video {(hd ? "HD" : "SD")}: {vw}x{vh} {new FileInfo(vp).Length / 1024} KB (from {new FileInfo(video).Length / 1024} KB) in {sw.ElapsedMilliseconds} ms");
+                        var prepared = await MediaCompression.VideoAsync(video, metadata.Width, metadata.Height, metadata.Seconds,
+                            hd, requireMp4: false, CancellationToken.None);
+                        sw.Stop();
+                        var videoOk = prepared.Outcome != MediaPreparationOutcome.Failed
+                            && prepared.Width > 0 && prepared.Height > 0 && prepared.Mime.Length > 0 && File.Exists(prepared.Path);
+                        Check(videoOk, $"video {(hd ? "HD" : "SD")} preparation: {prepared.Reason}");
+                        if (videoOk)
+                        {
+                            var actual = Mp4Parser.Parse(prepared.Path);
+                            Check(actual.Error is null && actual.Width == prepared.Width && actual.Height == prepared.Height
+                                && actual.VideoTracks.Count == 1,
+                                $"video output metadata matches the preparation result: {actual.Error ?? $"{actual.Width}x{actual.Height}"}");
+                        }
+                        lines.Add($"video {(hd ? "HD" : "SD")}: {prepared.Outcome} {prepared.Width}x{prepared.Height} {prepared.Seconds}s {prepared.Mime} "
+                            + $"{(File.Exists(prepared.Path) ? new FileInfo(prepared.Path).Length / 1024 : 0)} KB (from {new FileInfo(video).Length / 1024} KB) in {sw.ElapsedMilliseconds} ms");
                     }
-                    catch (Exception e) { lines.Add(e.ToString()); }
+                    catch (Exception e) { failures++; lines.Add("FAIL " + e); }
                 }
+                lines.Add($"{failures} failure(s)");
                 File.WriteAllLines(Path.Combine(Path.GetTempPath(), "wafluent-selftest.txt"), lines);
             };
         // WAFLUENT_SELFTEST=video: plays WAFLUENT_TEST_VIDEO in the video lightbox.

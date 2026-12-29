@@ -78,11 +78,12 @@ public sealed partial class MainWindow
         if (ViewModel.SelectedChat is not { Id.Length: > 0 } chat || _core is null) return;
         try
         {
-            var (mp4, thumb) = await Services.Giphy.DownloadAsync(gif);
-            _core.SendGif(chat.Id, mp4, gif.Width, gif.Height, thumb);
+            var (mp4, thumb, width, height, seconds) = await Services.Giphy.DownloadAsync(gif);
+            _core.SendGif(chat.Id, mp4, width, height, seconds, thumb);
         }
-        catch (Exception)
+        catch (Exception e)
         {
+            Helpers.AppLog.Write($"GIF download failed: {gif.Mp4}", e);
             ShowToast(false, Helpers.Loc.T("text.couldntGetThatGif"));
         }
     }

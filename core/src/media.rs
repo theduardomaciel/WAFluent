@@ -188,7 +188,21 @@ async fn fetch(ctx: &Ctx, client: &Arc<Client>, req: &Request) -> Result<String,
 fn save(ctx: &Ctx, chat_id: &str, message_id: &str, media: &Media, bytes: &[u8]) -> Result<String, String> {
     let dir = ctx.data_dir.join("media").join(file_safe(chat_id));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(format!("{}.{}", file_safe(message_id), extension(&media.mimetype, media.media_type)));
+    let detected = crate::media_sniff::detect(bytes);
+    let declared = media.mimetype.split(';').next().unwrap_or("").trim();
+    let agrees = detected.mime.is_some_and(|mime| declared.eq_ignore_ascii_case(mime));
+    if detected.mime.is_some() && !agrees && !crate::media_sniff::category_matches(media.media_type, detected.category) {
+        warn!(
+            "received {}/{} declares {} as {}, but its bytes look like {:?}",
+            chat_id,
+            message_id,
+            media.mimetype,
+            media.media_type,
+            detected.mime
+        );
+    }
+    let extension = crate::media_sniff::extension(&media.mimetype, media.media_type, detected);
+    let path = dir.join(format!("{}.{}", file_safe(message_id), extension));
     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
     if media.file_sha256.is_empty() {
         use sha2::Digest;
@@ -356,29 +370,6 @@ async fn reupload(ctx: &Ctx, client: &Client, req: &Request, media_key: &[u8]) -
     Err(if refused { Reupload::Gone } else { Reupload::NoAnswer })
 }
 
-fn extension(mime: &str, media_type: &str) -> &'static str {
-    let mime = mime.split(';').next().unwrap_or("").trim();
-    match mime {
-        "image/jpeg" => "jpg",
-        "image/png" => "png",
-        "image/webp" => "webp",
-        "application/was" => "tgs",
-        "image/gif" => "gif",
-        "audio/ogg" => "ogg",
-        "audio/mpeg" => "mp3",
-        "audio/mp4" | "audio/aac" => "m4a",
-        "video/mp4" => "mp4",
-        "application/pdf" => "pdf",
-        _ => match media_type {
-            "image" => "jpg",
-            "sticker" => "webp",
-            "audio" | "sticker_audio" => "ogg",
-            "video" => "mp4",
-            _ => "bin",
-        },
-    }
-}
-
 fn file_safe(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect()
 }
@@ -432,6 +423,7 @@ mod tests {
 
     #[test]
     fn lottie_uses_its_real_file_extension() {
-        assert_eq!(extension("application/was", "sticker"), "tgs");
+        let detected = crate::media_sniff::detect(&[0x1f, 0x8b]);
+        assert_eq!(crate::media_sniff::extension("application/was", "sticker", detected), "tgs");
     }
 }

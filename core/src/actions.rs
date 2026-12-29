@@ -660,19 +660,23 @@ pub async fn report(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_id
 // ───────────── GIF search ─────────────
 
 /// Uploads a GIF picked from search (an MP4, as WhatsApp sends GIFs) and sends it.
-pub async fn send_gif(ctx: &Ctx, client: &Arc<Client>, to: String, path: String, width: u32, height: u32, thumb: Option<String>) {
+pub async fn send_gif(ctx: &Ctx, client: &Arc<Client>, to: String, path: String, width: u32, height: u32, seconds: u32, thumb: Option<String>) {
     use whatsapp_rust::download::MediaType;
     let Ok(jid) = to.parse::<Jid>() else { return };
-    let data = match std::fs::read(&path) {
-        Ok(data) => data,
-        Err(e) => {
-            warn!("gif {path}: {e}");
-            notice(ctx, false, "toast.gifCouldNotBeRead", &[]);
-            return;
-        }
-    };
+    if let Err(reason) = crate::media_sniff::validate_path("gif", "video/mp4", std::path::Path::new(&path)) {
+        warn!("gif {path}: {reason}");
+        notice(ctx, false, "toast.mediaFormatMismatch", &[("what", "gif"), ("reason", &reason)]);
+        return;
+    }
     let thumb = thumb.and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
-    let up = match client.upload(data, MediaType::Video, Default::default()).await {
+    let up = match crate::media_upload::upload_file(
+        client,
+        std::path::Path::new(&path),
+        &ctx.data_dir.join("media").join("upload"),
+        MediaType::Video,
+    )
+    .await
+    {
         Ok(up) => up,
         Err(e) => {
             warn!("gif upload failed: {e}");
@@ -690,7 +694,7 @@ pub async fn send_gif(ctx: &Ctx, client: &Arc<Client>, to: String, path: String,
         mimetype: "video/mp4".into(),
         width,
         height,
-        seconds: 0,
+        seconds,
         waveform: Vec::new(),
         url: up.url.clone(),
         media_key_timestamp: up.media_key_timestamp,
@@ -709,6 +713,7 @@ pub async fn send_gif(ctx: &Ctx, client: &Arc<Client>, to: String, path: String,
         video.mimetype = Some("video/mp4".into());
         video.width = Some(width);
         video.height = Some(height);
+        video.seconds = Some(seconds);
         video.gif_playback = Some(true);
         video.gif_attribution = Some(wa::message::video_message::Attribution::GIPHY);
         video.jpeg_thumbnail = (!thumb.is_empty()).then(|| thumb.clone());
@@ -784,27 +789,31 @@ pub async fn send_media(ctx: &Ctx, client: &Arc<Client>, chat_id: String, file: 
         "voice" => "voice",
         _ => "file",
     };
-    let data = match std::fs::read(&file.path) {
-        Ok(data) => data,
-        Err(e) => {
-            warn!("send {}: {e}", file.path);
-            notice(ctx, false, "toast.mediaCouldNotBeRead", &[("what", what)]);
-            fail(e.to_string());
-            return;
-        }
-    };
     let media_type = match file.kind.as_str() {
         "image" => MediaType::Image,
         "video" | "gif" => MediaType::Video,
         "voice" => MediaType::Audio,
         _ => MediaType::Document,
     };
-    let up = match client.upload(data, media_type, Default::default()).await {
+    if let Err(reason) = crate::media_sniff::validate_path(&file.kind, &file.mime, std::path::Path::new(&file.path)) {
+        warn!("send {}: {reason}", file.path);
+        notice(ctx, false, "toast.mediaFormatMismatch", &[("what", what), ("reason", &reason)]);
+        fail(reason);
+        return;
+    }
+    let up = match crate::media_upload::upload_file(
+        client,
+        std::path::Path::new(&file.path),
+        &ctx.data_dir.join("media").join("upload"),
+        media_type,
+    )
+    .await
+    {
         Ok(up) => up,
         Err(e) => {
             warn!("upload of {} failed: {e}", file.path);
             notice(ctx, false, "toast.mediaCouldNotBeUploaded", &[("what", what)]);
-            fail(e.to_string());
+            fail(e);
             return;
         }
     };

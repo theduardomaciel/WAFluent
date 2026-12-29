@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Http;
+using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text.Json;
 using Windows.Graphics.Imaging;
+using WhatsAppNative.Helpers;
 
 namespace WhatsAppNative.Services;
 
@@ -77,64 +79,186 @@ public static class Giphy
         {
             if (!item.TryGetProperty("images", out var images)) continue;
             var preview = Str(images, "fixed_width_small", "url") ?? Str(images, "fixed_width", "url");
-            var mp4 = Str(images, "original", "mp4") ?? Str(images, "fixed_width", "mp4");
+            var mp4Rendition = Str(images, "original", "mp4") is null ? "fixed_width" : "original";
+            var mp4 = Str(images, mp4Rendition, "mp4");
             var still = Str(images, "fixed_width_still", "url") ?? Str(images, "original_still", "url");
             if (preview is null || mp4 is null || still is null) continue;
             gifs.Add(new Gif(
                 item.GetProperty("id").GetString() ?? "",
                 item.TryGetProperty("title", out var t) ? t.GetString() ?? "" : "",
                 preview, mp4, still,
-                Int(images, "original", "width"), Int(images, "original", "height")));
+                Int(images, mp4Rendition, "width"), Int(images, mp4Rendition, "height")));
         }
         Cache[cacheKey] = (DateTime.UtcNow, gifs);
         return gifs;
     }
 
-    /// <summary>Downloads the MP4 and makes the JPEG preview (both kept for resending).</summary>
-    public static async Task<(string Mp4, string? Thumb)> DownloadAsync(Gif gif)
+    private const long MaxMp4Bytes = 64L * 1024 * 1024;
+    private const long MaxStillBytes = 16L * 1024 * 1024;
+
+    /// <summary>Streams one response to a unique temporary file, then atomically replaces the destination.</summary>
+    private static async Task DownloadFileAsync(string url, string destination, long limit, CancellationToken cancel)
     {
+        var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancel);
+            response.EnsureSuccessStatusCode();
+            await using var input = await response.Content.ReadAsStreamAsync(cancel);
+            await using (var output = File.Create(temporary))
+            {
+                var buffer = new byte[80 * 1024];
+                long total = 0;
+                while (await input.ReadAsync(buffer.AsMemory(0, buffer.Length), cancel) is { } read && read > 0)
+                {
+                    total += read;
+                    if (total > limit) throw new InvalidDataException($"{url} exceeds the {limit}-byte download limit");
+                    await output.WriteAsync(buffer.AsMemory(0, read), cancel);
+                }
+            }
+            cancel.ThrowIfCancellationRequested();
+            File.Move(temporary, destination, overwrite: true);
+        }
+        finally
+        {
+            DeleteCached(temporary);
+        }
+    }
+
+    /// <summary>Downloads and inspects the MP4, then makes its JPEG preview (both kept for resending).</summary>
+    public static async Task<(string Mp4, string? Thumb, int Width, int Height, int Seconds)> DownloadAsync(
+        Gif gif, CancellationToken cancel = default)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        timeout.CancelAfter(Http.Timeout);
+        var token = timeout.Token;
         Directory.CreateDirectory(Root);
         var safe = string.Concat(gif.Id.Where(char.IsLetterOrDigit));
         var mp4 = Path.Combine(Root, safe + ".mp4");
-        if (!File.Exists(mp4))
-        {
-            var bytes = await Http.GetByteArrayAsync(gif.Mp4);
-            await File.WriteAllBytesAsync(mp4, bytes);
-        }
         var thumb = Path.Combine(Root, safe + ".jpg");
+        // Cache hits are untrusted too: a partial or wrong-rendition file must never be sent with
+        // the search result's dimensions. Invalid MP4s are replaced and inspected again; a failed
+        // replacement throws rather than falling back to the rejected path.
+        var info = Mp4Parser.Parse(mp4);
+        if (!ValidMp4(info))
+        {
+            DeleteCached(mp4);
+            DeleteCached(thumb);
+            await DownloadFileAsync(gif.Mp4, mp4, MaxMp4Bytes, token);
+            info = Mp4Parser.Parse(mp4);
+        }
+        if (!ValidMp4(info))
+        {
+            DeleteCached(mp4);
+            DeleteCached(thumb);
+            throw new InvalidDataException($"GIPHY MP4 failed inspection: {info.Error ?? info.ContainerMime}");
+        }
+        var seconds = info.Seconds > 0 ? (int)Math.Round(info.Seconds) : 0;
+        if (File.Exists(thumb) && !await ValidJpegAsync(thumb, token))
+        {
+            var removed = DeleteCached(thumb);
+            if (!removed && File.Exists(thumb))
+                return (mp4, null, info.Width, info.Height, seconds);   // never return a rejected thumbnail
+        }
         if (!File.Exists(thumb))
         {
+            var still = Path.Combine(Root, safe + "." + Guid.NewGuid().ToString("N") + ".still");
             try
             {
-                var still = await Http.GetByteArrayAsync(gif.Still);
-                await Jpeg(still, thumb);
+                await DownloadFileAsync(gif.Still, still, MaxStillBytes, token);
+                await Jpeg(still, thumb, token);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (Exception)
             {
-                return (mp4, null);   // the bubble fills in once the phone downloads it
+                return (mp4, null, info.Width, info.Height, seconds);   // the phone can fill in the preview
+            }
+            finally
+            {
+                DeleteCached(still);
             }
         }
-        return (mp4, thumb);
+        var thumbReady = File.Exists(thumb) && await ValidJpegAsync(thumb, token);
+        return (mp4, thumbReady ? thumb : null, info.Width, info.Height, seconds);
+    }
+
+    private static async Task<bool> ValidJpegAsync(string path, CancellationToken cancel)
+    {
+        try
+        {
+            cancel.ThrowIfCancellationRequested();
+            using var input = File.OpenRead(path).AsRandomAccessStream();
+            var decoder = await BitmapDecoder.CreateAsync(input);
+            cancel.ThrowIfCancellationRequested();
+            return decoder.PixelWidth > 0 && decoder.PixelHeight > 0 && decoder.FrameCount > 0;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static bool ValidMp4(Mp4Info info)
+    {
+        if (info.Error is not null || info.ContainerMime != "video/mp4" || info.VideoTracks.Count != 1
+            || info.Width <= 0 || info.Height <= 0) return false;
+        var track = info.VideoTracks[0];
+        return !track.Encrypted && track.Codec == Mp4Codec.Avc && track.SingleAvcSampleEntry && track.SampleEntryCount == 1;
+    }
+
+    private static bool DeleteCached(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return true;
+            File.Delete(path);
+            return !File.Exists(path);
+        }
+        catch (Exception e)
+        {
+            AppLog.Write($"could not remove GIPHY cache file {path}", e);
+            return false;
+        }
     }
 
     /// <summary>The first frame of a still (GIF) as a JPEG of at most 100 px, like WhatsApp's previews.</summary>
-    private static async Task Jpeg(byte[] image, string file)
+    private static async Task Jpeg(string image, string file, CancellationToken cancel)
     {
-        using var input = new MemoryStream(image).AsRandomAccessStream();
-        var decoder = await BitmapDecoder.CreateAsync(input);
-        var scale = Math.Min(1, 100.0 / Math.Max(decoder.PixelWidth, decoder.PixelHeight));
-        var transform = new BitmapTransform
+        var temporary = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
         {
-            ScaledWidth = (uint)Math.Max(1, decoder.PixelWidth * scale),
-            ScaledHeight = (uint)Math.Max(1, decoder.PixelHeight * scale),
-            InterpolationMode = BitmapInterpolationMode.Fant,
-        };
-        var pixels = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, transform,
-                                                     ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
-        using var output = File.Create(file).AsRandomAccessStream();
-        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.JpegEncoderId, output);
-        encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, transform.ScaledWidth, transform.ScaledHeight, 96, 96, pixels.DetachPixelData());
-        await encoder.FlushAsync();
+            cancel.ThrowIfCancellationRequested();
+            using var input = File.OpenRead(image).AsRandomAccessStream();
+            var decoder = await BitmapDecoder.CreateAsync(input);
+            var scale = Math.Min(1, 100.0 / Math.Max(decoder.PixelWidth, decoder.PixelHeight));
+            var transform = new BitmapTransform
+            {
+                ScaledWidth = (uint)Math.Max(1, decoder.PixelWidth * scale),
+                ScaledHeight = (uint)Math.Max(1, decoder.PixelHeight * scale),
+                InterpolationMode = BitmapInterpolationMode.Fant,
+            };
+            var pixels = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, transform,
+                                                         ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+            using (var output = File.Create(temporary).AsRandomAccessStream())
+            {
+                var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.JpegEncoderId, output);
+                encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, transform.ScaledWidth, transform.ScaledHeight, 96, 96, pixels.DetachPixelData());
+                await encoder.FlushAsync().AsTask(cancel);
+            }
+            cancel.ThrowIfCancellationRequested();
+            File.Move(temporary, file, overwrite: true);
+        }
+        finally
+        {
+            DeleteCached(temporary);
+        }
     }
 
     private static string? Str(JsonElement images, string rendition, string field) =>

@@ -171,13 +171,13 @@ public sealed partial class MainWindow
         MediaCaptionBox.Text = item.Caption;
         MediaCaptionBox.SelectionStart = item.Caption.Length;
 
-        if (item.Kind is "image" or "gif" && item.Preview is not null)
+        if (item.Kind is "image" or "gif" && !item.IsVideoContent && item.Preview is not null)
         {
             var image = new Image { Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             image.Source = new BitmapImage(new Uri(item.Path));
             MediaComposerStage.Children.Add(image);
         }
-        else if (item.Kind == "video" || item.IsAudio)
+        else if (item.Kind == "video" || item.IsVideoContent || item.IsAudio)
         {
             _stagePlayer = new MediaPlayerElement
             {
@@ -397,6 +397,26 @@ public sealed partial class MainWindow
         _stagePlayer = null;
     }
 
+    /// <summary>Reads video metadata from the shell, then lets verified MP4 track metadata win.</summary>
+    private static async Task<(int Width, int Height, int Seconds)> VideoMetadataAsync(StorageFile file)
+    {
+        var props = await file.Properties.GetVideoPropertiesAsync();
+        var width = (int)props.Width;
+        var height = (int)props.Height;
+        var seconds = (int)Math.Round(props.Duration.TotalSeconds);
+        if (props.Orientation is VideoOrientation.Rotate90 or VideoOrientation.Rotate270) (width, height) = (height, width);
+
+        // tkhd already carries rotation in the parser's oriented dimensions. Shell properties
+        // remain the fallback for AVI/MKV/WebM and for files whose MP4 metadata is corrupt.
+        var parsed = Mp4Parser.Parse(file.Path);
+        if (parsed.Error is null && parsed.VideoTracks.Count > 0)
+        {
+            if (parsed.Width > 0 && parsed.Height > 0) (width, height) = (parsed.Width, parsed.Height);
+            if (parsed.Seconds > 0) seconds = (int)Math.Round(parsed.Seconds);
+        }
+        return (width, height, seconds);
+    }
+
     /// <summary>Size, length and a JPEG preview for pictures and videos; other files as they are.</summary>
     private static async Task<OutgoingFile> PrepareAsync(StorageFile file, bool asDocument)
     {
@@ -406,12 +426,7 @@ public sealed partial class MainWindow
         var isVideo = kind == "video" || (kind == "gif" && MediaCompression.Sniff(file.Path) == "mp4");
 
         int width, height, seconds = 0;
-        if (isVideo)
-        {
-            var props = await file.Properties.GetVideoPropertiesAsync();
-            (width, height, seconds) = ((int)props.Width, (int)props.Height, (int)Math.Round(props.Duration.TotalSeconds));
-            if (props.Orientation is VideoOrientation.Rotate90 or VideoOrientation.Rotate270) (width, height) = (height, width);
-        }
+        if (isVideo) (width, height, seconds) = await VideoMetadataAsync(file);
         else
         {
             using var stream = await file.OpenReadAsync();
@@ -426,7 +441,7 @@ public sealed partial class MainWindow
         var size = (long)(await file.GetBasicPropertiesAsync()).Size;
         return new OutgoingFile
         {
-            Path = file.Path, Kind = kind, Mime = Mime(file), Width = width, Height = height, Seconds = seconds,
+            Path = file.Path, Kind = kind, IsVideoContent = isVideo, Mime = Mime(file), Width = width, Height = height, Seconds = seconds,
             Thumb = thumb, Preview = preview, Size = size,
         };
     }

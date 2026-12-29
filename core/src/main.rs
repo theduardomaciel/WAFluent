@@ -11,6 +11,8 @@ mod call_log;
 mod calls;
 mod channels;
 mod media;
+mod media_sniff;
+mod media_upload;
 mod extract;
 mod favorites;
 mod protocol;
@@ -355,6 +357,7 @@ fn main() {
         eprintln!("cannot create {}: {e}", data_dir.display());
         std::process::exit(1);
     }
+    media_upload::clear_scratch(&data_dir.join("media").join("upload"));
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -1008,11 +1011,15 @@ async fn on_command(ctx: &Ctx, client: &Arc<Client>, cmd: Command) {
             let (ctx, client) = (ctx.clone(), Arc::clone(client));
             let media = actions::Outgoing { path, kind, caption, mime, width, height, seconds, thumb, waveform };
             let id = temp_id.clone();
+            let (start_tx, start_rx) = tokio::sync::oneshot::channel();
             let task = tokio::spawn(async move {
+                // The registration is visible before a fast upload can remove it.
+                let _ = start_rx.await;
                 actions::send_media(&ctx, &client, chat_id, media, temp_id.clone()).await;
                 actions::uploads().remove(&temp_id);
             });
             actions::uploads().insert(id, task.abort_handle());
+            let _ = start_tx.send(());
         }
         Command::CancelSend { temp_id } => {
             if let Some(task) = actions::uploads().remove(&temp_id) {
@@ -1028,9 +1035,9 @@ async fn on_command(ctx: &Ctx, client: &Arc<Client>, cmd: Command) {
             let poll = actions::NewPoll { question, options, multiple, hide_voters, end_time };
             tokio::spawn(async move { actions::send_poll(&ctx, &client, chat_id, poll).await });
         }
-        Command::SendGif { to, path, width, height, thumb } => {
+        Command::SendGif { to, path, width, height, seconds, thumb } => {
             let (ctx, client) = (ctx.clone(), Arc::clone(client));
-            tokio::spawn(async move { actions::send_gif(&ctx, &client, to, path, width, height, thumb).await });
+            tokio::spawn(async move { actions::send_gif(&ctx, &client, to, path, width, height, seconds, thumb).await });
         }
         Command::SendStored { chat_id, message_id, to } => {
             let (ctx, client) = (ctx.clone(), Arc::clone(client));

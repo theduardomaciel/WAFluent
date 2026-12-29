@@ -31,12 +31,14 @@ public static class MediaCompression
     };
 
     /// <summary>A JPEG no bigger than the quality's limit (quality 80 SD, 92 HD); transparency on white.</summary>
-    public static async Task<(string Path, int Width, int Height)> PhotoAsync(string path, bool hd)
+    public static async Task<(string Path, int Width, int Height)> PhotoAsync(string path, bool hd, CancellationToken cancel = default)
     {
+        cancel.ThrowIfCancellationRequested();
         var file = await StorageFile.GetFileFromPathAsync(path);
         Helpers.NativeAudit.Hit("mediacompression.stream");
         using var input = await file.OpenReadAsync();
         var decoder = await BitmapDecoder.CreateAsync(input);
+        cancel.ThrowIfCancellationRequested();
         int width = (int)decoder.OrientedPixelWidth, height = (int)decoder.OrientedPixelHeight;
         var limit = hd ? PhotoHd : PhotoSd;
         var scale = Math.Min(1.0, (double)limit / Math.Max(width, height));
@@ -48,12 +50,14 @@ public static class MediaCompression
         // The bitmap reports its real size after scaling and turning (EXIF orientation).
         using var bitmap = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, transform,
                                                                 ExifOrientationMode.RespectExifOrientation, ColorManagementMode.ColorManageToSRgb);
+        cancel.ThrowIfCancellationRequested();
         var outWidth = (uint)bitmap.PixelWidth;
         var outHeight = (uint)bitmap.PixelHeight;
         var pixels = new byte[outWidth * outHeight * 4];
         bitmap.CopyToBuffer(pixels.AsBuffer());
         for (var i = 0; i < pixels.Length; i += 4)   // premultiplied over white
         {
+            if ((i & 0x3FFFF) == 0) cancel.ThrowIfCancellationRequested();
             var alpha = pixels[i + 3];
             if (alpha == 255) continue;
             var white = (byte)(255 - alpha);
@@ -65,58 +69,149 @@ public static class MediaCompression
 
         Directory.CreateDirectory(Folder);
         var output = Path.Combine(Folder, Guid.NewGuid().ToString("N") + ".jpg");
-        using (var stream = File.Create(output).AsRandomAccessStream())
-        {
-            var options = new BitmapPropertySet { ["ImageQuality"] = new BitmapTypedValue(hd ? 0.92f : 0.8f, Windows.Foundation.PropertyType.Single) };
-            var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.JpegEncoderId, stream, options);
-            encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, outWidth, outHeight, 96, 96, pixels);
-            await encoder.FlushAsync();
-        }
-        return (output, (int)outWidth, (int)outHeight);
-    }
-
-    /// <summary>
-    /// An H.264/AAC MP4 at 480p (SD, ~1.5 Mbit/s) or 720p (HD, ~3.5 Mbit/s), aspect kept.
-    /// Videos already that small go as they are.
-    /// </summary>
-    public static async Task<(string Path, int Width, int Height)> VideoAsync(string path, int width, int height, bool hd, CancellationToken cancel)
-    {
-        var target = hd ? VideoHd : VideoSd;
-        var shortSide = Math.Min(width, height);
-        if (shortSide <= target && Path.GetExtension(path).Equals(".mp4", StringComparison.OrdinalIgnoreCase)) return (path, width, height);
-
-        var scale = shortSide > target ? (double)target / shortSide : 1.0;
-        var outWidth = (uint)(Math.Round(width * scale / 2) * 2);   // encoders want even sizes
-        var outHeight = (uint)(Math.Round(height * scale / 2) * 2);
-        var profile = MediaEncodingProfile.CreateMp4(hd ? VideoEncodingQuality.HD720p : VideoEncodingQuality.Wvga);
-        profile.Video!.Width = outWidth;
-        profile.Video.Height = outHeight;
-        profile.Video.Bitrate = hd ? 3_500_000u : 1_500_000u;
-        profile.Audio!.Bitrate = 128_000;
-
-        Directory.CreateDirectory(Folder);
-        var source = await StorageFile.GetFileFromPathAsync(path);
-        var folder = await StorageFolder.GetFolderFromPathAsync(Folder);
-        var destination = await folder.CreateFileAsync(Guid.NewGuid().ToString("N") + ".mp4");
-        var transcoder = new MediaTranscoder { HardwareAccelerationEnabled = true };
-        var prepared = await transcoder.PrepareFileTranscodeAsync(source, destination, profile);
-        if (!prepared.CanTranscode)
-        {
-            await destination.DeleteAsync();
-            return (path, width, height);
-        }
         try
         {
-            await prepared.TranscodeAsync().AsTask(cancel);
+            using (var stream = File.Create(output).AsRandomAccessStream())
+            {
+                var options = new BitmapPropertySet { ["ImageQuality"] = new BitmapTypedValue(hd ? 0.92f : 0.8f, Windows.Foundation.PropertyType.Single) };
+                var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.JpegEncoderId, stream, options);
+                encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, outWidth, outHeight, 96, 96, pixels);
+                await encoder.FlushAsync().AsTask(cancel);
+            }
+            cancel.ThrowIfCancellationRequested();
+            return (output, (int)outWidth, (int)outHeight);
         }
         catch
         {
-            await destination.DeleteAsync();
+            DeleteOutput(output);
             throw;
         }
-        return (destination.Path, (int)outWidth, (int)outHeight);
     }
-    /// <summary>What a file really is, from its first bytes: "gif", "webp", "mp4" (and MOV), or "".</summary>
+
+    /// <summary>
+    /// Prepares an outgoing video from its actual container and track metadata. Only a verified
+    /// small, single-track, faststart H.264 file passes through; everything else is transcoded or
+    /// fails explicitly. The returned metadata describes the output bytes, never the input path's
+    /// extension or the dimensions the encoder was asked to use.
+    /// </summary>
+    public static async Task<MediaPreparationResult> VideoAsync(
+        string path, int width, int height, int seconds, bool hd, bool requireMp4, CancellationToken cancel)
+    {
+        var decision = MediaDecision.Decide(path, width, height, seconds, hd, requireMp4);
+        if (decision.Action == MediaPreparationAction.Fail) return PreparationFailed(decision.Reason);
+        if (decision.Action == MediaPreparationAction.Passthrough)
+            return new(MediaPreparationOutcome.Passthrough, path, decision.Mime,
+                decision.Width, decision.Height, decision.Seconds, decision.Reason);
+
+        Exception? hardwareFailure = null;
+        try
+        {
+            Directory.CreateDirectory(Folder);
+            var source = await StorageFile.GetFileFromPathAsync(path);
+            var folder = await StorageFolder.GetFolderFromPathAsync(Folder);
+            foreach (var hardware in new[] { true, false })
+            {
+                string? output = null;
+                try
+                {
+                    var destination = await folder.CreateFileAsync(Guid.NewGuid().ToString("N") + ".mp4");
+                    output = destination.Path;
+                    var profile = MediaEncodingProfile.CreateMp4(hd ? VideoEncodingQuality.HD720p : VideoEncodingQuality.Wvga);
+                    profile.Video!.Width = (uint)decision.Width;
+                    profile.Video.Height = (uint)decision.Height;
+                    profile.Video.Bitrate = hd ? 3_500_000u : 1_500_000u;
+                    profile.Audio!.Bitrate = 128_000;
+                    var transcoder = new MediaTranscoder { HardwareAccelerationEnabled = hardware };
+                    var prepared = await transcoder.PrepareFileTranscodeAsync(source, destination, profile);
+                    if (!prepared.CanTranscode)
+                        throw new InvalidOperationException($"can't transcode the video: {prepared.FailureReason}");
+                    await prepared.TranscodeAsync().AsTask(cancel);
+                    var inspected = InspectTranscoded(output, decision.Reason);
+                    if (inspected.Outcome == MediaPreparationOutcome.Failed)
+                        throw new InvalidDataException(inspected.Reason);
+                    return inspected;
+                }
+                catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+                {
+                    DeleteOutput(output);
+                    throw;
+                }
+                catch (Exception e)
+                {
+                    DeleteOutput(output);
+                    if (hardware)
+                    {
+                        hardwareFailure = e;
+                        AppLog.Write($"video {path}: the hardware encoder refused ({decision.Width}x{decision.Height}), trying Windows' own", e);
+                        continue;
+                    }
+                    var reason = $"transcode failed ({e.Message})";
+                    if (hardwareFailure is not null) reason += $"; hardware encoder also failed ({hardwareFailure.Message})";
+                    return PreparationFailed(reason);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception e)
+        {
+            return PreparationFailed($"could not prepare the video: {e.Message}");
+        }
+        return PreparationFailed("no video encoder was available");
+    }
+
+    /// <summary>Checks the bytes a transcoder actually wrote before they can be sent.</summary>
+    private static MediaPreparationResult InspectTranscoded(string path, string reason)
+    {
+        var info = Mp4Parser.Parse(path);
+        if (info.Error is not null) return PreparationFailed($"transcoded output is not a readable MP4 ({info.Error})");
+        if (info.ContainerMime != "video/mp4") return PreparationFailed($"transcoded output has container '{info.ContainerMime}', not video/mp4");
+        if (info.VideoTracks.Count != 1) return PreparationFailed($"transcoded output has {info.VideoTracks.Count} video tracks, expected one");
+        var track = info.VideoTracks[0];
+        if (track.Encrypted || track.Codec != Mp4Codec.Avc || !track.SingleAvcSampleEntry || track.SampleEntryCount != 1)
+            return PreparationFailed($"transcoded output is {track.Codec} ({track.SampleEntry}) with {track.SampleEntryCount} sample entries, not one verified unencrypted H.264 description");
+        if (info.Width <= 0 || info.Height <= 0) return PreparationFailed($"transcoded output has unusable dimensions {info.Width}x{info.Height}");
+        var seconds = info.Seconds > 0 ? (int)Math.Round(info.Seconds) : 0;
+        var duration = info.Seconds > 0 ? "" : "; the output container reports no duration";
+        return new(MediaPreparationOutcome.Transcoded, path, "video/mp4", info.Width, info.Height, seconds,
+            $"{reason}; verified transcoded H.264 MP4 at {info.Width}x{info.Height}{duration}");
+    }
+
+    private static MediaPreparationResult PreparationFailed(string reason) =>
+        new(MediaPreparationOutcome.Failed, "", "", 0, 0, 0, reason);
+
+    private static void DeleteOutput(string? path)
+    {
+        if (path is null) return;
+        try
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+        catch (Exception e)
+        {
+            AppLog.Write($"could not delete failed transcode {path}", e);
+        }
+    }
+
+    /// <summary>Deletes only an app-generated preparation output, never the picked source file.</summary>
+    public static void DeletePreparedOutput(string? path, string sourcePath)
+    {
+        if (path is null || string.Equals(path, sourcePath, StringComparison.OrdinalIgnoreCase)) return;
+        try
+        {
+            var fullPath = Path.GetFullPath(path);
+            var folder = Path.GetFullPath(Folder) + Path.DirectorySeparatorChar;
+            if (fullPath.StartsWith(folder, StringComparison.OrdinalIgnoreCase)) DeleteOutput(fullPath);
+        }
+        catch (Exception e)
+        {
+            AppLog.Write($"could not inspect prepared output path {path}", e);
+        }
+    }
+
+    /// <summary>What a file really is, from its bytes: "gif", "webp", "mp4" (and MOV), or "".</summary>
     public static string Sniff(string path)
     {
         try
@@ -128,6 +223,9 @@ public static class MediaCompression
             if (read >= 12 && head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F'
                 && head[8] == 'W' && head[9] == 'E' && head[10] == 'B' && head[11] == 'P') return "webp";
             if (read >= 8 && head[4] == 'f' && head[5] == 't' && head[6] == 'y' && head[7] == 'p') return "mp4";
+            // QuickTime can omit ftyp and put moov after a large mdat. The bounded whole-file
+            // parser recognizes that container without mistaking payload fourccs for boxes.
+            if (Mp4Parser.Parse(path).LooksLikeMp4) return "mp4";
         }
         catch (Exception)
         {
@@ -138,16 +236,18 @@ public static class MediaCompression
     /// <summary>
     /// A GIF as WhatsApp sends one: a short silent H.264 MP4 (the chat loops it). Frames are
     /// put together the way a GIF viewer does (offsets, transparency, clearing), on white.
-    /// Returns the MP4, its size and length.
+    /// Returns the inspected MP4 outcome, including its actual size, MIME and length.
     /// </summary>
     /// <returns>Null when it has one frame (a still picture: send it as a photo).</returns>
-    public static async Task<(string Path, int Width, int Height, int Seconds)?> GifAsync(string path)
+    public static async Task<MediaPreparationResult?> GifAsync(string path, CancellationToken cancel = default)
     {
+        cancel.ThrowIfCancellationRequested();
         var file = await StorageFile.GetFileFromPathAsync(path);
         Helpers.NativeAudit.Hit("mediacompression.stream");
         using var input = await file.OpenReadAsync();
         // Whatever the file really is (GIF, animated WebP...): Windows picks the decoder.
         var decoder = await BitmapDecoder.CreateAsync(input);
+        cancel.ThrowIfCancellationRequested();
         if (decoder.FrameCount < 2) return null;
         int width = (int)decoder.PixelWidth, height = (int)decoder.PixelHeight;
         try
@@ -169,6 +269,7 @@ public static class MediaCompression
         var frames = new List<(byte[] Pixels, TimeSpan Duration)>();
         for (uint i = 0; i < decoder.FrameCount; i++)
         {
+            cancel.ThrowIfCancellationRequested();
             var frame = await decoder.GetFrameAsync(i);
             int left = 0, top = 0, delay = 10, disposal = 0;
             try
@@ -280,26 +381,49 @@ public static class MediaCompression
         profile.Video.FrameRate.Denominator = 1;
 
         Directory.CreateDirectory(Folder);
-        var output = Path.Combine(Folder, Guid.NewGuid().ToString("N") + ".mp4");
-        // The graphics card's encoder first; Windows' own if that one refuses.
+        Exception? hardwareFailure = null;
+        // The graphics card's encoder first; Windows' own if that one refuses. Each attempt gets
+        // its own file and is inspected before it can succeed or be replaced by the next attempt.
         foreach (var hardware in new[] { true, false })
         {
+            var output = Path.Combine(Folder, Guid.NewGuid().ToString("N") + ".mp4");
             try
             {
+                cancel.ThrowIfCancellationRequested();
                 Rewind();
                 var frameSource = hardware ? source : Recreate();
-                using var stream = File.Create(output).AsRandomAccessStream();
-                var transcoder = new MediaTranscoder { HardwareAccelerationEnabled = hardware };
-                var prepared = await transcoder.PrepareMediaStreamSourceTranscodeAsync(frameSource, stream, profile);
-                if (!prepared.CanTranscode) throw new InvalidOperationException($"can't encode the GIF: {prepared.FailureReason}");
-                await prepared.TranscodeAsync();
-                break;
+                using (var stream = File.Create(output).AsRandomAccessStream())
+                {
+                    var transcoder = new MediaTranscoder { HardwareAccelerationEnabled = hardware };
+                    var prepared = await transcoder.PrepareMediaStreamSourceTranscodeAsync(frameSource, stream, profile);
+                    if (!prepared.CanTranscode) throw new InvalidOperationException($"can't encode the GIF: {prepared.FailureReason}");
+                    await prepared.TranscodeAsync().AsTask(cancel);
+                }
+                cancel.ThrowIfCancellationRequested();
+                var inspected = InspectTranscoded(output, $"GIF {path} transcoded to H.264 MP4");
+                if (inspected.Outcome == MediaPreparationOutcome.Failed)
+                    throw new InvalidDataException(inspected.Reason);
+                return inspected;
             }
-            catch (Exception e) when (hardware)
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested)
             {
-                Helpers.AppLog.Write($"GIF {path}: the hardware encoder refused ({outWidth}x{outHeight}), trying Windows' own", e);
+                DeleteOutput(output);
+                throw;
+            }
+            catch (Exception e)
+            {
+                DeleteOutput(output);
+                if (hardware)
+                {
+                    hardwareFailure = e;
+                    Helpers.AppLog.Write($"GIF {path}: the hardware encoder refused ({outWidth}x{outHeight}), trying Windows' own", e);
+                    continue;
+                }
+                var reason = $"GIF transcode failed ({e.Message})";
+                if (hardwareFailure is not null) reason += $"; hardware encoder also failed ({hardwareFailure.Message})";
+                return PreparationFailed(reason);
             }
         }
-        return (output, outWidth, outHeight, Math.Max(1, (int)Math.Round(at.TotalSeconds)));
+        return PreparationFailed("no GIF encoder was available");
     }
 }

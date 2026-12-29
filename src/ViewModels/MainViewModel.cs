@@ -1418,13 +1418,6 @@ public sealed partial class MainViewModel : Observable
         return true;
     }
 
-    /// <summary>
-    /// A file from the send preview: its bubble shows at once, uploading (ring and ✕), while
-    /// photos and videos are made smaller (standard, or HD when asked and bigger than
-    /// standard); then the core uploads it. <see cref="OnSent"/> makes it a normal sent message.
-    /// </summary>
-    private readonly Dictionary<string, int> _gifSeconds = [];
-
     /// <summary>A reply typed in a notification: sent to that chat (without opening it), which is then read.</summary>
     public void QuickReply(string chatId, string text)
     {
@@ -1516,6 +1509,13 @@ public sealed partial class MainViewModel : Observable
         SyncVisible();
     }
 
+    private readonly Dictionary<string, CancellationTokenSource> _preparationCancellations = [];
+
+    /// <summary>
+    /// A file from the send preview: its bubble shows at once, uploading (ring and ✕), while
+    /// photos and videos are made smaller (standard, or HD when asked and bigger than
+    /// standard); then the core uploads it. <see cref="OnSent"/> makes it a normal sent message.
+    /// </summary>
     public async Task SendFileAsync(OutgoingFile file, bool hd)
     {
         if (_selectedChat is not { } chat) return;
@@ -1531,85 +1531,172 @@ public sealed partial class MainViewModel : Observable
         message.AnimateIn = true;
         Append(chat, message);
         UpdateRuns(chat);
-        var (path, width, height, mime) = (file.Path, file.Width, file.Height, file.Mime);
+        var (path, width, height, mime, seconds) = (file.Path, file.Width, file.Height, file.Mime, file.Seconds);
         var kind = file.Kind;
-        if (_core is not null)
+        var tempId = message.Id;
+        var preparation = new CancellationTokenSource();
+        _preparationCancellations[tempId] = preparation;
+        var finished = false;
+        var keepGenerated = false;
+        string? generatedPath = null;
+
+        void FinishPreparation()
         {
-            try
+            if (finished) return;
+            finished = true;
+            _preparationCancellations.Remove(tempId);
+            preparation.Dispose();
+        }
+
+        void DiscardGenerated()
+        {
+            if (generatedPath is not { } output) return;
+            MediaCompression.DeletePreparedOutput(output, file.Path);
+            generatedPath = null;
+        }
+
+        void FailPreparation(string reason, Exception? error = null)
+        {
+            if (error is null) AppLog.Write($"preparing {file.Path} ({file.Kind}) failed: {reason}");
+            else AppLog.Write($"preparing {file.Path} ({file.Kind}) failed: {reason}", error);
+            message.IsUploading = false;
+            message.Delivery = Delivery.Failed;
+            Notify(false, Helpers.Loc.T("text.mediaCouldntBePrepared", reason));
+            chat.Preview = Format.QuotePreview(message);
+            chat.PreviewSender = "";
+            chat.PreviewGlyph = Format.QuoteGlyph(message);
+            chat.Time = message.Time;
+            chat.LastActivity = DateTime.Now;
+            chat.LastDelivery = message.Delivery;
+            Reorder();
+            SyncVisible();
+        }
+
+        bool Apply(MediaPreparationResult prepared)
+        {
+            if (prepared.Outcome == MediaPreparationOutcome.Failed)
             {
-                if (file.Kind == "image")
+                FailPreparation(prepared.Reason);
+                return false;
+            }
+            (path, width, height, mime, seconds) = (prepared.Path, prepared.Width, prepared.Height, prepared.Mime, prepared.Seconds);
+            if (prepared.Outcome == MediaPreparationOutcome.Transcoded) generatedPath = prepared.Path;
+            message.MediaPath = prepared.Path;
+            return true;
+        }
+
+        try
+        {
+            if (_core is not null)
+            {
+                try
                 {
-                    (path, width, height) = await MediaCompression.PhotoAsync(file.Path, hd);
-                    mime = "image/jpeg";
-                }
-                else if (file.Kind == "gif")
-                {
-                    // Files called .gif are often something else (sites serve WebP or MP4 under that name).
-                    switch (MediaCompression.Sniff(file.Path))
+                    if (file.Kind == "image")
                     {
-                        case "mp4":
-                            (path, width, height) = await MediaCompression.VideoAsync(file.Path, file.Width, file.Height, false, CancellationToken.None);
-                            mime = "video/mp4";
-                            break;
-                        default:
-                            var gif = await MediaCompression.GifAsync(file.Path);
+                        (path, width, height) = await MediaCompression.PhotoAsync(file.Path, hd, preparation.Token);
+                        generatedPath = path;
+                        mime = "image/jpeg";
+                        seconds = 0;
+                        message.MediaPath = path;
+                    }
+                    else if (file.Kind == "gif")
+                    {
+                        // Files called .gif are often something else (sites serve WebP or MP4 under that name).
+                        if (MediaCompression.Sniff(file.Path) == "mp4")
+                        {
+                            // A GIF must become MP4, but it still honors the quality the user picked.
+                            if (!Apply(await MediaCompression.VideoAsync(file.Path, file.Width, file.Height, file.Seconds,
+                                    hd, requireMp4: true, preparation.Token))) return;
+                        }
+                        else
+                        {
+                            var gif = await MediaCompression.GifAsync(file.Path, preparation.Token);
                             if (gif is { } animated)
                             {
-                                int length;
-                                (path, width, height, length) = animated;
-                                mime = "video/mp4";
-                                _gifSeconds[message.Id] = length;
+                                if (!Apply(animated)) return;
                             }
                             else
                             {
                                 // One frame: it's a picture, and goes as one.
-                                (path, width, height) = await MediaCompression.PhotoAsync(file.Path, hd);
+                                (path, width, height) = await MediaCompression.PhotoAsync(file.Path, hd, preparation.Token);
+                                generatedPath = path;
                                 mime = "image/jpeg";
+                                seconds = 0;
                                 kind = "image";
+                                message.MediaPath = path;
                             }
-                            break;
+                        }
                     }
-                }
-                else if (file.Kind == "video")
-                {
-                    (path, width, height) = await MediaCompression.VideoAsync(file.Path, file.Width, file.Height, hd, CancellationToken.None);
-                    if (path != file.Path) mime = "video/mp4";
-                }
-            }
-            catch (Exception e) when (file.Kind != "gif")
-            {
-                AppLog.Write($"compressing {file.Path} ({file.Kind}) failed; sending the original", e);
-                (path, width, height, mime) = (file.Path, file.Width, file.Height, file.Mime);   // send the original rather than nothing
-            }
-            catch (Exception e)
-            {
-                AppLog.Write($"converting GIF {file.Path} failed", e);
-                message.IsUploading = false;   // a GIF that can't be made into a video can't go as a GIF
-                message.Delivery = Delivery.Failed;
-                Notify(false, Helpers.Loc.T("text.thisGifCouldntBeConverted"));
-                return;
-            }
-            if (!chat.Messages.Contains(message)) return;   // cancelled (✕) while it was being made smaller
-            // A GIF's bubble plays the video it became (the .gif itself can't play in the chat).
-            if (kind == "gif" && path != file.Path) message.MediaPath = path;
-        }
-        var seconds = _gifSeconds.Remove(message.Id, out var s) ? s : file.Seconds;
-        _core?.SendMedia(chat.Id, path, kind, file.Caption.Trim(), mime, width, height, seconds, file.Thumb, message.Id);
+                    else if (file.Kind == "video")
+                    {
+                        if (!Apply(await MediaCompression.VideoAsync(file.Path, file.Width, file.Height, file.Seconds,
+                                hd, requireMp4: false, preparation.Token))) return;
+                    }
 
-        chat.Preview = Format.QuotePreview(message);
-        chat.PreviewSender = "";
-        chat.PreviewGlyph = Format.QuoteGlyph(message);
-        chat.Time = message.Time;
-        chat.LastActivity = DateTime.Now;
-        chat.LastDelivery = message.Delivery;
-        Reorder();
-        SyncVisible();
+                    preparation.Token.ThrowIfCancellationRequested();
+                    if (!chat.Messages.Contains(message)) return;   // cancelled (✕) while it was being made smaller
+                    // Rebuild the pending row from the bytes actually being sent. This changes
+                    // one-frame GIFs to images and updates fitted dimensions/duration/IsGif.
+                    var preparedDto = dto with
+                    {
+                        Kind = kind,
+                        Media = new MediaDto(mime, width, height, seconds, null, path),
+                        Thumb = thumb,
+                    };
+                    var fresh = Format.ToMessage(preparedDto, chat.IsGroup);
+                    fresh.Delivery = message.Delivery;
+                    fresh.IsUploading = message.IsUploading;
+                    fresh.AnimateIn = false;
+                    var index = chat.Messages.IndexOf(message);
+                    if (index < 0) return;
+                    chat.Messages[index] = fresh;
+                    message = fresh;
+                    UpdateRuns(chat);
+                }
+                catch (OperationCanceledException) when (preparation.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception e)
+                {
+                    if (preparation.IsCancellationRequested) return;
+                    // Preparation failure is visible and final for this attempt; never send the
+                    // original bytes under a MIME or kind that was not verified.
+                    FailPreparation(e.Message, e);
+                    return;
+                }
+            }
+
+            // From here the row/core owns the prepared file; cancellation of the upload must not
+            // delete a file the core may still be reading.
+            keepGenerated = true;
+            _core?.SendMedia(chat.Id, path, kind, file.Caption.Trim(), mime, width, height, seconds, file.Thumb, message.Id);
+
+            chat.Preview = Format.QuotePreview(message);
+            chat.PreviewSender = "";
+            chat.PreviewGlyph = Format.QuoteGlyph(message);
+            chat.Time = message.Time;
+            chat.LastActivity = DateTime.Now;
+            chat.LastDelivery = message.Delivery;
+            Reorder();
+            SyncVisible();
+        }
+        finally
+        {
+            if (!keepGenerated) DiscardGenerated();
+            FinishPreparation();
+        }
     }
 
     /// <summary>The uploading bubble's ✕: stops the upload and removes the bubble.</summary>
     public void CancelUpload(Message message)
     {
         if (_selectedChat is not { } chat || !message.IsUploading) return;
+        if (_preparationCancellations.Remove(message.Id, out var preparation))
+        {
+            try { preparation.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
         _core?.CancelSend(message.Id);
         chat.Messages.Remove(message);
         RefreshRuns();
@@ -1677,6 +1764,9 @@ public sealed partial class MainViewModel : Observable
     public void RetrySend(Message message)
     {
         if (_core is null || _selectedChat is null || message.Delivery != Delivery.Failed) return;
+        // A media row has no text-only retry: sending its caption would acknowledge the row from
+        // a different DTO kind and drop the attachment. Reattach the file to retry media.
+        if (message.Kind != MessageKind.Text || message.HasMedia) return;
         message.Delivery = Delivery.Pending;
         _core.SendText(_selectedChat.Id, message.Text, message.HasReply ? message.ReplyId : null, message.Id);
     }
@@ -1684,6 +1774,20 @@ public sealed partial class MainViewModel : Observable
     private void OnSent(string chatId, string tempId, MessageDto dto)
     {
         if (Find(chatId, tempId) is not { } message) return;
+        var kindMatches = message.Kind switch
+        {
+            MessageKind.Image => dto.Kind == "image",
+            MessageKind.Video => dto.Kind is "video" or "gif",
+            MessageKind.File => dto.Kind == "document",
+            MessageKind.Voice => dto.Kind is "voice" or "audio",
+            MessageKind.Sticker => dto.Kind == "sticker",
+            _ => true,
+        };
+        if (message.HasMedia && (!kindMatches || dto.Media is null))
+        {
+            AppLog.Write($"ignored send acknowledgement for {tempId}: {dto.Kind} does not match {message.Kind}");
+            return;
+        }
         message.Id = dto.Id;
         message.IsUploading = false;
         if (message.Delivery is Delivery.Pending or Delivery.Failed) message.Delivery = Format.ToDelivery(dto.Status);

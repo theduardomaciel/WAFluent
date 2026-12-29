@@ -708,6 +708,21 @@ public sealed partial class MainWindow
         File.WriteAllLines(Path.Combine(Path.GetTempPath(), "wafluent-contact-binding.txt"), lines);
     }
 
+    /// <summary>
+    /// WAFLUENT_SELFTEST=mp4: runs the pure synthetic ISO-BMFF/parser/decision fixtures without
+    /// a core, a chat, or a WhatsApp mutation. The report goes to %TEMP%\\wafluent-mp4.txt.
+    /// </summary>
+    internal void Mp4Report()
+    {
+        var report = Path.Combine(Path.GetTempPath(), "wafluent-mp4.txt");
+#if DEBUG
+        var result = Mp4InfoTests.Run();
+        File.WriteAllText(report, result.Report + Environment.NewLine + $"{result.Failed} failure(s)");
+#else
+        File.WriteAllText(report, "MP4 fixtures are included in DEBUG builds only.");
+#endif
+    }
+
     /// <summary>The report for the mode the environment asks for, or nothing.</summary>
     internal void StartScrollReportIfAsked()
     {
@@ -729,6 +744,9 @@ public sealed partial class MainWindow
                 break;
             case "contacts":
                 Root.Loaded += (_, _) => ContactBindingReport();
+                break;
+            case "mp4":
+                Root.Loaded += (_, _) => Mp4Report();
                 break;
         }
     }

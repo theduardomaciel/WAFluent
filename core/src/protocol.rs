@@ -646,7 +646,7 @@ pub enum Command {
     SendStored { chat_id: String, message_id: String, to: String },
     /// Upload an MP4 from GIF search and send it as a GIF (GIPHY attribution). `thumb`: a
     /// small JPEG preview file.
-    SendGif { to: String, path: String, width: u32, height: u32, thumb: Option<String> },
+    SendGif { to: String, path: String, width: u32, height: u32, seconds: u32, thumb: Option<String> },
     /// Upload a file and send it: `kind` "image", "video" or "document". `thumb`: a small
     /// JPEG preview file (pictures and videos).
     SendMedia {

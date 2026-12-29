@@ -6,8 +6,10 @@ namespace WhatsAppNative.Models;
 public sealed class OutgoingFile : Observable
 {
     public required string Path { get; init; }
-    /// <summary>"image", "video" or "document".</summary>
+    /// <summary>"image", "video", "gif" or "document": the send intent, not always the bytes' kind.</summary>
     public required string Kind { get; init; }
+    /// <summary>True when the picked bytes are video even if the send intent is a GIF.</summary>
+    public bool IsVideoContent { get; init; }
     public required string Mime { get; init; }
     public int Width { get; init; }
     public int Height { get; init; }
@@ -19,7 +21,7 @@ public sealed class OutgoingFile : Observable
     public long Size { get; init; }
 
     /// <summary>Bigger than standard quality, so HD keeps more (photos over 1600 px, videos over 480p).</summary>
-    public bool SupportsHd => Helpers.MediaCompression.SupportsHd(Kind, Width, Height);
+    public bool SupportsHd => Helpers.MediaCompression.SupportsHd(IsVideoContent ? "video" : Kind, Width, Height);
 
     public string FileName => System.IO.Path.GetFileName(Path);
     public string Extension => System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant();

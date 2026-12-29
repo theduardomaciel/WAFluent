@@ -132,7 +132,9 @@ public sealed partial class MainWindow
 
         if (m.Delivery == Delivery.Failed)
         {
-            menu.Items.Add(Item(Helpers.Loc.T("text.trySendingAgain"), Glyphs.Refresh, () => ViewModel.RetrySend(m)));
+            // Media needs its file and preparation result again; RetrySend is text-only.
+            if (m.Kind == MessageKind.Text && !m.HasMedia)
+                menu.Items.Add(Item(Helpers.Loc.T("text.trySendingAgain"), Glyphs.Refresh, () => ViewModel.RetrySend(m)));
             menu.Items.Add(new MenuFlyoutSeparator());
         }
         else if (m.Delivery != Delivery.Pending && !m.IsDeleted)
