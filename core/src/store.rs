@@ -804,11 +804,13 @@ impl Store {
         db.busy_timeout(std::time::Duration::from_secs(10))?;
         // This app has no deployed users. Version 1 replaced the old single-ID pin table;
         // version 2 replaced the identity cache rather than migrating unversioned names; version
-        // 3 replaces unreleased sticker metadata rather than ALTERing it into the new shape.
+        // 3 replaces unreleased sticker metadata rather than ALTERing it into the new shape;
+        // version 4 replaces channel rows whose preview was a bare, unlocalizable string.
         let version = db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
         let reset_pins = version < 1;
         let reset_identities = version < 2;
         let reset_stickers = version < 3;
+        let reset_channels = version < 4;
         if reset_pins {
             db.execute_batch("DROP TABLE IF EXISTS pins;")?;
         }
@@ -821,6 +823,9 @@ impl Store {
                  DROP TABLE IF EXISTS recent_stickers;
                  DROP TABLE IF EXISTS favorite_stickers;",
             )?;
+        }
+        if reset_channels {
+            db.execute_batch("DROP TABLE IF EXISTS channels;")?;
         }
         db.execute_batch(SCHEMA)?;
         // Columns added later; "duplicate column" once they exist is fine.
@@ -867,8 +872,8 @@ impl Store {
         ] {
             let _ = db.execute(sql, []);
         }
-        if version < 3 {
-            db.pragma_update(None, "user_version", 3)?;
+        if version < 4 {
+            db.pragma_update(None, "user_version", 4)?;
         }
         let store = Self {
             db,
@@ -2124,10 +2129,18 @@ impl Store {
         self.write_recorded("DELETE FROM channels WHERE id = ?1", [id]);
     }
 
+    /// One kept channel changed without replacing the followed list or deleting its neighbours.
+    pub fn update_channel(&self, channel: &crate::protocol::ChannelDto) {
+        self.write_recorded(
+            "UPDATE channels SET data = ?2 WHERE id = ?1",
+            params![channel.id, serde_json::to_string(channel).unwrap_or_default()],
+        );
+    }
+
     pub fn set_channel_muted(&self, id: &str, muted: bool) {
         if let Some(mut channel) = self.channel(id) {
             channel.muted = muted;
-            self.write_recorded("UPDATE channels SET data = ?2 WHERE id = ?1", params![id, serde_json::to_string(&channel).unwrap_or_default()]);
+            self.update_channel(&channel);
         }
     }
 
@@ -2165,6 +2178,15 @@ impl Store {
             .ok()
             .flatten()
             .map(|n| n as u64)
+    }
+
+    /// The channel-specific details kept for a post, when its extras carry them.
+    pub fn post_channel(&self, chat_id: &str, id: &str) -> Option<serde_json::Value> {
+        let data: String = self
+            .db
+            .query_row("SELECT data FROM extras WHERE chat_id = ?1 AND message_id = ?2 AND data != ''", [chat_id, id], |r| r.get(0))
+            .ok()?;
+        serde_json::from_str::<serde_json::Value>(&data).ok()?.get("channel").cloned()
     }
 
     /// Your reaction to a post ("" none), as kept here.
@@ -2460,6 +2482,18 @@ impl Store {
                 },
             )
             .ok()
+    }
+
+    /// The newest channel post as the same structured, mention-normalized line a chat row carries.
+    /// `last_message` excludes system notices, so this projection has no extras notice to attach.
+    pub fn channel_preview(&self, chat_id: &str) -> Option<(i64, PreviewDto)> {
+        let last = self.last_message(chat_id)?;
+        let preview = preview(
+            &last.kind,
+            &plain_mentions(&self.render_mentions(&last.text)),
+            &last.file_name,
+        );
+        Some((last.ts, preview))
     }
 
     /// Store one self-chosen name state. The row-value comparison is the same ordering People
@@ -4860,7 +4894,7 @@ mod tests {
             let version: i64 =
                 s.db.pragma_query_value(None, "user_version", |r| r.get(0))
                     .unwrap();
-            assert_eq!(version, 3);
+            assert_eq!(version, 4);
             s.add_alias(cus, lid);
             s.set_full_name(cus, "New", FullNameSource::AppState, 10);
             assert_eq!(s.person_name(pn, ""), "New");
@@ -4870,7 +4904,7 @@ mod tests {
             let version: i64 =
                 s.db.pragma_query_value(None, "user_version", |r| r.get(0))
                     .unwrap();
-            assert_eq!(version, 3, "reopening must not reset identity again");
+            assert_eq!(version, 4, "reopening must not reset identity again");
             assert_eq!(s.person_name(pn, ""), "New");
             assert_eq!(s.canonical(cus), s.canonical(lid));
             let rows: i64 = s.db.query_row("SELECT COUNT(*) FROM names", [], |r| r.get(0)).unwrap();
@@ -4906,7 +4940,7 @@ mod tests {
             let version: i64 =
                 s.db.pragma_query_value(None, "user_version", |r| r.get(0))
                     .unwrap();
-            assert_eq!(version, 3);
+            assert_eq!(version, 4);
             s.ensure_chat(chat_id, false);
             s.insert_message(chat_id, &message("P1", chat_id, 123));
             assert!(apply_test_pin(&s, chat_id, "P1", "E1", true, Some(604_800), unix_now() * 1000));
@@ -4916,13 +4950,13 @@ mod tests {
             assert_eq!(
                 s.pins(chat_id).len(),
                 1,
-                "version 3 keeps the new pin table"
+                "version 4 keeps the new pin table"
             );
             assert_eq!(pin_row(&s, chat_id, "P1").1, "E1");
             let version: i64 =
                 s.db.pragma_query_value(None, "user_version", |r| r.get(0))
                     .unwrap();
-            assert_eq!(version, 3, "reopening must not reset the table again");
+            assert_eq!(version, 4, "reopening must not reset the table again");
         }
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
@@ -4955,7 +4989,7 @@ mod tests {
             .expect("the old sticker tables");
         }
         {
-            let s = Store::open(&path).expect("the version-3 database");
+            let s = Store::open(&path).expect("the version-4 database");
             for table in ["media", "recent_stickers", "favorite_stickers"] {
                 let rows: i64 =
                     s.db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
@@ -4986,7 +5020,7 @@ mod tests {
             let version: i64 =
                 s.db.pragma_query_value(None, "user_version", |r| r.get(0))
                     .unwrap();
-            assert_eq!(version, 3);
+            assert_eq!(version, 4);
             s.insert_media(
                 FAVORITES,
                 "new",
@@ -5005,10 +5039,81 @@ mod tests {
             let version: i64 =
                 s.db.pragma_query_value(None, "user_version", |r| r.get(0))
                     .unwrap();
-            assert_eq!(version, 3, "reopening does not reset sticker tables again");
+            assert_eq!(version, 4, "reopening does not reset sticker tables again");
             let (media, _) = s.media(FAVORITES, "new").expect("the new row survives");
             assert_eq!(media.url, "https://example.invalid/new");
             assert!(s.flag("recent_stickers_initialized_v2"));
+        }
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn channel_schema_reset_replaces_string_previews_and_happens_once() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "wafluent-channel-schema-{}-{unique}.db",
+            std::process::id()
+        ));
+        let id = "new@newsletter";
+        {
+            let db = rusqlite::Connection::open(&path).expect("the version-3 database");
+            db.execute_batch(
+                "CREATE TABLE channels(id TEXT PRIMARY KEY, data TEXT NOT NULL, seen_ts INTEGER NOT NULL DEFAULT 0, pos INTEGER NOT NULL DEFAULT 0);
+                 INSERT INTO channels(id, data) VALUES('legacy@newsletter',
+                   '{\"id\":\"legacy@newsletter\",\"name\":\"Legacy\",\"description\":\"\",\"followers\":1,\"verified\":false,\"followed\":true,\"muted\":false,\"lastTs\":1,\"preview\":\"Photo\",\"unread\":0}');
+                 PRAGMA user_version = 3;",
+            )
+            .expect("the old string-preview channel row");
+        }
+        {
+            let s = Store::open(&path).expect("the version-4 database");
+            assert!(s.channels().is_empty(), "the old cache is dropped explicitly, not parsed row by row");
+            let version: i64 = s.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+            assert_eq!(version, 4);
+            let channel = crate::protocol::ChannelDto {
+                id: id.into(),
+                name: "New".into(),
+                description: String::new(),
+                followers: 7,
+                verified: false,
+                avatar: None,
+                followed: true,
+                muted: false,
+                last_ts: 20,
+                preview: PreviewDto {
+                    text: "Photo".into(),
+                    kind: "image".into(),
+                    label: true,
+                    notice: None,
+                },
+                unread: 2,
+            };
+            s.set_channels(&[channel]);
+            s.set_channel_muted(id, true);
+            s.set_channel_seen(id, 123);
+        }
+        {
+            let s = Store::open(&path).expect("the reopened database");
+            let version: i64 = s.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+            assert_eq!(version, 4, "reopening does not reset channels again");
+            let rows = s.channels();
+            assert_eq!(rows.len(), 1, "the structured row survives reopen");
+            let channel = &rows[0];
+            assert_eq!(channel.id, id);
+            assert!(channel.muted);
+            assert_eq!(s.channel_seen(id), 123);
+            assert_eq!(
+                (channel.preview.text.as_str(), channel.preview.kind.as_str(), channel.preview.label),
+                ("Photo", "image", true),
+                "the cache preserves what the app needs to localize the label"
+            );
+            let data: String = s.db.query_row("SELECT data FROM channels WHERE id = ?1", [id], |r| r.get(0)).unwrap();
+            assert!(data.contains("\"preview\":{\"text\":\"Photo\",\"kind\":\"image\",\"label\":true}"));
         }
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));

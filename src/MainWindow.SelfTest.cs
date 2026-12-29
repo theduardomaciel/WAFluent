@@ -723,6 +723,21 @@ public sealed partial class MainWindow
 #endif
     }
 
+    /// <summary>
+    /// WAFLUENT_SELFTEST=channel-previews: runs the real channel subtitle formatter against the
+    /// default and pt-BR resources, without a core, a chat, or a WhatsApp mutation.
+    /// </summary>
+    internal void ChannelPreviewReport()
+    {
+        var report = Path.Combine(Path.GetTempPath(), "wafluent-channel-previews.txt");
+#if DEBUG
+        var result = FormatTests.Run();
+        File.WriteAllText(report, result.Report + Environment.NewLine + $"{result.Failed} failure(s)");
+#else
+        File.WriteAllText(report, "Channel preview fixtures are included in DEBUG builds only.");
+#endif
+    }
+
     /// <summary>The report for the mode the environment asks for, or nothing.</summary>
     internal void StartScrollReportIfAsked()
     {
@@ -747,6 +762,9 @@ public sealed partial class MainWindow
                 break;
             case "mp4":
                 Root.Loaded += (_, _) => Mp4Report();
+                break;
+            case "channel-previews":
+                Root.Loaded += (_, _) => ChannelPreviewReport();
                 break;
         }
     }

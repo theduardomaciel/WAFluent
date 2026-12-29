@@ -688,6 +688,9 @@
   <data name="text.followName" xml:space="preserve">
     <value>Seguir {0}</value>
   </data>
+  <data name="text.followers" xml:space="preserve">
+    <value>{0} seguidores</value>
+  </data>
   <data name="text.forMorePrivacyAndStorageAll" xml:space="preserve">
     <value>Para mais privacidade e espaço, todas as novas mensagens desaparecerão desta conversa para todos após o período escolhido. Qualquer pessoa da conversa pode mudar essa configuração.</value>
   </data>
@@ -1164,6 +1167,9 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   </data>
   <data name="text.oneContact" xml:space="preserve">
     <value>1 contato</value>
+  </data>
+  <data name="text.oneFollower" xml:space="preserve">
+    <value>1 seguidor</value>
   </data>
   <data name="text.oneMember" xml:space="preserve">
     <value>1 membro</value>

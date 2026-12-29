@@ -16,6 +16,7 @@ use log::{info, warn};
 use serde_json::{Value, json};
 use whatsapp_rust::NewsletterMessage;
 use whatsapp_rust::prelude::*;
+use whatsapp_rust::wacore::types::message::EditAttribute;
 use whatsapp_rust::wacore::iq::mex_operations::{
     fetch_all_newsletters_metadata as followed, fetch_newsletter_directory_list as directory, fetch_newsletter_directory_search_results as find,
 };
@@ -79,10 +80,7 @@ pub(crate) fn load(ctx: &Ctx, client: &Arc<Client>) {
                     keep(&db, &channel.id, post);
                 }
                 channel.unread = posts.iter().filter(|p| p.timestamp as i64 > seen && p.message.is_some()).count() as u32;
-                if let Some(last) = db.last_message(&channel.id) {
-                    channel.last_ts = last.ts;
-                    channel.preview = store::preview(&last.kind, &last.text, &last.file_name).text;
-                }
+                refresh_preview(&db, &mut channel);
             }
             list.push(channel);
         }
@@ -106,6 +104,35 @@ pub(crate) fn load(ctx: &Ctx, client: &Arc<Client>) {
             Err(e) => warn!("channels: the directory failed: {e:?}"),
         }
     });
+}
+
+/// The line under a channel's name, in the same structured shape an ordinary chat row carries.
+fn refresh_preview(db: &store::Store, channel: &mut ChannelDto) {
+    if let Some((ts, preview)) = db.channel_preview(&channel.id) {
+        channel.last_ts = ts;
+        channel.preview = preview;
+    }
+}
+
+/// A newest-page read also brings its kept row up to date, without replacing the followed list.
+fn refresh_open_channel(db: &store::Store, chat_id: &str) -> Option<ChannelDto> {
+    let mut channel = db.channel(chat_id)?;
+    refresh_preview(db, &mut channel);
+    channel.unread = 0;
+    db.update_channel(&channel);
+    Some(channel)
+}
+
+/// Publish the row refreshed by a newest-page read; `fresh: false` keeps the current suggestions.
+fn publish_open_channel(ctx: &Ctx, chat_id: &str) {
+    let followed = {
+        let db = ctx.db();
+        if refresh_open_channel(&db, chat_id).is_none() {
+            return;
+        }
+        db.channels()
+    };
+    ctx.send(Out::Channels { followed, suggested: Vec::new(), fresh: false });
 }
 
 /// Channels whose name matches (the page's search box).
@@ -206,39 +233,66 @@ fn post_id(post: &NewsletterMessage) -> String {
 }
 
 /// Keeps one post (or brings its text and reaction counts up to date). False: nothing to show in it.
+/// A revocation has no body in v0.9, but its envelope is still a post and becomes a deleted row.
 fn keep(db: &store::Store, chat_id: &str, post: &NewsletterMessage) -> bool {
-    let Some(content) = post.message.as_ref().and_then(extract::content) else { return false };
+    let revoked = post.edit == EditAttribute::AdminRevoke;
+    let content = if revoked { None } else { post.message.as_ref().and_then(extract::content) };
+    if content.is_none() && !revoked {
+        return false;
+    }
     let id = post_id(post);
-    let mut extra = content.extra.clone().unwrap_or_else(|| json!({}));
-    // How often it was forwarded (the server sends the counter as its own node).
-    let forwards = post.forwards_count.unwrap_or(0);
+    let previous = if revoked { db.post_channel(chat_id, &id) } else { None };
+    let mut extra = content.as_ref().and_then(|c| c.extra.clone()).unwrap_or_else(|| json!({}));
+    // A revocation omits its counters; an omitted counter is not zero, so the last known one stays.
+    let forwards = post
+        .forwards_count
+        .or_else(|| previous.as_ref().and_then(|channel| channel["forwards"].as_u64()))
+        .unwrap_or(0);
+    let reactions = if post.reactions.is_empty() {
+        previous
+            .as_ref()
+            .and_then(|channel| channel.get("reactions"))
+            .cloned()
+            .unwrap_or_else(|| json!([]))
+    } else {
+        json!(post.reactions.iter().map(|r| json!([r.code, r.count])).collect::<Vec<_>>())
+    };
     extra["channel"] = json!({
         "serverId": post.server_id,
         "forwards": forwards,
-        "reactions": post.reactions.iter().map(|r| json!([r.code, r.count])).collect::<Vec<_>>(),
+        "reactions": reactions,
     });
     let stored = StoredMessage {
         id: id.clone(),
         from_me: false,
         sender: String::new(),
         push_name: String::new(),
-        ts: post.timestamp as i64,
-        kind: content.kind.to_string(),
-        text: content.text,
-        file_name: content.file_name,
+        ts: (if revoked { post.original_timestamp.unwrap_or(post.timestamp) } else { post.timestamp }) as i64,
+        kind: content.as_ref().map_or("deleted", |c| c.kind).to_string(),
+        text: content.as_ref().map_or_else(String::new, |c| c.text.clone()),
+        file_name: content.as_ref().map_or_else(String::new, |c| c.file_name.clone()),
         status: 0,
     };
     if db.insert_message(chat_id, &stored) {
-        if let Some(media) = &content.media {
-            db.insert_media(chat_id, &id, media);
+        if let Some(content) = &content {
+            if let Some(media) = &content.media {
+                db.insert_media(chat_id, &id, media);
+            }
+            db.insert_extra(chat_id, &id, &content.thumb, Some(&extra));
+        } else {
+            db.insert_extra(chat_id, &id, &[], Some(&extra));
         }
-        db.insert_extra(chat_id, &id, &content.thumb, Some(&extra));
     } else {
-        // Your own reaction isn't in WhatsApp's answer: what's kept stays.
+        // Your own reaction isn't in WhatsApp's answer: what's kept stays, including across revocation.
         if let Some(mine) = db.post_mine(chat_id, &id) {
             extra["channel"]["mine"] = json!(mine);
         }
-        db.update_post(chat_id, &id, &stored.text, &extra);
+        if revoked {
+            db.set_deleted(chat_id, &id);
+            db.insert_extra(chat_id, &id, &[], Some(&extra));
+        } else {
+            db.update_post(chat_id, &id, &stored.text, &extra);
+        }
     }
     true
 }
@@ -284,6 +338,8 @@ pub(crate) fn posts(ctx: &Ctx, client: &Arc<Client>, chat_id: String, older: boo
             ctx.send(Out::OlderMessages { chat_id, messages, complete: fetched.len() < PAGE as usize / 2 });
         } else {
             ctx.send(Out::Messages { chat_id: chat_id.clone(), messages });
+            // This page can be newer than the last list load; older pages never refresh the row.
+            publish_open_channel(&ctx, &chat_id);
             // Reaction counts as they change, while it's open (WhatsApp sends them for a few minutes).
             let _ = client.newsletter().subscribe_live_updates(jid).await;
         }
@@ -401,5 +457,186 @@ pub(crate) fn counts(ctx: &Ctx, chat_id: &str, changes: &[(u64, Vec<(String, u64
     }
     for message in updated {
         ctx.send(Out::MessageUpdated { chat_id: chat_id.to_string(), message });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::PreviewDto;
+    use whatsapp_rust::NewsletterMessageType;
+
+    fn store() -> store::Store {
+        store::Store::open(std::path::Path::new(":memory:")).expect("an in-memory store")
+    }
+
+    fn channel(id: &str) -> ChannelDto {
+        ChannelDto {
+            id: id.into(),
+            name: String::new(),
+            description: String::new(),
+            followers: 0,
+            verified: false,
+            avatar: None,
+            followed: true,
+            muted: false,
+            last_ts: 0,
+            preview: PreviewDto::default(),
+            unread: 0,
+        }
+    }
+
+    fn stored(id: &str, kind: &str, text: &str, file_name: &str, ts: i64) -> StoredMessage {
+        StoredMessage {
+            id: id.into(),
+            from_me: false,
+            sender: String::new(),
+            push_name: String::new(),
+            ts,
+            kind: kind.into(),
+            text: text.into(),
+            file_name: file_name.into(),
+            status: 0,
+        }
+    }
+
+    fn envelope(edit: EditAttribute, server_id: u64) -> NewsletterMessage {
+        NewsletterMessage::builder()
+            .server_id(server_id)
+            .timestamp(200)
+            .message_type(NewsletterMessageType::Text)
+            .edit(edit)
+            .is_sender(false)
+            .original_timestamp(100)
+            .is_wamo_sub(false)
+            .build()
+    }
+
+    #[test]
+    fn a_channel_preview_keeps_the_shared_presentation() {
+        let db = store();
+        let id = "channel@newsletter";
+        let cases = [
+            ("image", "", "", "Photo", true),
+            ("video", "Caption", "", "Caption", false),
+            ("sticker", "", "", "Sticker", true),
+            ("voice", "", "", "Voice message", true),
+            ("document", "", "", "Document", true),
+            ("document", "", "report.pdf", "report.pdf", false),
+            ("deleted", "", "", "This message was deleted", true),
+            ("poll", "Lunch?", "", "Lunch?", false),
+        ];
+        for (index, (kind, text, file_name, expected, label)) in cases.into_iter().enumerate() {
+            let ts = index as i64 + 1;
+            assert!(db.insert_message(id, &stored(&format!("P{index}"), kind, text, file_name, ts)));
+            let mut dto = channel(id);
+            refresh_preview(&db, &mut dto);
+            assert_eq!(dto.last_ts, ts);
+            assert_eq!(
+                (dto.preview.text.as_str(), dto.preview.kind.as_str(), dto.preview.label),
+                (expected, kind, label),
+                "the channel keeps the kind and label semantics for {kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_newest_page_refreshes_one_kept_row_without_replacing_the_list() {
+        let db = store();
+        let id = "channel@newsletter";
+        let other_id = "other@newsletter";
+        let mut first = channel(id);
+        first.unread = 4;
+        let mut other = channel(other_id);
+        other.name = "Other".into();
+        other.unread = 3;
+        db.set_channels(&[first, other]);
+        assert!(db.insert_message(id, &stored("P1", "poll", "Lunch?", "", 10)));
+
+        let updated = refresh_open_channel(&db, id).expect("the kept row is refreshed");
+        assert_eq!(updated.unread, 0);
+        assert_eq!(updated.last_ts, 10);
+        assert_eq!((updated.preview.kind.as_str(), updated.preview.text.as_str()), ("poll", "Lunch?"));
+        let rows = db.channels();
+        assert_eq!(rows.len(), 2, "a single-row update does not delete its neighbours");
+        assert_eq!(rows.iter().find(|row| row.id == other_id).map(|row| row.unread), Some(3));
+        assert_eq!(db.channel(id).map(|row| row.last_ts), Some(10));
+        assert!(refresh_open_channel(&db, "suggested@newsletter").is_none());
+        assert_eq!(db.channels().len(), 2, "a suggested channel is not inserted into the followed cache");
+    }
+
+    #[test]
+    fn a_channel_preview_uses_the_chat_mention_normalization() {
+        let db = store();
+        let id = "channel@newsletter";
+        let jid = "5511999990000@s.whatsapp.net";
+        db.set_full_name(jid, "Alice", store::FullNameSource::AppState, 1);
+        assert!(db.insert_message(id, &stored("P1", "text", "Hi @5511999990000", "", 10)));
+        let (_, preview) = db.channel_preview(id).expect("the channel preview");
+        assert_eq!(preview.text, "Hi @Alice");
+        assert_eq!((preview.kind.as_str(), preview.label), ("text", false));
+    }
+
+    #[test]
+    fn a_revoked_envelope_becomes_a_deleted_post_and_preview() {
+        let db = store();
+        let id = "channel@newsletter";
+        assert!(keep(&db, id, &envelope(EditAttribute::AdminRevoke, 42)));
+        let stored = db.message(id, "post-42").expect("the revoked envelope is kept");
+        assert_eq!((stored.kind.as_str(), stored.text.as_str(), stored.ts), ("deleted", "", 100));
+        assert_eq!(db.oldest_post(id), Some(42), "the envelope still anchors pagination");
+        let mut dto = channel(id);
+        refresh_preview(&db, &mut dto);
+        assert_eq!(dto.last_ts, 100);
+        assert_eq!(
+            (dto.preview.kind.as_str(), dto.preview.label),
+            ("deleted", true),
+            "the app can word the deleted label"
+        );
+    }
+
+    #[test]
+    fn revoking_a_stored_post_removes_its_media_and_keeps_channel_metadata() {
+        let db = store();
+        let chat_id = "channel@newsletter";
+        let id = "post-42";
+        assert!(db.insert_message(chat_id, &stored(id, "image", "caption", "", 100)));
+        db.insert_media(
+            chat_id,
+            id,
+            &extract::Media {
+                media_type: "image",
+                direct_path: "/cdn/post-42".into(),
+                mimetype: "image/jpeg".into(),
+                ..Default::default()
+            },
+        );
+        db.insert_extra(
+            chat_id,
+            id,
+            &[9, 8, 7],
+            Some(&json!({"channel": {"serverId": 42, "forwards": 17, "reactions": [["like", 3]], "mine": "mine"}})),
+        );
+        assert_eq!(db.post_mine(chat_id, id).as_deref(), Some("mine"));
+
+        assert!(keep(&db, chat_id, &envelope(EditAttribute::AdminRevoke, 42)));
+        let stored = db.message(chat_id, id).expect("the deleted row remains");
+        assert_eq!((stored.kind.as_str(), stored.text.as_str(), stored.ts), ("deleted", "", 100));
+        assert!(db.media(chat_id, id).is_none(), "the revoked post's media is removed");
+        let dto = db.to_dto(chat_id, stored);
+        let extra = dto.extra.expect("the channel metadata is rebuilt");
+        assert_eq!(extra["channel"]["serverId"], 42);
+        assert_eq!(extra["channel"]["forwards"], 17, "an omitted revocation counter is not zero");
+        assert_eq!(extra["channel"]["reactions"], json!([["like", 3]]));
+        assert_eq!(extra["channel"]["mine"], "mine");
+        assert_eq!(db.oldest_post(chat_id), Some(42));
+    }
+
+    #[test]
+    fn an_empty_envelope_without_a_revocation_is_still_ignored() {
+        let db = store();
+        let id = "channel@newsletter";
+        assert!(!keep(&db, id, &envelope(EditAttribute::Empty, 42)));
+        assert!(db.message(id, "post-42").is_none());
     }
 }

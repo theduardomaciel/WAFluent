@@ -114,6 +114,15 @@ public static class Format
         _ => Loc.T("text.message"),
     };
 
+    /// <summary>A channel row's second line: its newest post in the app's language, or its followers
+    /// when there is no post to show. Suggested channels always show followers, even if a cached
+    /// projection happens to carry a preview.</summary>
+    public static string ChannelSubtitle(ChannelDto channel)
+    {
+        var line = channel.Followed ? PreviewLine(channel.Preview).ReplaceLineEndings(" ") : "";
+        return line.Length > 0 ? line : FollowersText(channel.Followers);
+    }
+
     /// <summary>
     /// One line of a chat's text export, WhatsApp's way: what the row would say, except that an
     /// attachment names itself in angle brackets ("&lt;Photo&gt; the beach", "&lt;Boarding pass.png&gt;").
@@ -472,6 +481,11 @@ public static class Format
         (false, true) => Loc.T("text.videoCall"),
         _ => Loc.T("text.voiceCall"),
     };
+
+    /// <summary>A channel's audience in the app's language, with the same compact count as its rows.</summary>
+    public static string FollowersText(long followers) => followers == 1
+        ? Loc.T("text.oneFollower")
+        : Loc.T("text.followers", Compact(followers));
 
     /// <summary>"430", "1.2k", "219k", "234.2m": counts the way WhatsApp shortens them.</summary>
     public static string Compact(long n) => n switch

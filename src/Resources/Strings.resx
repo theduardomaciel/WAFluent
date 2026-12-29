@@ -689,6 +689,9 @@
   <data name="text.followName" xml:space="preserve">
     <value>Follow {0}</value>
   </data>
+  <data name="text.followers" xml:space="preserve">
+    <value>{0} followers</value>
+  </data>
   <data name="text.forMorePrivacyAndStorageAll" xml:space="preserve">
     <value>For more privacy and storage, all new messages will disappear from this chat for everyone after the selected duration. Anyone in the chat can change this setting.</value>
   </data>
@@ -1165,6 +1168,9 @@ Calls you make or get on your phone and on this PC show here.</value>
   </data>
   <data name="text.oneContact" xml:space="preserve">
     <value>1 contact</value>
+  </data>
+  <data name="text.oneFollower" xml:space="preserve">
+    <value>1 follower</value>
   </data>
   <data name="text.oneMember" xml:space="preserve">
     <value>1 member</value>

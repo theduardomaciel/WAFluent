@@ -67,10 +67,8 @@ public sealed partial class MainViewModel
         if (!_byId.TryGetValue(channel.Id, out var chat) || !chat.IsChannel) return;
         chat.Name = channel.Name;
         chat.AvatarPath = channel.Avatar;
-        chat.Status = FollowersText(channel.Followers);
+        chat.Status = Format.FollowersText(channel.Followers);
     }
-
-    public static string FollowersText(long followers) => followers == 1 ? "1 follower" : $"{Format.Compact(followers)} followers";
 
     /// <summary>The channel behind an open conversation.</summary>
     public ChannelDto? ChannelOf(Chat? chat) => chat is { IsChannel: true } ? _channelInfo.GetValueOrDefault(chat.Id) : null;
@@ -85,13 +83,13 @@ public sealed partial class MainViewModel
         if (Channels.Count == 0 && SuggestedChannels.Count == 0)
         {
             SetChannels((ChannelDto[])[new ChannelDto("sample-1@newsletter", "City News", "", 219_000, false, null, true, false, DateTimeOffset.Now.AddHours(-20).ToUnixTimeSeconds(),
-                                        "Heavy rain expected tonight", 2)]);
+                                        new PreviewDto("Heavy rain expected tonight", "text", false), 2)]);
             SuggestedChannels =
             (ChannelDto[])[
-                new ChannelDto("sample-2@newsletter", "Space Daily", "", 171_000, false, null, false, false, 0, "", 0),
-                new ChannelDto("sample-3@newsletter", "Design Weekly", "", 172_000, true, null, false, false, 0, "", 0),
-                new ChannelDto("sample-4@newsletter", "WhatsApp", "", 234_200_000, true, null, false, false, 0, "", 0),
-                new ChannelDto("sample-5@newsletter", "Recipe Corner", "", 119_000, false, null, false, false, 0, "", 0),
+                new ChannelDto("sample-2@newsletter", "Space Daily", "", 171_000, false, null, false, false, 0, new PreviewDto("", "", false), 0),
+                new ChannelDto("sample-3@newsletter", "Design Weekly", "", 172_000, true, null, false, false, 0, new PreviewDto("", "", false), 0),
+                new ChannelDto("sample-4@newsletter", "WhatsApp", "", 234_200_000, true, null, false, false, 0, new PreviewDto("", "", false), 0),
+                new ChannelDto("sample-5@newsletter", "Recipe Corner", "", 119_000, false, null, false, false, 0, new PreviewDto("", "", false), 0),
             ];
             foreach (var channel in Channels.Concat(SuggestedChannels)) _channelInfo[channel.Id] = channel;
         }
@@ -152,7 +150,7 @@ public sealed partial class MainViewModel
         _channelInfo[channel.Id] = _channelInfo.GetValueOrDefault(channel.Id) ?? channel;
         if (!_byId.TryGetValue(channel.Id, out var chat))
         {
-            chat = new Chat { Id = channel.Id, IsChannel = true, Name = channel.Name, AvatarPath = channel.Avatar, Status = FollowersText(channel.Followers) };
+            chat = new Chat { Id = channel.Id, IsChannel = true, Name = channel.Name, AvatarPath = channel.Avatar, Status = Format.FollowersText(channel.Followers) };
             _byId[channel.Id] = chat;
         }
         if (_core is not null)
