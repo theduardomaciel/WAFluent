@@ -85,13 +85,13 @@ public sealed partial class MainViewModel
         if (Channels.Count == 0 && SuggestedChannels.Count == 0)
         {
             SetChannels([new ChannelDto("sample-1@newsletter", "City News", "", 219_000, false, null, true, false, DateTimeOffset.Now.AddHours(-20).ToUnixTimeSeconds(),
-                                        "Heavy rain expected tonight", 2)]);
+                                        new PreviewDto("Heavy rain expected tonight", "text", false), 2)]);
             SuggestedChannels =
             [
-                new ChannelDto("sample-2@newsletter", "Space Daily", "", 171_000, false, null, false, false, 0, "", 0),
-                new ChannelDto("sample-3@newsletter", "Design Weekly", "", 172_000, true, null, false, false, 0, "", 0),
-                new ChannelDto("sample-4@newsletter", "WhatsApp", "", 234_200_000, true, null, false, false, 0, "", 0),
-                new ChannelDto("sample-5@newsletter", "Recipe Corner", "", 119_000, false, null, false, false, 0, "", 0),
+                new ChannelDto("sample-2@newsletter", "Space Daily", "", 171_000, false, null, false, false, 0, new PreviewDto("", "", true), 0),
+                new ChannelDto("sample-3@newsletter", "Design Weekly", "", 172_000, true, null, false, false, 0, new PreviewDto("", "", true), 0),
+                new ChannelDto("sample-4@newsletter", "WhatsApp", "", 234_200_000, true, null, false, false, 0, new PreviewDto("", "", true), 0),
+                new ChannelDto("sample-5@newsletter", "Recipe Corner", "", 119_000, false, null, false, false, 0, new PreviewDto("", "", true), 0),
             ];
             foreach (var channel in Channels.Concat(SuggestedChannels)) _channelInfo[channel.Id] = channel;
         }

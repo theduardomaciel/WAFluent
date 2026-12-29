@@ -346,7 +346,9 @@ public sealed partial class MainWindow
         name.Children.Add(new TextBlock { Text = channel.Name, FontSize = 15, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = channel.Followed ? 190 : 150 });
         if (channel.Verified)
             name.Children.Add(new FontIcon { Glyph = VerifiedGlyph, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x1D, 0x9B, 0xF0)) });
-        var detail = channel.Followed && channel.Preview.Length > 0 ? channel.Preview.ReplaceLineEndings(" ") : ViewModels.MainViewModel.FollowersText(channel.Followers);
+        // The newest post's line: a label ("Photo", "Sticker") is the app's to word, as in a chat row.
+        var line = Helpers.Format.PreviewLine(channel.Preview);
+        var detail = channel.Followed && line.Length > 0 ? line.ReplaceLineEndings(" ") : ViewModels.MainViewModel.FollowersText(channel.Followers);
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 3 };
         text.Children.Add(name);
         text.Children.Add(new TextBlock { Text = detail, FontSize = 13, MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Themed.Brush("TextFillColorSecondaryBrush") });

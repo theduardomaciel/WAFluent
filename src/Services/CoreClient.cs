@@ -56,7 +56,7 @@ public sealed record StatusDto(string Author, string Name, string? Avatar, bool 
 
 /// <summary>A channel: followed or one to follow; the newest post's time and line, and how many are new.</summary>
 public sealed record ChannelDto(string Id, string Name, string Description, long Followers, bool Verified, string? Avatar, bool Followed,
-                                bool Muted, long LastTs, string Preview, int Unread);
+                                bool Muted, long LastTs, PreviewDto Preview, int Unread);
 
 public sealed record StarredDto(string ChatId, string ChatName, MessageDto Message);
 

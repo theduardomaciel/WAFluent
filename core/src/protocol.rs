@@ -227,7 +227,7 @@ pub struct PhoneDto {
 /// pin's banner reads — and what it takes to say it in the user's language, which is the app's to
 /// know: the kind it is (so a label can be worded there), whether the line *is* such a label, and,
 /// when the message is a notice, which sentence it is and who is in it.
-#[derive(Serialize, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewDto {
     /// The sender's words when they have any, else a label ("Photo"), else "".
@@ -237,7 +237,7 @@ pub struct PreviewDto {
     /// `text` is a label and not the sender's words: the app words it.
     pub label: bool,
     /// A notice: the sentence it is and the names in it, for the app to word.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub notice: Option<serde_json::Value>,
 }
 
@@ -309,9 +309,10 @@ pub struct ChannelDto {
     pub followed: bool,
     /// Muted (kept on this PC): its new posts aren't counted.
     pub muted: bool,
-    /// The newest post: when, and a line of it.
+    /// The newest post: when, and a line of it — the same shape a chat row's line comes in, since
+    /// that line is often a label ("Photo", "Sticker") and a label is the app's to word.
     pub last_ts: i64,
-    pub preview: String,
+    pub preview: PreviewDto,
     /// Posts since you last opened it.
     pub unread: u32,
 }
