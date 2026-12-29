@@ -171,6 +171,18 @@ public sealed partial class MainViewModel
 
     private void Notify(bool ok, string text) => Toast?.Invoke(ok, text);
 
+    /// <summary>
+    /// A toast from the core. It names the sentence and hands over what goes in it (Format.
+    /// NoticeSentence), so the words are the app's and the language is the one it runs in. A key
+    /// this build has no words for says nothing when it reports success and something general when
+    /// it reports a failure: a vague sentence is better than a silent one.
+    /// </summary>
+    private void NotifyFromCore(bool ok, string key, IReadOnlyDictionary<string, string>? args)
+    {
+        if (Helpers.Format.NoticeSentence(key, args) is { } sentence) Toast?.Invoke(ok, sentence);
+        else if (!ok) Toast?.Invoke(false, Helpers.Loc.T("text.somethingWentWrong"));
+    }
+
     private void HookActions(CoreClient core)
     {
         core.MessageUpdated += (chatId, dto) =>
@@ -202,7 +214,7 @@ public sealed partial class MainViewModel
                 Starred.Add(new StarredItem { ChatId = item.ChatId, ChatName = item.ChatName, Message = Format.ToMessage(item.Message, isGroup: false) });
             Raise(nameof(HasStarred));
         };
-        core.Notice += Notify;
+        core.Notice += NotifyFromCore;
         core.Typing += OnTyping;
         core.Presence += (chatId, online, lastSeen) =>
         {

@@ -235,7 +235,7 @@ pub(crate) fn create_link(ctx: &Ctx, client: &Arc<Client>, video: bool) {
             }
             Err(e) => {
                 warn!("call link: {e}");
-                ctx.send(Out::Notice { ok: false, text: "Couldn't create a call link. Try again in a moment.".into() });
+                crate::toast(&ctx, false, "toast.callLinkFailed", &[]);
             }
         }
     });

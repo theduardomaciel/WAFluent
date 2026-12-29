@@ -556,6 +556,15 @@ fn spawn_expiry(ctx: Ctx) {
     });
 }
 
+/// A toast: `key` names the sentence (the app holds the words, in the language it runs in) and
+/// `args` fills its named holes — `{name}`, `{count}` — with words the app can say as they are,
+/// or with a token it knows a word for (`{action: "chat.archive"}`, `{what: "video"}`).
+pub(crate) fn toast(ctx: &Ctx, ok: bool, key: &'static str, args: &[(&str, &str)]) {
+    let named: std::collections::HashMap<String, String> =
+        args.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect();
+    ctx.send(Out::Notice { ok, key, args: (!named.is_empty()).then_some(named) });
+}
+
 /// A notice in the middle of a chat, shown at once: which sentence it is and who it names. It has
 /// no text of its own — the app says it in the language it runs in.
 pub(crate) fn add_notice(ctx: &Ctx, chat_id: &str, notice: serde_json::Value, ts: i64) {
@@ -2656,7 +2665,7 @@ async fn vote_poll(ctx: &Ctx, client: &Arc<Client>, chat_id: String, poll_id: St
     info!("voting {options:?} on {chat_id}/{poll_id}");
     let Some((secret, creator, _)) = poll_meta(ctx, &chat_id, &poll_id) else {
         warn!("no key for poll {chat_id}/{poll_id}");
-        ctx.send(Out::Notice { ok: false, text: "This poll can't be voted on from this PC: its key never reached it.".into() });
+        toast(ctx, false, "toast.pollKeyMissing", &[]);
         return;
     };
     let Some(creator) = poll_creator(client, &chat_id, &creator) else { return };
@@ -2667,7 +2676,7 @@ async fn vote_poll(ctx: &Ctx, client: &Arc<Client>, chat_id: String, poll_id: St
         Ok(()) => info!("vote on {chat_id}/{poll_id} sent"),
         Err(e) => {
             warn!("vote on {chat_id}/{poll_id} failed: {e}");
-            ctx.send(Out::Notice { ok: false, text: "Couldn't send your vote.".into() });
+            toast(ctx, false, "toast.voteCouldNotBeSent", &[]);
         }
     }
 }
@@ -2776,7 +2785,7 @@ async fn open_number(ctx: &Ctx, client: &Arc<Client>, phone: &str) {
 async fn resolve_number(ctx: &Ctx, client: &Arc<Client>, phone: &str) -> Option<String> {
     let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
     if digits.len() < 6 {
-        ctx.send(Out::Notice { ok: false, text: format!("{phone} isn't a phone number.") });
+        toast(ctx, false, "toast.notAPhoneNumber", &[("phone", &phone)]);
         return None;
     }
     let pn = format!("{digits}@s.whatsapp.net");
@@ -2791,12 +2800,12 @@ async fn resolve_number(ctx: &Ctx, client: &Arc<Client>, phone: &str) -> Option<
         Ok(results) => results.into_iter().find(|r| r.is_registered),
         Err(e) => {
             warn!("is_on_whatsapp {digits} failed: {e}");
-            ctx.send(Out::Notice { ok: false, text: "Couldn't check that number. Try again in a moment.".into() });
+            toast(ctx, false, "toast.numberCheckFailed", &[]);
             return None;
         }
     };
     let Some(found) = found else {
-        ctx.send(Out::Notice { ok: false, text: format!("{phone} isn't on WhatsApp.") });
+        toast(ctx, false, "toast.notOnWhatsApp", &[("phone", &phone)]);
         return None;
     };
     let chat_id = {

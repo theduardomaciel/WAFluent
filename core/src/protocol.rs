@@ -153,8 +153,15 @@ pub enum Event {
     ChannelChanged { chat_id: String },
     /// A chat's whole history, for the app to write out as text.
     ExportLines { chat_id: String, lines: Vec<ExportLineDto> },
-    /// Something you asked for worked (`ok`) or didn't; `text` is for a toast.
-    Notice { ok: bool, text: String },
+    /// A toast for the app to show (a failure, or a success worth saying). `key` names the
+    /// sentence — the app words it in the language it runs in — and `args` fills the holes in it,
+    /// so no English leaves the core.
+    Notice {
+        ok: bool,
+        key: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        args: Option<std::collections::HashMap<String, String>>,
+    },
     /// Your messages were delivered to / read by the other side. Status: 2 delivered, 3 read.
     Receipt { chat_id: String, message_ids: Vec<String>, status: u8 },
     /// Someone's own receipt for these messages was recorded (a group member read it, even

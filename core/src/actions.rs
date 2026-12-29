@@ -12,8 +12,9 @@ use crate::protocol::Event as Out;
 use crate::store::{self, StoredMessage};
 use crate::{Ctx, extract, mark_unread, send_chat, send_message_update};
 
-fn notice(ctx: &Ctx, ok: bool, text: impl Into<String>) {
-    ctx.send(Out::Notice { ok, text: text.into() });
+/// A toast in the app's words: `key` names the sentence and `args` fills its named holes.
+fn notice(ctx: &Ctx, ok: bool, key: &'static str, args: &[(&str, &str)]) {
+    crate::toast(ctx, ok, key, args);
 }
 
 fn is_group(chat_id: &str) -> bool {
@@ -85,7 +86,7 @@ pub async fn chat_action(ctx: &Ctx, client: &Arc<Client>, chat_id: String, actio
     };
     if let Err(e) = result {
         warn!("{action} {chat_id} failed: {e}");
-        notice(ctx, false, format!("Couldn't {} this chat. Try again.", verb(&action)));
+        notice(ctx, false, "toast.couldNotChatAction", &[("action", verb(&action))]);
         send_chat(ctx, &chat_id);   // put the list back as it was
         return;
     }
@@ -154,24 +155,27 @@ pub async fn set_ephemeral(ctx: &Ctx, client: &Arc<Client>, chat_id: String, sec
         Ok(()) => crate::ephemeral_changed(ctx, &chat_id, seconds, "You", store::unix_now()),
         Err(e) => {
             warn!("disappearing messages for {chat_id} failed: {e}");
-            notice(ctx, false, "Couldn't change disappearing messages. Try again.");
+            notice(ctx, false, "toast.couldNotChangeDisappearing", &[]);
             send_chat(ctx, &chat_id);   // the panel goes back to what it was
         }
     }
 }
 
+/// The action a chat one asked for failed at, as the app knows it: `verb.chat.<this>`. The verb
+/// carries its own object there, since "unmute this chat" and "unmute this channel" are not the
+/// same word in every language.
 fn verb(action: &str) -> &'static str {
     match action {
-        "archive" => "archive",
-        "unarchive" => "unarchive",
-        "mute" => "mute",
-        "unmute" => "unmute",
-        "markRead" | "markUnread" => "mark",
-        "clear" => "clear",
-        "delete" => "delete",
-        "block" => "block",
-        "unblock" => "unblock",
-        _ => "change",
+        "archive" => "chat.archive",
+        "unarchive" => "chat.unarchive",
+        "mute" => "chat.mute",
+        "unmute" => "chat.unmute",
+        "markRead" | "markUnread" => "chat.mark",
+        "clear" => "chat.clear",
+        "delete" => "chat.delete",
+        "block" => "chat.block",
+        "unblock" => "chat.unblock",
+        _ => "chat.change",
     }
 }
 
@@ -197,7 +201,7 @@ pub async fn create_group(ctx: &Ctx, client: &Arc<Client>, subject: String, memb
             .collect()
     };
     if subject.is_empty() || participants.is_empty() {
-        notice(ctx, false, "A group needs a name and at least one member.");
+        notice(ctx, false, "toast.groupNeedsNameAndMember", &[]);
         return;
     }
     let options: GroupCreateOptions = GroupCreateOptions::builder().subject(subject.clone()).participants(participants).build();
@@ -224,7 +228,7 @@ pub async fn create_group(ctx: &Ctx, client: &Arc<Client>, subject: String, memb
         }
         Err(e) => {
             warn!("creating group {subject} failed: {e}");
-            notice(ctx, false, "Couldn't create the group. Try again.");
+            notice(ctx, false, "toast.couldNotCreateGroup", &[]);
         }
     }
 }
@@ -251,7 +255,7 @@ pub async fn set_group_subject(ctx: &Ctx, client: &Arc<Client>, chat_id: String,
         }
         Err(e) => {
             warn!("renaming {chat_id} failed: {e}");
-            notice(ctx, false, "Couldn't change the group name. Only admins may be allowed to.");
+            notice(ctx, false, "toast.couldNotChangeGroupName", &[]);
         }
     }
     send_chat(ctx, &chat_id);   // the new name, or the old one back
@@ -276,7 +280,7 @@ pub async fn set_group_description(ctx: &Ctx, client: &Arc<Client>, chat_id: Str
         ),
         Err(e) => {
             warn!("description of {chat_id} failed: {e}");
-            notice(ctx, false, "Couldn't change the group description. Only admins may be allowed to.");
+            notice(ctx, false, "toast.couldNotChangeGroupDescription", &[]);
         }
     }
     crate::refresh_group(ctx, client, chat_id).await;
@@ -285,7 +289,7 @@ pub async fn set_group_description(ctx: &Ctx, client: &Arc<Client>, chat_id: Str
 pub async fn set_group_picture(ctx: &Ctx, client: &Arc<Client>, chat_id: String, path: String) {
     let Ok(jid) = chat_id.parse::<Jid>() else { return };
     let Ok(image) = std::fs::read(&path) else {
-        notice(ctx, false, "That picture couldn't be read.");
+        notice(ctx, false, "toast.pictureCouldNotBeRead", &[]);
         return;
     };
     match client.groups().set_profile_picture(jid, image).await {
@@ -301,7 +305,7 @@ pub async fn set_group_picture(ctx: &Ctx, client: &Arc<Client>, chat_id: String,
         }
         Err(e) => {
             warn!("picture of {chat_id} failed: {e}");
-            notice(ctx, false, "Couldn't change the group picture. Only admins may be allowed to.");
+            notice(ctx, false, "toast.couldNotChangeGroupPicture", &[]);
         }
     }
 }
@@ -324,7 +328,7 @@ pub async fn add_group_members(ctx: &Ctx, client: &Arc<Client>, chat_id: String,
         ),
         Err(e) => {
             warn!("adding to {chat_id} failed: {e}");
-            notice(ctx, false, "Couldn't add them to the group. Only admins may be allowed to.");
+            notice(ctx, false, "toast.couldNotAddMembers", &[]);
         }
     }
     crate::refresh_group(ctx, client, chat_id).await;
@@ -333,7 +337,7 @@ pub async fn add_group_members(ctx: &Ctx, client: &Arc<Client>, chat_id: String,
 pub async fn save_contact(ctx: &Ctx, client: &Arc<Client>, chat_id: String, first: String, last: String, sync_to_phone: bool) {
     let full = format!("{} {}", first.trim(), last.trim()).trim().to_string();
     let Some(pn) = ctx.db().phone_jid(&chat_id).and_then(|j| j.parse::<Jid>().ok()) else {
-        notice(ctx, false, "This contact's phone number isn't known yet.");
+        notice(ctx, false, "toast.contactNumberUnknown", &[]);
         return;
     };
     let first = (!first.trim().is_empty()).then(|| first.trim().to_string());
@@ -345,11 +349,11 @@ pub async fn save_contact(ctx: &Ctx, client: &Arc<Client>, chat_id: String, firs
                 db.set_full_name(&pn.to_string(), &full);
             }
             send_chat(ctx, &chat_id);
-            notice(ctx, true, format!("Saved {full} to your contacts"));
+            notice(ctx, true, "toast.savedContact", &[("name", &full)]);
         }
         Err(e) => {
             warn!("save contact {chat_id} failed: {e}");
-            notice(ctx, false, "Couldn't save the contact. Try again.");
+            notice(ctx, false, "toast.couldNotSaveContact", &[]);
         }
     }
 }
@@ -366,7 +370,7 @@ pub async fn forward(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_i
             && let Err(e) = crate::media::fetch_now(ctx, client, &chat_id, &message_id).await
         {
             warn!("favourite sticker {message_id}: {e}");
-            notice(ctx, false, "This sticker couldn't be downloaded.");
+            notice(ctx, false, "toast.stickerCouldNotBeDownloaded", &[]);
             return;
         }
         StoredMessage {
@@ -392,7 +396,7 @@ pub async fn forward(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_i
     let animated = ctx.db().animated(&chat_id, &message_id)
         || media.as_ref().is_some_and(|(_, path)| extract::animated_file(path));
     let Some(message) = extract::forwarded(&m.kind, &m.text, &m.file_name, media.as_ref().map(|(x, _)| x), score, animated) else {
-        notice(ctx, false, "This message can't be forwarded yet.");
+        notice(ctx, false, "toast.messageNotForwardableYet", &[]);
         return;
     };
 
@@ -434,9 +438,15 @@ pub async fn forward(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_i
         }
     }
     match sent {
-        0 => notice(ctx, false, "Couldn't forward the message."),
-        n if n == to.len() => notice(ctx, true, if n == 1 { "Forwarded".to_string() } else { format!("Forwarded to {n} chats") }),
-        n => notice(ctx, false, format!("Forwarded to {n} of {} chats", to.len())),
+        0 => notice(ctx, false, "toast.couldNotForward", &[]),
+        n if n == to.len() => {
+            if n == 1 {
+                notice(ctx, true, "toast.forwarded", &[]);
+            } else {
+                notice(ctx, true, "toast.forwardedToChats", &[("count", &n.to_string())]);
+            }
+        }
+        n => notice(ctx, false, "toast.forwardedToSomeChats", &[("count", &n.to_string()), ("total", &to.len().to_string())]),
     }
 }
 
@@ -471,7 +481,7 @@ pub async fn pin_message(ctx: &Ctx, client: &Arc<Client>, chat_id: String, messa
         }
         Err(e) => {
             warn!("pin in {chat_id} failed: {e}");
-            notice(ctx, false, format!("Couldn't {} the message.", if pin { "pin" } else { "unpin" }));
+            notice(ctx, false, "toast.couldNotPinMessage", &[("action", if pin { "message.pin" } else { "message.unpin" })]);
         }
     }
 }
@@ -492,7 +502,7 @@ pub async fn star_message(ctx: &Ctx, client: &Arc<Client>, chat_id: String, mess
         }
         Err(e) => {
             warn!("star in {chat_id} failed: {e}");
-            notice(ctx, false, "Couldn't update the star.");
+            notice(ctx, false, "toast.couldNotUpdateStar", &[]);
         }
     }
     send_message_update(ctx, &chat_id, &message_id);   // confirms, or puts the old state back
@@ -509,7 +519,7 @@ pub async fn delete_message(ctx: &Ctx, client: &Arc<Client>, chat_id: String, me
             }
             Err(e) => {
                 warn!("revoke in {chat_id} failed: {e}");
-                notice(ctx, false, "Couldn't delete the message for everyone.");
+                notice(ctx, false, "toast.couldNotDeleteForEveryone", &[]);
             }
         }
         return;
@@ -524,7 +534,7 @@ pub async fn delete_message(ctx: &Ctx, client: &Arc<Client>, chat_id: String, me
         }
         Err(e) => {
             warn!("delete for me in {chat_id} failed: {e}");
-            notice(ctx, false, "Couldn't delete the message.");
+            notice(ctx, false, "toast.couldNotDelete", &[]);
         }
     }
 }
@@ -542,10 +552,10 @@ pub async fn report_contact(ctx: &Ctx, client: &Arc<Client>, chat_id: String) {
         ..Default::default()
     };
     match client.send_spam_report(request).await {
-        Ok(_) => notice(ctx, true, "Reported to WhatsApp"),
+        Ok(_) => notice(ctx, true, "toast.reported", &[]),
         Err(e) => {
             warn!("report contact {chat_id} failed: {e}");
-            notice(ctx, false, "Couldn't send the report.");
+            notice(ctx, false, "toast.couldNotReport", &[]);
         }
     }
 }
@@ -565,10 +575,10 @@ pub async fn report(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_id
         ..Default::default()
     };
     match client.send_spam_report(request).await {
-        Ok(_) => notice(ctx, true, "Reported to WhatsApp"),
+        Ok(_) => notice(ctx, true, "toast.reported", &[]),
         Err(e) => {
             warn!("report in {chat_id} failed: {e}");
-            notice(ctx, false, "Couldn't send the report.");
+            notice(ctx, false, "toast.couldNotReport", &[]);
         }
     }
 }
@@ -583,7 +593,7 @@ pub async fn send_gif(ctx: &Ctx, client: &Arc<Client>, to: String, path: String,
         Ok(data) => data,
         Err(e) => {
             warn!("gif {path}: {e}");
-            notice(ctx, false, "The GIF couldn't be read.");
+            notice(ctx, false, "toast.gifCouldNotBeRead", &[]);
             return;
         }
     };
@@ -592,7 +602,7 @@ pub async fn send_gif(ctx: &Ctx, client: &Arc<Client>, to: String, path: String,
         Ok(up) => up,
         Err(e) => {
             warn!("gif upload failed: {e}");
-            notice(ctx, false, "The GIF couldn't be uploaded.");
+            notice(ctx, false, "toast.gifCouldNotBeUploaded", &[]);
             return;
         }
     };
@@ -633,7 +643,7 @@ pub async fn send_gif(ctx: &Ctx, client: &Arc<Client>, to: String, path: String,
         Ok(sent) => sent,
         Err(e) => {
             warn!("gif to {to} failed: {e}");
-            notice(ctx, false, "The GIF couldn't be sent.");
+            notice(ctx, false, "toast.gifCouldNotBeSent", &[]);
             return;
         }
     };
@@ -693,15 +703,15 @@ pub async fn send_media(ctx: &Ctx, client: &Arc<Client>, chat_id: String, file: 
     let what = match file.kind.as_str() {
         "image" => "photo",
         "video" => "video",
-        "gif" => "GIF",
-        "voice" => "voice message",
+        "gif" => "gif",
+        "voice" => "voice",
         _ => "file",
     };
     let data = match std::fs::read(&file.path) {
         Ok(data) => data,
         Err(e) => {
             warn!("send {}: {e}", file.path);
-            notice(ctx, false, format!("The {what} couldn't be read."));
+            notice(ctx, false, "toast.mediaCouldNotBeRead", &[("what", what)]);
             fail(e.to_string());
             return;
         }
@@ -716,7 +726,7 @@ pub async fn send_media(ctx: &Ctx, client: &Arc<Client>, chat_id: String, file: 
         Ok(up) => up,
         Err(e) => {
             warn!("upload of {} failed: {e}", file.path);
-            notice(ctx, false, format!("The {what} couldn't be uploaded."));
+            notice(ctx, false, "toast.mediaCouldNotBeUploaded", &[("what", what)]);
             fail(e.to_string());
             return;
         }
@@ -808,7 +818,7 @@ pub async fn send_media(ctx: &Ctx, client: &Arc<Client>, chat_id: String, file: 
         Ok(sent) => sent,
         Err(e) => {
             warn!("send to {chat_id} failed: {e}");
-            notice(ctx, false, format!("The {what} couldn't be sent."));
+            notice(ctx, false, "toast.mediaCouldNotBeSent", &[("what", what)]);
             fail(e.to_string());
             return;
         }
@@ -850,7 +860,7 @@ pub async fn send_contacts(ctx: &Ctx, client: &Arc<Client>, chat_id: String, con
         Ok(sent) => store_sent(ctx, &chat_id, sent.message_id.to_string(), &message, None, None),
         Err(e) => {
             warn!("contacts to {chat_id} failed: {e}");
-            notice(ctx, false, "The contact couldn't be sent.");
+            notice(ctx, false, "toast.contactCouldNotBeSent", &[]);
         }
     }
 }
@@ -876,13 +886,13 @@ pub async fn send_poll(ctx: &Ctx, client: &Arc<Client>, chat_id: String, poll: N
         }
     }
     if options.len() < 2 || poll.question.trim().is_empty() {
-        notice(ctx, false, "A poll needs a question and at least two different options.");
+        notice(ctx, false, "toast.pollNeedsQuestionAndOptions", &[]);
         return;
     }
     options.truncate(12);
     let mut secret = vec![0u8; 32];
     if getrandom::fill(&mut secret).is_err() {
-        notice(ctx, false, "The poll couldn't be sent.");
+        notice(ctx, false, "toast.pollCouldNotBeSent", &[]);
         return;
     }
     let creation = {
@@ -917,7 +927,7 @@ pub async fn send_poll(ctx: &Ctx, client: &Arc<Client>, chat_id: String, poll: N
         Ok(sent) => sent,
         Err(e) => {
             warn!("poll to {chat_id} failed: {e}");
-            notice(ctx, false, "The poll couldn't be sent.");
+            notice(ctx, false, "toast.pollCouldNotBeSent", &[]);
             return;
         }
     };
@@ -992,7 +1002,7 @@ pub async fn edit_message(ctx: &Ctx, client: &Arc<Client>, chat_id: String, mess
         }
         Err(e) => {
             warn!("edit of {chat_id}/{message_id} failed: {e}");
-            notice(ctx, false, "The message couldn't be edited.");
+            notice(ctx, false, "toast.couldNotEditMessage", &[]);
         }
     }
 }

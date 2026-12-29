@@ -136,7 +136,7 @@ public sealed partial class MainViewModel
             : Channels.Append(now).ToList());
         SuggestedChannels = SuggestedChannels.Where(c => c.Id != channel.Id || !now.Followed).ToList();
         ChannelsChanged?.Invoke();
-        if (_core is null) Toast?.Invoke(true, action switch { "follow" => "Following", "unfollow" => "Unfollowed", "mute" => "Channel muted", _ => "Channel unmuted" });
+        if (_core is null) Toast?.Invoke(true, Helpers.Loc.T(action switch { "follow" => "toast.following", "unfollow" => "toast.unfollowed", "mute" => "toast.channelMuted", _ => "toast.channelUnmuted" }));
     }
 
     /// <summary>Shows a channel's posts in the conversation pane.</summary>

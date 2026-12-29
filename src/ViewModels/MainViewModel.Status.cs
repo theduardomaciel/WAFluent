@@ -71,7 +71,7 @@ public sealed partial class MainViewModel
     /// <summary>Replies to someone's status: a message in your chat with them that quotes it.</summary>
     public void ReplyStatus(StatusDto status, string text)
     {
-        if (_core is null) Toast?.Invoke(true, "Reply sent");
+        if (_core is null) Toast?.Invoke(true, Helpers.Loc.T("toast.replySent"));
         else _core.ReplyStatus(status.Message.Id, text);
     }
 

@@ -16,6 +16,21 @@
     Português (Brasil). Follows the wording WhatsApp uses in its own Brazilian client where it has
     one; a key missing here falls back to the English in Resources/Strings.resx.
   -->
+  <data name="noun.file" xml:space="preserve">
+    <value>o arquivo</value>
+  </data>
+  <data name="noun.gif" xml:space="preserve">
+    <value>o GIF</value>
+  </data>
+  <data name="noun.photo" xml:space="preserve">
+    <value>a foto</value>
+  </data>
+  <data name="noun.video" xml:space="preserve">
+    <value>o vídeo</value>
+  </data>
+  <data name="noun.voice" xml:space="preserve">
+    <value>a mensagem de voz</value>
+  </data>
   <data name="rail.archived" xml:space="preserve">
     <value>Conversas arquivadas</value>
   </data>
@@ -1930,6 +1945,165 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   <data name="text.zoomOut" xml:space="preserve">
     <value>Diminuir zoom</value>
   </data>
+  <data name="toast.callLinkFailed" xml:space="preserve">
+    <value>Não foi possível criar um link de chamada. Tente de novo em instantes.</value>
+  </data>
+  <data name="toast.channelMuted" xml:space="preserve">
+    <value>Canal silenciado</value>
+  </data>
+  <data name="toast.channelUnmuted" xml:space="preserve">
+    <value>Som do canal ativado</value>
+  </data>
+  <data name="toast.channelUpdatesCouldNotLoad" xml:space="preserve">
+    <value>Não foi possível carregar as atualizações deste canal.</value>
+  </data>
+  <data name="toast.channelsCouldNotLoad" xml:space="preserve">
+    <value>Não foi possível carregar seus canais. Tente de novo em instantes.</value>
+  </data>
+  <data name="toast.contactCouldNotBeSent" xml:space="preserve">
+    <value>Não foi possível enviar o contato.</value>
+  </data>
+  <data name="toast.contactNumberUnknown" xml:space="preserve">
+    <value>O número deste contato ainda não é conhecido.</value>
+  </data>
+  <data name="toast.couldNotAddMembers" xml:space="preserve">
+    <value>Não foi possível adicioná-los ao grupo. Só administradores podem fazer isso.</value>
+  </data>
+  <data name="toast.couldNotChangeDisappearing" xml:space="preserve">
+    <value>Não foi possível alterar as mensagens temporárias. Tente de novo.</value>
+  </data>
+  <data name="toast.couldNotChangeGroupDescription" xml:space="preserve">
+    <value>Não foi possível alterar a descrição do grupo. Só administradores podem fazer isso.</value>
+  </data>
+  <data name="toast.couldNotChangeGroupName" xml:space="preserve">
+    <value>Não foi possível alterar o nome do grupo. Só administradores podem fazer isso.</value>
+  </data>
+  <data name="toast.couldNotChangeGroupPicture" xml:space="preserve">
+    <value>Não foi possível alterar a foto do grupo. Só administradores podem fazer isso.</value>
+  </data>
+  <data name="toast.couldNotChannelAction" xml:space="preserve">
+    <value>Não foi possível {action}.</value>
+  </data>
+  <data name="toast.couldNotChatAction" xml:space="preserve">
+    <value>Não foi possível {action}. Tente de novo.</value>
+  </data>
+  <data name="toast.couldNotCreateGroup" xml:space="preserve">
+    <value>Não foi possível criar o grupo. Tente de novo.</value>
+  </data>
+  <data name="toast.couldNotDelete" xml:space="preserve">
+    <value>Não foi possível apagar a mensagem.</value>
+  </data>
+  <data name="toast.couldNotDeleteForEveryone" xml:space="preserve">
+    <value>Não foi possível apagar a mensagem para todos.</value>
+  </data>
+  <data name="toast.couldNotEditMessage" xml:space="preserve">
+    <value>Não foi possível editar a mensagem.</value>
+  </data>
+  <data name="toast.couldNotForward" xml:space="preserve">
+    <value>Não foi possível encaminhar a mensagem.</value>
+  </data>
+  <data name="toast.couldNotPinMessage" xml:space="preserve">
+    <value>Não foi possível {action}.</value>
+  </data>
+  <data name="toast.couldNotReplyToStatus" xml:space="preserve">
+    <value>Não foi possível responder a esse status.</value>
+  </data>
+  <data name="toast.couldNotReport" xml:space="preserve">
+    <value>Não foi possível enviar a denúncia.</value>
+  </data>
+  <data name="toast.couldNotSaveContact" xml:space="preserve">
+    <value>Não foi possível salvar o contato. Tente de novo.</value>
+  </data>
+  <data name="toast.couldNotUpdateStar" xml:space="preserve">
+    <value>Não foi possível atualizar a mensagem favorita.</value>
+  </data>
+  <data name="toast.favouritesCouldNotSync" xml:space="preserve">
+    <value>Não foi possível sincronizar as favoritas com seu celular.</value>
+  </data>
+  <data name="toast.following" xml:space="preserve">
+    <value>Seguindo</value>
+  </data>
+  <data name="toast.forwarded" xml:space="preserve">
+    <value>Encaminhada</value>
+  </data>
+  <data name="toast.forwardedToChats" xml:space="preserve">
+    <value>Encaminhada para {count} conversas</value>
+  </data>
+  <data name="toast.forwardedToSomeChats" xml:space="preserve">
+    <value>Encaminhada para {count} de {total} conversas</value>
+  </data>
+  <data name="toast.gifCouldNotBeRead" xml:space="preserve">
+    <value>Não foi possível ler o GIF.</value>
+  </data>
+  <data name="toast.gifCouldNotBeSent" xml:space="preserve">
+    <value>Não foi possível enviar o GIF.</value>
+  </data>
+  <data name="toast.gifCouldNotBeUploaded" xml:space="preserve">
+    <value>Não foi possível preparar o GIF para envio.</value>
+  </data>
+  <data name="toast.groupNeedsNameAndMember" xml:space="preserve">
+    <value>Um grupo precisa de um nome e de pelo menos um participante.</value>
+  </data>
+  <data name="toast.mediaCouldNotBeRead" xml:space="preserve">
+    <value>Não foi possível ler {what}.</value>
+  </data>
+  <data name="toast.mediaCouldNotBeSent" xml:space="preserve">
+    <value>Não foi possível enviar {what}.</value>
+  </data>
+  <data name="toast.mediaCouldNotBeUploaded" xml:space="preserve">
+    <value>Não foi possível preparar {what} para envio.</value>
+  </data>
+  <data name="toast.messageNotForwardableYet" xml:space="preserve">
+    <value>Esta mensagem ainda não pode ser encaminhada.</value>
+  </data>
+  <data name="toast.notAPhoneNumber" xml:space="preserve">
+    <value>{phone} não é um número de telefone.</value>
+  </data>
+  <data name="toast.notOnWhatsApp" xml:space="preserve">
+    <value>{phone} não está no WhatsApp.</value>
+  </data>
+  <data name="toast.numberCheckFailed" xml:space="preserve">
+    <value>Não foi possível verificar esse número. Tente de novo em instantes.</value>
+  </data>
+  <data name="toast.pictureCouldNotBeRead" xml:space="preserve">
+    <value>Não foi possível ler essa foto.</value>
+  </data>
+  <data name="toast.pollCouldNotBeSent" xml:space="preserve">
+    <value>Não foi possível enviar a enquete.</value>
+  </data>
+  <data name="toast.pollKeyMissing" xml:space="preserve">
+    <value>Não é possível votar nesta enquete por este PC: a chave dela nunca chegou aqui.</value>
+  </data>
+  <data name="toast.pollNeedsQuestionAndOptions" xml:space="preserve">
+    <value>Uma enquete precisa de uma pergunta e de pelo menos duas opções diferentes.</value>
+  </data>
+  <data name="toast.reactionCouldNotBeSent" xml:space="preserve">
+    <value>Não foi possível enviar a reação.</value>
+  </data>
+  <data name="toast.replyCouldNotBeSent" xml:space="preserve">
+    <value>Não foi possível enviar a resposta.</value>
+  </data>
+  <data name="toast.replySent" xml:space="preserve">
+    <value>Resposta enviada</value>
+  </data>
+  <data name="toast.reported" xml:space="preserve">
+    <value>Denunciado ao WhatsApp</value>
+  </data>
+  <data name="toast.savedContact" xml:space="preserve">
+    <value>{name} foi salvo nos seus contatos</value>
+  </data>
+  <data name="toast.statusGone" xml:space="preserve">
+    <value>Esse status não existe mais.</value>
+  </data>
+  <data name="toast.stickerCouldNotBeDownloaded" xml:space="preserve">
+    <value>Não foi possível baixar esta figurinha.</value>
+  </data>
+  <data name="toast.unfollowed" xml:space="preserve">
+    <value>Deixou de seguir</value>
+  </data>
+  <data name="toast.voteCouldNotBeSent" xml:space="preserve">
+    <value>Não foi possível enviar seu voto.</value>
+  </data>
   <data name="update.checksum" xml:space="preserve">
     <value>O download de {0} não é o arquivo publicado na versão. Tente de novo.</value>
   </data>
@@ -1971,5 +2145,53 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   </data>
   <data name="update.title" xml:space="preserve">
     <value>WAFluent {0}</value>
+  </data>
+  <data name="verb.channel.follow" xml:space="preserve">
+    <value>seguir este canal</value>
+  </data>
+  <data name="verb.channel.mute" xml:space="preserve">
+    <value>silenciar este canal</value>
+  </data>
+  <data name="verb.channel.unfollow" xml:space="preserve">
+    <value>deixar de seguir este canal</value>
+  </data>
+  <data name="verb.channel.unmute" xml:space="preserve">
+    <value>reativar o som deste canal</value>
+  </data>
+  <data name="verb.chat.archive" xml:space="preserve">
+    <value>arquivar esta conversa</value>
+  </data>
+  <data name="verb.chat.block" xml:space="preserve">
+    <value>bloquear esta conversa</value>
+  </data>
+  <data name="verb.chat.change" xml:space="preserve">
+    <value>alterar esta conversa</value>
+  </data>
+  <data name="verb.chat.clear" xml:space="preserve">
+    <value>limpar esta conversa</value>
+  </data>
+  <data name="verb.chat.delete" xml:space="preserve">
+    <value>apagar esta conversa</value>
+  </data>
+  <data name="verb.chat.mark" xml:space="preserve">
+    <value>marcar esta conversa</value>
+  </data>
+  <data name="verb.chat.mute" xml:space="preserve">
+    <value>silenciar esta conversa</value>
+  </data>
+  <data name="verb.chat.unarchive" xml:space="preserve">
+    <value>desarquivar esta conversa</value>
+  </data>
+  <data name="verb.chat.unblock" xml:space="preserve">
+    <value>desbloquear esta conversa</value>
+  </data>
+  <data name="verb.chat.unmute" xml:space="preserve">
+    <value>reativar o som desta conversa</value>
+  </data>
+  <data name="verb.message.pin" xml:space="preserve">
+    <value>fixar a mensagem</value>
+  </data>
+  <data name="verb.message.unpin" xml:space="preserve">
+    <value>desafixar a mensagem</value>
   </data>
 </root>

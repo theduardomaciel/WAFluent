@@ -154,11 +154,11 @@ pub(crate) async fn reply(ctx: &Ctx, client: &Arc<Client>, id: String, text: Str
         })
     };
     let Some((m, media, chat_id)) = found else {
-        ctx.send(Out::Notice { ok: false, text: "That status is gone.".into() });
+        crate::toast(&ctx, false, "toast.statusGone", &[]);
         return;
     };
     let Ok(jid) = chat_id.parse::<Jid>() else {
-        ctx.send(Out::Notice { ok: false, text: "Couldn't reply to that status.".into() });
+        crate::toast(&ctx, false, "toast.couldNotReplyToStatus", &[]);
         return;
     };
     let (mime, seconds) = media.as_ref().map_or((String::new(), 0), |d| (d.mime.clone(), d.seconds));
@@ -171,7 +171,7 @@ pub(crate) async fn reply(ctx: &Ctx, client: &Arc<Client>, id: String, text: Str
         Ok(sent) => sent,
         Err(e) => {
             warn!("status: reply failed: {e}");
-            ctx.send(Out::Notice { ok: false, text: "The reply couldn't be sent.".into() });
+            crate::toast(&ctx, false, "toast.replyCouldNotBeSent", &[]);
             return;
         }
     };
@@ -206,5 +206,5 @@ pub(crate) async fn reply(ctx: &Ctx, client: &Arc<Client>, id: String, text: Str
     if let Some(chat) = chat {
         ctx.send(Out::Chat { chat });
     }
-    ctx.send(Out::Notice { ok: true, text: "Reply sent".into() });
+    crate::toast(&ctx, true, "toast.replySent", &[]);
 }

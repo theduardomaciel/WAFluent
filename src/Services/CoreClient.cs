@@ -174,7 +174,7 @@ public sealed class CoreClient : IDisposable
     public event Action<IReadOnlyList<StickerDto>, IReadOnlyList<StickerDto>>? Stickers;   // favourites, recent stickers
     public event Action<string, string, string, string?, string>? Typing;    // chat, who (groups), their id, their picture, typing | recording | paused
     public event Action<string, bool, long?>? Presence;                      // chat, online, last seen (Unix s)
-    public event Action<bool, string>? Notice;                               // ok, text for a toast   // chat, message ids, 2 delivered / 3 read
+    public event Action<bool, string, IReadOnlyDictionary<string, string>?>? Notice;   // ok, the sentence's key, what it names
 
     // WAFLUENT_DATA_DIR: another folder, so an unlinked start (the link screen) leaves your login alone.
     public static string DataDirectory { get; } = Environment.GetEnvironmentVariable("WAFLUENT_DATA_DIR") ??
@@ -769,8 +769,11 @@ public sealed class CoreClient : IDisposable
                 break;
             case "notice":
                 var ok = root.GetProperty("ok").GetBoolean();
-                var noticeText = root.GetProperty("text").GetString() ?? "";
-                Post(() => Notice?.Invoke(ok, noticeText));
+                var noticeKey = root.GetProperty("key").GetString() ?? "";
+                var noticeArgs = root.TryGetProperty("args", out var named) && named.ValueKind == JsonValueKind.Object
+                    ? named.Deserialize<Dictionary<string, string>>(Json)
+                    : null;
+                Post(() => Notice?.Invoke(ok, noticeKey, noticeArgs));
                 break;
             case "receipt":
                 var receiptChat = root.GetProperty("chatId").GetString() ?? "";

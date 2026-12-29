@@ -51,7 +51,7 @@ pub(crate) fn load(ctx: &Ctx, client: &Arc<Client>) {
             Ok(answer) => answer.data.map(|d| d["xwa2_newsletter_subscribed"].as_array().cloned().unwrap_or_default()).unwrap_or_default(),
             Err(e) => {
                 warn!("channels: the followed list failed: {e:?}");
-                ctx.send(Out::Notice { ok: false, text: "Couldn't load your channels. Try again in a moment.".into() });
+                crate::toast(&ctx, false, "toast.channelsCouldNotLoad", &[]);
                 return;
             }
         };
@@ -261,7 +261,7 @@ pub(crate) fn posts(ctx: &Ctx, client: &Arc<Client>, chat_id: String, older: boo
                 if older {
                     ctx.send(Out::OlderMessages { chat_id, messages: Vec::new(), complete: false });
                 } else {
-                    ctx.send(Out::Notice { ok: false, text: "Couldn't load this channel's updates.".into() });
+                    crate::toast(&ctx, false, "toast.channelUpdatesCouldNotLoad", &[]);
                 }
                 return;
             }
@@ -306,8 +306,8 @@ pub(crate) fn action(ctx: &Ctx, client: &Arc<Client>, chat_id: String, action: S
     tokio::spawn(async move {
         let Ok(jid) = chat_id.parse::<Jid>() else { return };
         let done = match action.as_str() {
-            "follow" => client.newsletter().join(&jid).await.map(|_| "Following"),
-            "unfollow" => client.newsletter().leave(&jid).await.map(|_| "Unfollowed"),
+            "follow" => client.newsletter().join(&jid).await.map(|_| "toast.following"),
+            "unfollow" => client.newsletter().leave(&jid).await.map(|_| "toast.unfollowed"),
             "mute" | "unmute" => {
                 // WhatsApp's own setting, so the phone follows; kept here either way.
                 match client.newsletter().set_admin_mute(&jid, action == "mute").await {
@@ -315,7 +315,7 @@ pub(crate) fn action(ctx: &Ctx, client: &Arc<Client>, chat_id: String, action: S
                     Err(e) => warn!("channels: {action} wasn't synced (kept on this PC): {e:?}"),
                 }
                 ctx.db().set_channel_muted(&chat_id, action == "mute");
-                Ok(if action == "mute" { "Channel muted" } else { "Channel unmuted" })
+                Ok(if action == "mute" { "toast.channelMuted" } else { "toast.channelUnmuted" })
             }
             _ => return,
         };
@@ -324,12 +324,12 @@ pub(crate) fn action(ctx: &Ctx, client: &Arc<Client>, chat_id: String, action: S
                 if action == "unfollow" {
                     ctx.db().forget_channel(&chat_id);
                 }
-                ctx.send(Out::Notice { ok: true, text: text.into() });
+                crate::toast(&ctx, true, text, &[]);
                 load(&ctx, &client);
             }
             Err(e) => {
                 warn!("channels: {action} failed: {e:?}");
-                ctx.send(Out::Notice { ok: false, text: format!("Couldn't {action} this channel.") });
+                crate::toast(&ctx, false, "toast.couldNotChannelAction", &[("action", &format!("channel.{action}"))]);
             }
         }
     });
@@ -356,7 +356,7 @@ pub(crate) fn react(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_id
             }
             Err(e) => {
                 warn!("channels: reaction failed: {e:?}");
-                ctx.send(Out::Notice { ok: false, text: "The reaction couldn't be sent.".into() });
+                crate::toast(&ctx, false, "toast.reactionCouldNotBeSent", &[]);
             }
         }
     });

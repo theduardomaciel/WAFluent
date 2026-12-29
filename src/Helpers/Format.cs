@@ -226,6 +226,31 @@ public static class Format
     };
 
     /// <summary>
+    /// A toast's sentence, in the language the app runs in. The core names the sentence (a key the
+    /// app's own words are filed under) and hands over what goes in it, so a failure is worded here
+    /// rather than there. Null when this build has no words for the key: an app older than its core
+    /// says nothing rather than showing somebody a key.
+    /// </summary>
+    public static string? NoticeSentence(string key, IReadOnlyDictionary<string, string>? args) =>
+        Loc.Try(key) is { } sentence
+            ? args is { Count: > 0 }
+                ? Placeholder.Replace(sentence, m => args.TryGetValue(m.Groups[1].Value, out var value) ? ArgWord(m.Groups[1].Value, value) : m.Value)
+                : sentence
+            : null;
+
+    /// <summary>
+    /// The words an argument stands for where the core can only name the thing it means: the action
+    /// it tried ("archive", "unfollow") or the kind of attachment ("photo", "voice"). Everything
+    /// else — a name, a number, a phone — is said as it came.
+    /// </summary>
+    private static string ArgWord(string name, string value) => name switch
+    {
+        "action" => Loc.Try("verb." + value) ?? value,
+        "what" => Loc.Try("noun." + value) ?? value,
+        _ => value,
+    };
+
+    /// <summary>
     /// A notice's sentence with its arguments in place. The arguments are named ({who}, {names},
     /// {when}), so a language may put them in the order it needs, and one pass means a name that
     /// happens to look like another placeholder is left alone.

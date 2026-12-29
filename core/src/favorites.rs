@@ -127,7 +127,7 @@ pub(crate) fn set(ctx: &Ctx, client: &Arc<Client>, chats: Vec<String>) {
             warn!("favourites: couldn't be synced: {e}");
             // What the phone still has, so the app doesn't show a change that didn't happen.
             ctx.db().set_favorite_chats(&before);
-            ctx.send(Out::Notice { ok: false, text: "Favourites couldn't be synced with your phone.".into() });
+            crate::toast(&ctx, false, "toast.favouritesCouldNotSync", &[]);
         } else {
             info!("favourites: {} synced to the phone", ids.len());
         }
