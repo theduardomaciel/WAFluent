@@ -454,7 +454,7 @@ fn spawn_first_sync_watch(ctx: Ctx) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
-            let (stalled, banner_over) = {
+            let (stalled, banner_over, connected) = {
                 let mut sync = ctx.sync();
                 let quiet = sync.last_chunk.map(|t| t.elapsed());
                 let limit = if sync.last_chunk.is_some() { 300 } else { 90 };
@@ -465,12 +465,15 @@ fn spawn_first_sync_watch(ctx: Ctx) {
                 if banner_over {
                     sync.banner = false;
                 }
-                (stalled, banner_over && sync.connected)
+                (stalled, banner_over, sync.connected)
             };
             if stalled {
                 first_sync_end(&ctx, "the phone went quiet");
             } else if banner_over {
-                ctx.status("connected", None, None);
+                // The bar comes down whatever the link is doing: a bar left standing with the number
+                // it last had is the app showing a sync that is long over, at 83% for good.
+                info!("older history: the phone has been quiet, the bar comes down (connected: {connected})");
+                ctx.status(if connected { "connected" } else { "connecting" }, None, None);
             }
         }
     });
@@ -527,9 +530,9 @@ fn history_progress(ctx: &Ctx, kind: i32, progress: Option<u32>) {
         }
         _ => {
             ctx.sync().banner = false;
-            if connected {
-                ctx.status("connected", None, None);
-            }
+            // Said even while the link is down: the bar has ended, and a status is what takes it
+            // away — "connecting" is the truth then, and it is still a bar that comes down.
+            ctx.status(if connected { "connected" } else { "connecting" }, None, None);
         }
     }
 }
