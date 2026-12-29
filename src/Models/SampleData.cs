@@ -18,7 +18,7 @@ public static class SampleData
     private static readonly string? Picture2 = LocalImage(@"C:\Windows\Web\Screen\img103.png", @"C:\Windows\Web\Screen\img101.jpg", @"C:\Windows\Web\Wallpaper\Windows\img19.jpg");
 
     private static Message In(string text, string time, string reaction = "") =>
-        new() { Id = NewId(), Text = text, Time = time, Reactions = reaction.Length > 0 ? [reaction] : [] };
+        new() { Id = NewId(), Text = text, Time = time, Reactions = reaction.Length > 0 ? (string[])[reaction] : [] };
 
     private static Message Out(string text, string time, Delivery d = Delivery.Read) =>
         new() { Id = NewId(), Text = text, Time = time, IsOutgoing = true, Delivery = d };
@@ -78,7 +78,7 @@ public static class SampleData
                 new Message
                 {
                     Id = "sample-photo",
-                    Kind = MessageKind.Image, Text = "So beautiful here!", Time = "15:06", Reactions = ["❤️"], MyReaction = "❤️",
+                    Kind = MessageKind.Image, Text = "So beautiful here!", Time = "15:06", Reactions = (string[])["❤️"], MyReaction = "❤️",
                     Timestamp = DateTime.Today.AddHours(15).AddMinutes(6),
                     HasMedia = true,
                     MediaPath = LocalImage(@"C:\Windows\Web\Screen\img102.jpg", @"C:\Windows\Web\Wallpaper\Windows\img0.jpg"),
@@ -97,7 +97,7 @@ public static class SampleData
                 new Message { Id = NewId(), Kind = MessageKind.Video, Time = "15:23", IsGif = true, HasMedia = true, MediaPath = SampleGif, Thumb = Preview(Picture), MediaWidth = 220, MediaHeight = 160, IsOutgoing = true, Delivery = Delivery.Read },
                 new Message { Id = NewId(), Kind = MessageKind.Location, Time = "15:24", Thumb = Preview(Picture2), MediaWidth = 300, MediaHeight = 150,
                               Latitude = 51.5055, Longitude = -0.0754, PlaceName = "Tower Bridge", PlaceAddress = "Tower Bridge Rd, London" },
-                new Message { Id = NewId(), Kind = MessageKind.Contact, Time = "15:25", Text = "Sara Miller", Contacts = [new ContactCard("Sara Miller", ["+44 20 7946 0123"])] },
+                new Message { Id = NewId(), Kind = MessageKind.Contact, Time = "15:25", Text = "Sara Miller", Contacts = (ContactCard[])[new ContactCard("Sara Miller", (string[])["+44 20 7946 0123"])] },
                 Poll("Where should we eat on Sunday?", "15:26", ("Monal", ["Alice Whitman", "You"]), ("Cafe Aylanto", ["Sam"]), ("Home — I'll cook", [])),
                 In("Mail me the tickets at alice.whitman@example.com or check www.example.com/tickets", "15:26"),
                 new Message { Id = NewId(), Kind = MessageKind.Location, Time = "15:26", Thumb = Preview(Picture2), MediaWidth = 300, MediaHeight = 150,

@@ -61,7 +61,7 @@ public sealed partial class MainViewModel
     public void StatusSeen(StatusDto status)
     {
         if (status.Seen) return;
-        _core?.StatusSeen([status.Message.Id]);
+        _core?.StatusSeen((string[])[status.Message.Id]);
         SetStatuses(Statuses.Select(s => s.Message.Id == status.Message.Id ? s with { Seen = true } : s).ToList());
     }
 

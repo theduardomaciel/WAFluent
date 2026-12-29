@@ -2200,4 +2200,46 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   <data name="verb.message.unpin" xml:space="preserve">
     <value>desafixar a mensagem</value>
   </data>
+  <data name="text.packs" xml:space="preserve">
+    <value>Pacotes</value>
+  </data>
+  <data name="text.openStickerPack" xml:space="preserve">
+    <value>Abrir pacote de figurinhas</value>
+  </data>
+  <data name="text.backToPacks" xml:space="preserve">
+    <value>Voltar aos pacotes</value>
+  </data>
+  <data name="text.discoverStickerPacks" xml:space="preserve">
+    <value>Descobrir pacotes</value>
+  </data>
+  <data name="text.loadingStickerPacks" xml:space="preserve">
+    <value>Carregando pacotes de figurinhas…</value>
+  </data>
+  <data name="text.noStickerPacks" xml:space="preserve">
+    <value>Nenhum pacote de figurinhas encontrado.</value>
+  </data>
+  <data name="text.noStickersInPack" xml:space="preserve">
+    <value>Este pacote de figurinhas está vazio.</value>
+  </data>
+  <data name="text.packsCouldNotLoad" xml:space="preserve">
+    <value>Não foi possível carregar os pacotes de figurinhas.</value>
+  </data>
+  <data name="text.stickers" xml:space="preserve">
+    <value>Figurinhas</value>
+  </data>
+  <data name="text.addToFavorites" xml:space="preserve">
+    <value>Adicionar aos favoritos</value>
+  </data>
+  <data name="text.removeFromFavorites" xml:space="preserve">
+    <value>Remover dos favoritos</value>
+  </data>
+  <data name="text.removeFromRecentStickers" xml:space="preserve">
+    <value>Remover das figurinhas recentes</value>
+  </data>
+  <data name="text.lottieStickerNotSupported" xml:space="preserve">
+    <value>Esta figurinha Lottie pode ser enviada, mas esta versão não consegue exibi-la.</value>
+  </data>
+  <data name="toast.stickerCouldNotSync" xml:space="preserve">
+    <value>Não foi possível sincronizar a alteração da figurinha. Tente novamente.</value>
+  </data>
 </root>

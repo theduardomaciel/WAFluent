@@ -372,13 +372,23 @@ pub async fn save_contact(ctx: &Ctx, client: &Arc<Client>, chat_id: String, firs
 /// Sends a copy to each chat; attachments reuse the original upload.
 /// Sends a stored message to other chats from its CDN reference. `as_forward`: marked
 /// "Forwarded"; otherwise sent as new (stickers and GIFs from the panel).
-pub async fn forward(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_id: String, to: Vec<String>, as_forward: bool) {
-    let m = if chat_id == store::FAVORITES {
-        // Not a message: a sticker starred on the phone. Its hash comes from the file.
-        if ctx.db().media(&chat_id, &message_id).is_some_and(|(x, _)| x.file_sha256.is_empty() || x.direct_path.is_empty())
+pub async fn forward(
+    ctx: &Ctx,
+    client: &Arc<Client>,
+    chat_id: String,
+    message_id: String,
+    to: Vec<String>,
+    as_forward: bool,
+) {
+    let m = if store::is_sticker_collection(&chat_id) {
+        // Not a message: a sticker from favorites or a first-party pack. Its hash comes from the file.
+        if ctx
+            .db()
+            .media(&chat_id, &message_id)
+            .is_some_and(|(x, _)| x.file_sha256.is_empty() || x.direct_path.is_empty())
             && let Err(e) = crate::media::fetch_now(ctx, client, &chat_id, &message_id).await
         {
-            warn!("favourite sticker {message_id}: {e}");
+            warn!("panel sticker {chat_id}/{message_id}: {e}");
             notice(ctx, false, "toast.stickerCouldNotBeDownloaded", &[]);
             return;
         }
@@ -398,13 +408,24 @@ pub async fn forward(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_i
         m
     };
     let media = ctx.db().media(&chat_id, &message_id);
+    let audio = ctx.db().media(&chat_id, &store::sound_key(&message_id));
     // Like WhatsApp: forwarding what you wrote yourself isn't labelled; anything else counts one more.
     let before = ctx.db().forwarded(&chat_id, &message_id);
     let score = if !as_forward || (m.from_me && before == 0) { 0 } else { before + 1 };
     // An animated sticker is sent as one: the file says so even when the message didn't.
     let animated = ctx.db().animated(&chat_id, &message_id)
-        || media.as_ref().is_some_and(|(_, path)| extract::animated_file(path));
-    let Some(message) = extract::forwarded(&m.kind, &m.text, &m.file_name, media.as_ref().map(|(x, _)| x), score, animated) else {
+        || media
+            .as_ref()
+            .is_some_and(|(x, path)| x.animated || extract::animated_file(path));
+    let Some(message) = extract::forwarded(
+        &m.kind,
+        &m.text,
+        &m.file_name,
+        media.as_ref().map(|(x, _)| x),
+        audio.as_ref().map(|(x, _)| x),
+        score,
+        animated,
+    ) else {
         notice(ctx, false, "toast.messageNotForwardableYet", &[]);
         return;
     };
@@ -427,9 +448,9 @@ pub async fn forward(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_i
                     file_name: m.file_name.clone(),
                     status: 1,
                 };
-                let dto = {
+                let (dto, recent) = {
                     let db = ctx.db();
-                    db.insert_message(target, &stored);
+                    let inserted = db.insert_message(target, &stored);
                     db.set_forwarded(target, &stored.id, score);
                     db.set_expiry(target, &stored.id, stored.ts, db.ephemeral(target));
                     if let Some((x, path)) = &media {
@@ -438,9 +459,30 @@ pub async fn forward(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_i
                             db.set_media_path(target, &stored.id, path);
                         }
                     }
-                    db.to_dto(target, stored)
+                    if let Some((x, path)) = &audio {
+                        let sound_id = store::sound_key(&stored.id);
+                        db.insert_media(target, &sound_id, x);
+                        if !path.is_empty() {
+                            db.set_media_path(target, &sound_id, path);
+                        }
+                    }
+                    let recent = inserted
+                        && stored.kind == "sticker"
+                        && db.record_recent_sticker(
+                            target,
+                            &stored.id,
+                            stored.ts.saturating_mul(1000),
+                        );
+                    let dto = db.to_dto(target, stored);
+                    (dto, recent)
                 };
-                ctx.send(Out::Message { chat_id: target.clone(), message: dto });
+                ctx.send(Out::Message {
+                    chat_id: target.clone(),
+                    message: dto,
+                });
+                if recent {
+                    ctx.send(Out::StickersChanged);
+                }
                 send_chat(ctx, target);
             }
             Err(e) => warn!("forward to {target} failed: {e}"),
@@ -650,6 +692,9 @@ pub async fn send_gif(ctx: &Ctx, client: &Arc<Client>, to: String, path: String,
         height,
         seconds: 0,
         waveform: Vec::new(),
+        url: up.url.clone(),
+        media_key_timestamp: up.media_key_timestamp,
+        ..Default::default()
     };
     let mut message = wa::Message::default();
     message.video_message = MessageField::some({

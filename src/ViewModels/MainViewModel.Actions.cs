@@ -149,24 +149,52 @@ public sealed partial class MainViewModel
             if (chat.Messages.FirstOrDefault(m => m.AlbumItems?.Any(x => x.Id == dto.Id) == true) is not { AlbumItems: { } items } album) return;
             var before = items.First(x => x.Id == dto.Id);
             var updated = Format.ToMessage(dto, chat.IsGroup);
-            updated.MediaPath ??= before.MediaPath;
+            PreserveMediaState(updated, before);
             var at = chat.Messages.IndexOf(album);
             chat.Messages[at] = new Message { Id = album.Id, Kind = MessageKind.Album, IsOutgoing = album.IsOutgoing, SenderName = album.SenderName,
                 Sender = album.Sender, SenderAvatar = album.SenderAvatar, Forwarded = album.Forwarded,
                 Time = album.Time, Timestamp = album.Timestamp, UnixTs = album.UnixTs, Delivery = album.Delivery,
                 AlbumItems = items.Select(x => x == before ? updated : x).ToList() };
+            RequestMediaTransitions(chat, before, updated);
             UpdateRuns(chat);
             return;
         }
         var old = chat.Messages[i];
         var fresh = Format.ToMessage(dto, chat.IsGroup);
-        fresh.MediaPath ??= old.MediaPath;
+        PreserveMediaState(fresh, old);
         fresh.Selecting = old.Selecting;
         fresh.HasTail = old.HasTail;
         fresh.StartsRun = old.StartsRun;
         chat.Messages[i] = fresh;
-        // A message whose download details just arrived from the phone: fetch it now.
-        if (!old.HasMedia && fresh.HasMedia) RequestMedia(chat, [fresh]);
+        RequestMediaTransitions(chat, old, fresh);
+    }
+
+    /// A DTO refresh replaces the row object; downloads and sticker audio belong to the row's
+    /// local state, not to the phone's metadata, so carry them across the replacement.
+    private static void PreserveMediaState(Message fresh, Message old)
+    {
+        // A delete or a different kind is not a refresh of the old attachment.
+        if (!fresh.HasMedia || fresh.Kind != old.Kind) return;
+        fresh.MediaPath ??= old.MediaPath;
+        if (fresh.MediaPath is null)
+        {
+            fresh.MediaFailed = old.MediaFailed;
+            fresh.MediaFailureReason = old.MediaFailureReason;
+            fresh.DownloadRequested = old.DownloadRequested;
+        }
+        if (!fresh.IsAudioSticker) return;
+        fresh.StickerAudio ??= old.StickerAudio;
+        fresh.StickerAudioMissing = old.StickerAudioMissing && fresh.StickerAudio is null;
+    }
+
+    /// Metadata can add the primary attachment or the audio wrapper after the row first appeared.
+    /// Request only those transitions; an ordinary update must not restart every completed download.
+    private void RequestMediaTransitions(Chat chat, Message old, Message fresh)
+    {
+        var retryAudio = fresh.IsAudioSticker && fresh.StickerAudio is null
+            && (!old.IsAudioSticker || old.StickerAudioMissing);
+        if (retryAudio) fresh.StickerAudioMissing = false;
+        if ((!old.HasMedia && fresh.HasMedia) || retryAudio) RequestMedia(chat, (Message[])[fresh]);
     }
 
     private void Notify(bool ok, string text) => Toast?.Invoke(ok, text);
@@ -460,8 +488,8 @@ public sealed partial class MainViewModel
         var others = chat.Pins.Where(p => p.Id != m.Id);
         var expires = seconds == 0 ? 0 : DateTimeOffset.Now.ToUnixTimeSeconds() + seconds;
         chat.Pins = pin
-            ? [new PinnedDto(m.Id, Format.PreviewOf(m), m.UnixTs, expires), .. others.Take(3)]
-            : [.. others];
+            ? (PinnedDto[])[new PinnedDto(m.Id, Format.PreviewOf(m), m.UnixTs, expires), .. others.Take(3)]
+            : (PinnedDto[])[.. others];
         if (pin) chat.PinIndex = 0;
         if (_core is not null && chat.Id.Length > 0) _core.PinMessage(chat.Id, m.Id, pin, seconds);
     }

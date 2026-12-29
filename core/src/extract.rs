@@ -19,7 +19,7 @@ pub struct Content {
 }
 
 /// CDN reference + display hints for an attachment.
-#[derive(Default)]
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Media {
     /// image | video | audio | sticker | document
     pub media_type: &'static str,
@@ -34,6 +34,19 @@ pub struct Media {
     pub seconds: u32,
     /// Voice notes: 64 amplitude samples, 0-100.
     pub waveform: Vec<u8>,
+    /// Sticker metadata preserved for panel projections and sending the same artifact again.
+    pub url: String,
+    pub media_key_timestamp: i64,
+    pub sticker_sent_ts: i64,
+    pub animated: bool,
+    pub is_lottie: bool,
+    pub emojis: Vec<String>,
+    pub accessibility_label: String,
+    pub is_avatar: bool,
+    pub is_ai_sticker: bool,
+    pub premium: i32,
+    /// The direct path came from a phone reupload, so its ciphertext hash may have changed.
+    pub reuploaded: bool,
 }
 
 impl Content {
@@ -281,21 +294,40 @@ pub fn content(message: &wa::Message) -> Option<Content> {
         return Some(content);
     }
     if let Some(st) = m.sticker_message.as_option() {
-        let mut content = Content::new("sticker", "").with_extra(json!({
-            "animated": st.is_animated == Some(true),
-            "audio": audio_sticker(message),
-        })).with_media(Media {
-            media_type: "sticker",
-            direct_path: st.direct_path.clone().unwrap_or_default(),
-            media_key: bytes(&st.media_key),
-            file_sha256: bytes(&st.file_sha256),
-            file_enc_sha256: bytes(&st.file_enc_sha256),
-            file_length: st.file_length.unwrap_or(0),
-            mimetype: st.mimetype.clone().unwrap_or_default(),
-            width: st.width.unwrap_or(0),
-            height: st.height.unwrap_or(0),
-            ..Default::default()
-        });
+        let mut content = Content::new("sticker", "")
+            .with_extra(json!({
+                "animated": st.is_animated == Some(true),
+                "audio": audio_sticker(message),
+                "lottie": st.is_lottie == Some(true),
+            }))
+            .with_media(Media {
+                media_type: "sticker",
+                direct_path: st.direct_path.clone().unwrap_or_default(),
+                media_key: bytes(&st.media_key),
+                file_sha256: bytes(&st.file_sha256),
+                file_enc_sha256: bytes(&st.file_enc_sha256),
+                file_length: st.file_length.unwrap_or(0),
+                mimetype: st.mimetype.clone().unwrap_or_default(),
+                width: st.width.unwrap_or(0),
+                height: st.height.unwrap_or(0),
+                url: st.url.clone().unwrap_or_default(),
+                media_key_timestamp: st.media_key_timestamp.unwrap_or(0),
+                sticker_sent_ts: st.sticker_sent_ts.unwrap_or(0),
+                animated: st.is_animated == Some(true),
+                is_lottie: st.is_lottie == Some(true),
+                emojis: st
+                    .emojis
+                    .as_deref()
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect(),
+                accessibility_label: st.accessibility_label.clone().unwrap_or_default(),
+                is_avatar: st.is_avatar == Some(true),
+                is_ai_sticker: st.is_ai_sticker == Some(true),
+                premium: st.premium.unwrap_or(0),
+                ..Default::default()
+            });
         // A sticker with sound keeps the track in a second encrypted file inside the sticker
         // message itself — never in the WebP, whose only chunks are the frames and the pack's
         // EXIF — so it is fetched and played on its own, and downloading one is downloading two.
@@ -311,6 +343,8 @@ pub fn content(message: &wa::Message) -> Option<Content> {
                 file_length: audio.file_length.unwrap_or(0),
                 mimetype: audio.mimetype.clone().unwrap_or_default(),
                 seconds: audio.seconds.unwrap_or(0),
+                url: audio.url.clone().unwrap_or_default(),
+                media_key_timestamp: audio.media_key_timestamp.unwrap_or(0),
                 ..Default::default()
             });
         }
@@ -716,7 +750,15 @@ fn context_info(message: &wa::Message) -> Option<&wa::ContextInfo> {
 /// A stored message rebuilt for sending again from its CDN reference (no upload): marked
 /// forwarded when `score` > 0 (how many times it has been forwarded, this time included),
 /// or plain (your own message forwarded, a sticker or GIF picked from the panel).
-pub fn forwarded(kind: &str, text: &str, file_name: &str, media: Option<&Media>, score: u32, animated: bool) -> Option<wa::Message> {
+pub fn forwarded(
+    kind: &str,
+    text: &str,
+    file_name: &str,
+    media: Option<&Media>,
+    audio: Option<&Media>,
+    score: u32,
+    animated: bool,
+) -> Option<wa::Message> {
     let context = if score > 0 {
         MessageField::some({
             let mut info = wa::ContextInfo::default();
@@ -808,7 +850,7 @@ pub fn forwarded(kind: &str, text: &str, file_name: &str, media: Option<&Media>,
             m.sticker_message = MessageField::some({
                 let mut message = wa::message::StickerMessage::default();
                 // Without this WhatsApp takes an animated sticker for a still one.
-                message.is_animated = animated.then_some(true);
+                message.is_animated = (animated || x.animated).then_some(true);
                 message.direct_path = Some(x.direct_path.clone());
                 message.media_key = some(&x.media_key);
                 message.file_sha256 = some(&x.file_sha256);
@@ -817,6 +859,33 @@ pub fn forwarded(kind: &str, text: &str, file_name: &str, media: Option<&Media>,
                 message.mimetype = Some(x.mimetype.clone());
                 message.width = Some(x.width);
                 message.height = Some(x.height);
+                message.url = (!x.url.is_empty()).then(|| x.url.clone());
+                message.media_key_timestamp =
+                    (x.media_key_timestamp != 0).then_some(x.media_key_timestamp);
+                message.sticker_sent_ts = (x.sticker_sent_ts != 0).then_some(x.sticker_sent_ts);
+                message.is_lottie = x.is_lottie.then_some(true);
+                message.emojis = (!x.emojis.is_empty()).then(|| x.emojis.join(" "));
+                message.accessibility_label =
+                    (!x.accessibility_label.is_empty()).then(|| x.accessibility_label.clone());
+                message.is_avatar = x.is_avatar.then_some(true);
+                message.is_ai_sticker = x.is_ai_sticker.then_some(true);
+                message.premium = (x.premium != 0).then_some(x.premium);
+                if let Some(track) = audio {
+                    let mut sound = wa::message::AudioMessage::default();
+                    sound.direct_path = Some(track.direct_path.clone());
+                    sound.media_key = some(&track.media_key);
+                    sound.file_sha256 = some(&track.file_sha256);
+                    sound.file_enc_sha256 = some(&track.file_enc_sha256);
+                    sound.file_length = Some(track.file_length);
+                    sound.mimetype = Some(track.mimetype.clone());
+                    sound.seconds = Some(track.seconds);
+                    sound.url = (!track.url.is_empty()).then(|| track.url.clone());
+                    sound.media_key_timestamp =
+                        (track.media_key_timestamp != 0).then_some(track.media_key_timestamp);
+                    message.audio = Some(wa::message::sticker_message::Audio::AudioMessage(
+                        Box::new(sound),
+                    ));
+                }
                 message.context_info = context;
                 message
             })
@@ -830,6 +899,13 @@ pub fn forwarded(kind: &str, text: &str, file_name: &str, media: Option<&Media>,
             })
         }
         _ => return None,
+    }
+    if kind == "sticker" && audio.is_some() {
+        let mut proof = wa::message::FutureProofMessage::default();
+        proof.message = MessageField::some(m);
+        let mut wrapped = wa::Message::default();
+        wrapped.audio_sticker_message = MessageField::some(proof);
+        return Some(wrapped);
     }
     Some(m)
 }
@@ -930,5 +1006,87 @@ mod tests {
         let content = content(&sticker("https://example.invalid/plain.webp")).expect("a sticker");
         assert_eq!(content.extra.and_then(|e| e["audio"].as_bool()), Some(false));
         assert_eq!(audio_sticker(&sticker("x")), false);
+    }
+
+    #[test]
+    fn sticker_metadata_survives_extraction_and_resend() {
+        let mut st = wa::message::StickerMessage::default();
+        st.direct_path = Some("/cdn/sticker".into());
+        st.media_key = Some(vec![7; 32]);
+        st.file_sha256 = Some(vec![8; 32]);
+        st.file_enc_sha256 = Some(vec![9; 32]);
+        st.file_length = Some(123);
+        st.mimetype = Some("application/was".into());
+        st.width = Some(512);
+        st.height = Some(512);
+        st.url = Some("https://example.invalid/sticker".into());
+        st.media_key_timestamp = Some(1234);
+        st.sticker_sent_ts = Some(5678);
+        st.is_animated = Some(true);
+        st.is_lottie = Some(true);
+        st.emojis = Some("😀 😃".into());
+        st.accessibility_label = Some("A cat".into());
+        st.is_avatar = Some(true);
+        st.is_ai_sticker = Some(true);
+        st.premium = Some(7);
+        let mut incoming = wa::Message::default();
+        incoming.sticker_message = MessageField::some(st);
+        let content = content(&incoming).expect("the sticker");
+        let media = content.media.expect("its media");
+        assert_eq!(media.url, "https://example.invalid/sticker");
+        assert_eq!(media.media_key_timestamp, 1234);
+        assert_eq!(media.sticker_sent_ts, 5678);
+        assert!(media.animated && media.is_lottie && media.is_avatar && media.is_ai_sticker);
+        assert_eq!(media.emojis, ["😀", "😃"]);
+        assert_eq!(media.accessibility_label, "A cat");
+        assert_eq!(media.premium, 7);
+        assert_eq!(
+            content.extra.and_then(|e| e["lottie"].as_bool()),
+            Some(true)
+        );
+
+        let audio = Media {
+            media_type: "sticker_audio",
+            direct_path: "/cdn/sound".into(),
+            media_key: vec![3; 32],
+            file_sha256: vec![4; 32],
+            file_enc_sha256: vec![5; 32],
+            file_length: 45,
+            mimetype: "audio/ogg".into(),
+            seconds: 2,
+            url: "https://example.invalid/sound".into(),
+            media_key_timestamp: 99,
+            ..Default::default()
+        };
+        let sent = forwarded("sticker", "", "", Some(&media), Some(&audio), 0, false)
+            .expect("the sticker can be sent again");
+        let proof = sent
+            .audio_sticker_message
+            .as_option()
+            .expect("the audio-sticker wrapper");
+        let inner = proof.message.as_option().expect("the wrapped message");
+        let sticker = inner
+            .sticker_message
+            .as_option()
+            .expect("the inner sticker");
+        assert_eq!(
+            sticker.url.as_deref(),
+            Some("https://example.invalid/sticker")
+        );
+        assert_eq!(sticker.media_key_timestamp, Some(1234));
+        assert_eq!(sticker.sticker_sent_ts, Some(5678));
+        assert_eq!(sticker.emojis.as_deref(), Some("😀 😃"));
+        assert_eq!(sticker.accessibility_label.as_deref(), Some("A cat"));
+        assert_eq!(sticker.premium, Some(7));
+        assert_eq!(sticker.is_animated, Some(true));
+        assert_eq!(sticker.is_lottie, Some(true));
+        assert_eq!(sticker.is_avatar, Some(true));
+        assert_eq!(sticker.is_ai_sticker, Some(true));
+        let Some(wa::message::sticker_message::Audio::AudioMessage(track)) = &sticker.audio else {
+            panic!("the inner track is preserved");
+        };
+        assert_eq!(track.direct_path.as_deref(), Some("/cdn/sound"));
+        assert_eq!(track.media_key_timestamp, Some(99));
+        assert_eq!(track.seconds, Some(2));
     }
 }

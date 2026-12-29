@@ -198,6 +198,14 @@ public sealed class Message : Observable
         set { if (Set(ref _mediaFailed, value)) Raise(nameof(IsMediaLoading)); }
     }
 
+    private string? _mediaFailureReason;
+    /// <summary>The core's current download error; cleared by a success or an explicit retry.</summary>
+    public string? MediaFailureReason
+    {
+        get => _mediaFailureReason;
+        set => Set(ref _mediaFailureReason, value);
+    }
+
     public bool HasMediaFile => _mediaPath is not null;
     public bool IsMediaLoading => HasMedia && _mediaPath is null && !_mediaFailed && (AutoDownloads || _downloadRequested);
 
@@ -232,7 +240,7 @@ public sealed class Message : Observable
     public bool IsStickerPair => Kind == MessageKind.Album && AlbumItems is { Count: > 0 } items && items[0].Kind == MessageKind.Sticker;
 
     /// <summary>What the row draws: its album's stickers, or just itself.</summary>
-    public IReadOnlyList<Message> Items => AlbumItems ?? [this];
+    public IReadOnlyList<Message> Items => AlbumItems ?? (Message[])[this];
 
     /// <summary>
     /// How wide a sticker row is: two places for a row of stickers, one for a sticker on its own.
@@ -265,6 +273,9 @@ public sealed class Message : Observable
     /// same mute button WhatsApp's own does.
     /// </summary>
     public bool IsAudioSticker { get; init; }
+
+    /// <summary>A TGS/Lottie sticker: the original file can be resent, but this build has no renderer.</summary>
+    public bool IsLottieSticker { get; init; }
 
     /// <summary>
     /// The track a sticker with sound carries: its own file, downloaded beside the sticker. Null

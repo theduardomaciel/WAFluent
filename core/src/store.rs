@@ -516,6 +516,25 @@ struct Quoted {
 /// Pseudo chat id the favourite stickers' files are stored under.
 pub const FAVORITES: &str = "favorites";
 
+const RECENTS_INITIALIZED: &str = "recent_stickers_initialized_v2";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecentRecordMode {
+    /// A real send, or the ordered initial replay: decay the other entries.
+    Send,
+    /// A newly discovered history row after initialization: never decay in arrival order.
+    CatchUp,
+}
+
+/// Panel-only collections have attachment rows but no message or real JID behind them.
+pub fn is_sticker_collection(chat_id: &str) -> bool {
+    chat_id == FAVORITES || chat_id.starts_with("pack:")
+}
+
+pub fn pack_collection(pack_id: &str) -> String {
+    format!("pack:{pack_id}")
+}
+
 /// What a history entry made from a chat's call message is called: this, the chat, `|`, the message.
 const CHAT_CALL: &str = "msg:";
 
@@ -607,6 +626,17 @@ CREATE TABLE IF NOT EXISTS media(
     height          INTEGER NOT NULL DEFAULT 0,
     seconds         INTEGER NOT NULL DEFAULT 0,
     waveform        BLOB,
+    url             TEXT NOT NULL DEFAULT '',
+    media_key_timestamp INTEGER NOT NULL DEFAULT 0,
+    sticker_sent_ts INTEGER NOT NULL DEFAULT 0,
+    animated        INTEGER NOT NULL DEFAULT 0,
+    is_lottie       INTEGER NOT NULL DEFAULT 0,
+    emojis          TEXT NOT NULL DEFAULT '[]',
+    accessibility_label TEXT NOT NULL DEFAULT '',
+    is_avatar       INTEGER NOT NULL DEFAULT 0,
+    is_ai_sticker   INTEGER NOT NULL DEFAULT 0,
+    premium         INTEGER NOT NULL DEFAULT 0,
+    reuploaded      INTEGER NOT NULL DEFAULT 0,
     path            TEXT NOT NULL DEFAULT '',
     PRIMARY KEY(chat_id, message_id)
 );
@@ -678,6 +708,15 @@ CREATE TABLE IF NOT EXISTS favorite_stickers(
     key TEXT PRIMARY KEY,
     ts  INTEGER NOT NULL
 );
+-- Web's dedicated recent-sticker collection: 32 rows, weight first, then recency.
+CREATE TABLE IF NOT EXISTS recent_stickers(
+    key TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    weight REAL NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS recent_stickers_order ON recent_stickers(weight DESC, ts DESC);
 -- Per-kind details (JSON: map pin, contact numbers, poll options, link card...) and the
 -- sender's JPEG preview.
 CREATE TABLE IF NOT EXISTS extras(
@@ -700,10 +739,15 @@ LEFT JOIN avatars a ON a.jid = c.id
 LEFT JOIN extras e ON e.chat_id = c.id AND e.message_id = m.id
 ";
 
-/// A media row as its Media and saved-file path, for the queries that select the columns in
-/// the order media() uses.
+/// Column order shared by every query that reads a full media row.
+const MEDIA_COLUMNS: &str = "media_type, direct_path, media_key, file_sha256, file_enc_sha256, file_length, mimetype, path,
+    width, height, seconds, waveform, url, media_key_timestamp, sticker_sent_ts, animated, is_lottie,
+    emojis, accessibility_label, is_avatar, is_ai_sticker, premium, reuploaded";
+
+/// A media row as its Media and saved-file path, for the queries that select MEDIA_COLUMNS.
 fn media_from_row(r: &rusqlite::Row) -> rusqlite::Result<(Media, String)> {
     let media_type: String = r.get(0)?;
+    let emojis: String = r.get(17)?;
     Ok((
         Media {
             media_type: match media_type.as_str() {
@@ -726,6 +770,17 @@ fn media_from_row(r: &rusqlite::Row) -> rusqlite::Result<(Media, String)> {
             height: r.get(9)?,
             seconds: r.get(10)?,
             waveform: r.get::<_, Option<Vec<u8>>>(11)?.unwrap_or_default(),
+            url: r.get(12)?,
+            media_key_timestamp: r.get(13)?,
+            sticker_sent_ts: r.get(14)?,
+            animated: r.get::<_, i64>(15)? != 0,
+            is_lottie: r.get::<_, i64>(16)? != 0,
+            emojis: serde_json::from_str(&emojis).unwrap_or_default(),
+            accessibility_label: r.get(18)?,
+            is_avatar: r.get::<_, i64>(19)? != 0,
+            is_ai_sticker: r.get::<_, i64>(20)? != 0,
+            premium: r.get(21)?,
+            reuploaded: r.get::<_, i64>(22)? != 0,
         },
         r.get(7)?,
     ))
@@ -748,16 +803,24 @@ impl Store {
         // number (or a message that never appears) with nothing said about it.
         db.busy_timeout(std::time::Duration::from_secs(10))?;
         // This app has no deployed users. Version 1 replaced the old single-ID pin table;
-        // version 2 deliberately replaces the identity cache rather than migrating unversioned
-        // names and aliases into ordering rules they never carried. Later opens keep both.
+        // version 2 replaced the identity cache rather than migrating unversioned names; version
+        // 3 replaces unreleased sticker metadata rather than ALTERing it into the new shape.
         let version = db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
         let reset_pins = version < 1;
         let reset_identities = version < 2;
+        let reset_stickers = version < 3;
         if reset_pins {
             db.execute_batch("DROP TABLE IF EXISTS pins;")?;
         }
         if reset_identities {
             db.execute_batch("DROP TABLE IF EXISTS names; DROP TABLE IF EXISTS aliases; DROP TABLE IF EXISTS numbers;")?;
+        }
+        if reset_stickers {
+            db.execute_batch(
+                "DROP TABLE IF EXISTS media;
+                 DROP TABLE IF EXISTS recent_stickers;
+                 DROP TABLE IF EXISTS favorite_stickers;",
+            )?;
         }
         db.execute_batch(SCHEMA)?;
         // Columns added later; "duplicate column" once they exist is fine.
@@ -804,8 +867,8 @@ impl Store {
         ] {
             let _ = db.execute(sql, []);
         }
-        if reset_identities {
-            db.pragma_update(None, "user_version", 2)?;
+        if version < 3 {
+            db.pragma_update(None, "user_version", 3)?;
         }
         let store = Self {
             db,
@@ -821,7 +884,7 @@ impl Store {
     /// begin, and commit failures roll back and are reported. Write failures are also rolled
     /// back when the call site routes them through `write_recorded` into `batch_error`; an
     /// a call site that still discards its SQL error is outside that guarantee.
-    pub fn batch<T>(&mut self, f: impl FnOnce(&Self) -> Result<T, String>) -> Result<T, String> {
+    pub fn batch<T>(&self, f: impl FnOnce(&Self) -> Result<T, String>) -> Result<T, String> {
         // A failure remembered from a write outside any batch must not poison this one.
         let _ = self.batch_error.borrow_mut().take();
         self.db.execute_batch("BEGIN").map_err(|e| e.to_string())?;
@@ -2957,25 +3020,93 @@ impl Store {
     /// time), not the local filing time — a full sync re-files everything and would
     /// otherwise order the panel by replay order instead of star order.
     pub fn set_favorite(&self, key: &str, m: &Media, ts: i64) {
-        self.write_recorded(
-            "INSERT INTO media(chat_id, message_id, media_type, direct_path, media_key, file_sha256,
-                               file_enc_sha256, file_length, mimetype, width, height)
-             VALUES(?1, ?2, 'sticker', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-             ON CONFLICT(chat_id, message_id) DO UPDATE SET
-                direct_path = excluded.direct_path, media_key = excluded.media_key,
-                file_sha256 = excluded.file_sha256, file_enc_sha256 = excluded.file_enc_sha256,
-                file_length = excluded.file_length, mimetype = excluded.mimetype,
-                width = excluded.width, height = excluded.height,
-                path = CASE WHEN media.path = ?11 AND excluded.direct_path <> ''
-                             AND excluded.direct_path <> media.direct_path
-                            THEN '' ELSE media.path END",
-            params![FAVORITES, key, m.direct_path, m.media_key, m.file_sha256, m.file_enc_sha256, m.file_length as i64, m.mimetype, m.width, m.height, crate::media::GONE],
-        );
+        self.upsert_sticker_media(FAVORITES, key, m);
         self.write_recorded(
             "INSERT INTO favorite_stickers(key, ts) VALUES(?1, ?2)
              ON CONFLICT(key) DO UPDATE SET ts = excluded.ts",
             params![key, ts],
         );
+    }
+
+    /// New sticker metadata for a favorite or first-party pack item.
+    pub fn upsert_sticker_media(&self, chat_id: &str, key: &str, m: &Media) {
+        debug_assert_eq!(m.media_type, "sticker");
+        self.upsert_media(chat_id, key, m);
+    }
+
+    /// Refresh an attachment without discarding its downloaded file. A changed CDN path clears
+    /// only the missing-file marker, so the next request can discover the new ciphertext.
+    pub fn upsert_media(&self, chat_id: &str, key: &str, m: &Media) {
+        let emojis = serde_json::to_string(&m.emojis).unwrap_or_default();
+        self.write_recorded(
+            "INSERT INTO media(chat_id, message_id, media_type, direct_path, media_key, file_sha256,
+                               file_enc_sha256, file_length, mimetype, width, height, seconds, waveform,
+                               url, media_key_timestamp, sticker_sent_ts, animated, is_lottie, emojis,
+                               accessibility_label, is_avatar, is_ai_sticker, premium, reuploaded)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
+             ON CONFLICT(chat_id, message_id) DO UPDATE SET
+                media_type = excluded.media_type,
+                direct_path = CASE WHEN excluded.direct_path <> '' THEN excluded.direct_path ELSE media.direct_path END,
+                media_key = CASE WHEN length(excluded.media_key) > 0 THEN excluded.media_key ELSE media.media_key END,
+                file_sha256 = CASE WHEN length(excluded.file_sha256) > 0 THEN excluded.file_sha256 ELSE media.file_sha256 END,
+                file_enc_sha256 = CASE WHEN length(excluded.file_enc_sha256) > 0 THEN excluded.file_enc_sha256 ELSE media.file_enc_sha256 END,
+                file_length = CASE WHEN excluded.file_length > 0 THEN excluded.file_length ELSE media.file_length END,
+                mimetype = CASE WHEN excluded.mimetype <> '' THEN excluded.mimetype ELSE media.mimetype END,
+                width = CASE WHEN excluded.width > 0 THEN excluded.width ELSE media.width END,
+                height = CASE WHEN excluded.height > 0 THEN excluded.height ELSE media.height END,
+                seconds = CASE WHEN excluded.seconds > 0 THEN excluded.seconds ELSE media.seconds END,
+                waveform = COALESCE(excluded.waveform, media.waveform),
+                url = CASE WHEN excluded.url <> '' THEN excluded.url ELSE media.url END,
+                media_key_timestamp = CASE WHEN excluded.media_key_timestamp > 0 THEN excluded.media_key_timestamp ELSE media.media_key_timestamp END,
+                sticker_sent_ts = CASE WHEN excluded.sticker_sent_ts > 0 THEN excluded.sticker_sent_ts ELSE media.sticker_sent_ts END,
+                animated = CASE
+                    WHEN length(excluded.file_sha256) > 0 AND excluded.file_sha256 <> media.file_sha256 THEN excluded.animated
+                    ELSE media.animated OR excluded.animated END,
+                is_lottie = CASE
+                    WHEN length(excluded.file_sha256) > 0 AND excluded.file_sha256 <> media.file_sha256 THEN excluded.is_lottie
+                    ELSE media.is_lottie OR excluded.is_lottie END,
+                emojis = CASE
+                    WHEN length(excluded.file_sha256) > 0 AND excluded.file_sha256 <> media.file_sha256 THEN excluded.emojis
+                    WHEN excluded.emojis <> '[]' THEN excluded.emojis ELSE media.emojis END,
+                accessibility_label = CASE
+                    WHEN length(excluded.file_sha256) > 0 AND excluded.file_sha256 <> media.file_sha256 THEN excluded.accessibility_label
+                    WHEN excluded.accessibility_label <> '' THEN excluded.accessibility_label ELSE media.accessibility_label END,
+                is_avatar = CASE
+                    WHEN length(excluded.file_sha256) > 0 AND excluded.file_sha256 <> media.file_sha256 THEN excluded.is_avatar
+                    ELSE media.is_avatar OR excluded.is_avatar END,
+                is_ai_sticker = CASE
+                    WHEN length(excluded.file_sha256) > 0 AND excluded.file_sha256 <> media.file_sha256 THEN excluded.is_ai_sticker
+                    ELSE media.is_ai_sticker OR excluded.is_ai_sticker END,
+                premium = CASE
+                    WHEN length(excluded.file_sha256) > 0 AND excluded.file_sha256 <> media.file_sha256 THEN excluded.premium
+                    WHEN excluded.premium <> 0 THEN excluded.premium ELSE media.premium END,
+                reuploaded = CASE
+                    WHEN length(excluded.file_sha256) > 0 AND excluded.file_sha256 <> media.file_sha256 THEN excluded.reuploaded
+                    ELSE media.reuploaded OR excluded.reuploaded END,
+                path = CASE
+                    WHEN length(excluded.file_sha256) > 0 AND excluded.file_sha256 <> media.file_sha256 THEN ''
+                    WHEN media.path = ?25 AND excluded.direct_path <> ''
+                         AND excluded.direct_path <> media.direct_path THEN ''
+                    ELSE media.path END",
+            params![chat_id, key, m.media_type, m.direct_path, m.media_key, m.file_sha256, m.file_enc_sha256,
+                    m.file_length as i64, m.mimetype, m.width, m.height, m.seconds,
+                    (!m.waveform.is_empty()).then_some(&m.waveform), m.url, m.media_key_timestamp, m.sticker_sent_ts,
+                    m.animated, m.is_lottie, emojis, m.accessibility_label, m.is_avatar, m.is_ai_sticker,
+                    m.premium, m.reuploaded, crate::media::GONE],
+        );
+    }
+
+    fn favorite_keys_for_hash(&self, hash: &[u8]) -> Vec<String> {
+        self.db
+            .prepare("SELECT key FROM favorite_stickers")
+            .and_then(|mut stmt| {
+                stmt.query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<String>, _>>()
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|key| sticker_file_hash(key).as_deref() == Some(hash))
+            .collect()
     }
 
     /// Favourites whose key is this sticker file's hash and that have no file of their own:
@@ -2985,23 +3116,8 @@ impl Store {
         if m.media_type != "sticker" || m.file_sha256.len() != 32 || m.direct_path.is_empty() {
             return Vec::new();
         }
-        use base64::Engine as _;
-        let keys: Vec<String> = self
-            .db
-            .prepare("SELECT key FROM favorite_stickers")
-            .and_then(|mut stmt| stmt.query_map([], |r| r.get(0))?.collect())
-            .unwrap_or_default();
         let mut healed = Vec::new();
-        for key in keys {
-            let Ok(raw) = base64::engine::general_purpose::STANDARD
-                .decode(&key)
-                .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(&key))
-            else {
-                continue;
-            };
-            if raw != m.file_sha256 {
-                continue;
-            }
+        for key in self.favorite_keys_for_hash(&m.file_sha256) {
             let path: Option<String> = self
                 .db
                 .query_row(
@@ -3028,12 +3144,67 @@ impl Store {
         healed
     }
 
+    /// Copy a chat sticker's sound track to each matching favorite. The favorite gets its own
+    /// download rather than a link to the chat's file, so unstarring cannot delete the chat's copy.
+    /// Returns keys whose metadata changed or whose own file needs to be fetched.
+    pub fn heal_favorite_audio_from_copy(&self, sticker: &Media, sound: &Media) -> Vec<String> {
+        if sticker.media_type != "sticker"
+            || sticker.file_sha256.len() != 32
+            || sound.media_type != "sticker_audio"
+            || sound.direct_path.is_empty()
+        {
+            return Vec::new();
+        }
+        let mut changed = Vec::new();
+        for key in self.favorite_keys_for_hash(&sticker.file_sha256) {
+            let sound_id = sound_key(&key);
+            let existing = self.media(FAVORITES, &sound_id);
+            let present = existing.as_ref().is_some_and(|(_, path)| {
+                !path.is_empty()
+                    && path != crate::media::GONE
+                    && std::path::Path::new(path).exists()
+            });
+            let metadata_changed = existing.as_ref().is_none_or(|(old, _)| old != sound);
+            if !metadata_changed && present {
+                continue;
+            }
+            if metadata_changed {
+                self.upsert_media(FAVORITES, &sound_id, sound);
+            }
+            if !present {
+                self.set_media_path(FAVORITES, &sound_id, "");
+            }
+            changed.push(key);
+        }
+        changed
+    }
+
     pub fn remove_favorite(&self, key: &str) {
         self.write_recorded("DELETE FROM favorite_stickers WHERE key = ?1", [key]);
-        if let Ok(path) = self.db.query_row("SELECT path FROM media WHERE chat_id = ?1 AND message_id = ?2", [FAVORITES, key], |r| r.get::<_, String>(0)) {
-            let _ = std::fs::remove_file(path);
+        for message_id in [key.to_string(), sound_key(key)] {
+            if let Ok(path) = self.db.query_row(
+                "SELECT path FROM media WHERE chat_id = ?1 AND message_id = ?2",
+                params![FAVORITES, &message_id],
+                |r| r.get::<_, String>(0),
+            ) && !path.is_empty()
+                && path != crate::media::GONE
+            {
+                // Sending from the panel can make a chat row reuse the collection's saved file.
+                // Unstarring removes only the collection's ownership, never a chat's last copy.
+                let shared = self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM media WHERE path = ?1 AND (chat_id <> ?2 OR message_id <> ?3))",
+                    params![path, FAVORITES, message_id],
+                    |r| r.get::<_, bool>(0),
+                ).unwrap_or(false);
+                if !shared {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            self.write_recorded(
+                "DELETE FROM media WHERE chat_id = ?1 AND message_id = ?2",
+                params![FAVORITES, &message_id],
+            );
         }
-        self.write_recorded("DELETE FROM media WHERE chat_id = ?1 AND message_id = ?2", [FAVORITES, key]);
     }
 
     /// The chat copy of a sticker by its plaintext hash — a live favourite mutation's filehash
@@ -3043,11 +3214,10 @@ impl Store {
     pub fn sticker_copy_by_file_sha256(&self, file_sha256: &[u8]) -> Option<Media> {
         let rows: Vec<(Media, String)> = self
             .db
-            .prepare(
-                "SELECT media_type, direct_path, media_key, file_sha256, file_enc_sha256, file_length, mimetype, path,
-                        width, height, seconds, waveform
-                 FROM media WHERE media_type = 'sticker' AND file_sha256 = ?1 AND chat_id != ?2 AND direct_path != ''",
-            )
+            .prepare(&format!(
+                "SELECT {MEDIA_COLUMNS} FROM media
+                 WHERE media_type = 'sticker' AND file_sha256 = ?1 AND chat_id != ?2 AND direct_path != ''"
+            ))
             .and_then(|mut stmt| {
                 stmt.query_map(params![file_sha256, FAVORITES], media_from_row)?.collect()
             })
@@ -3064,23 +3234,67 @@ impl Store {
         fallback
     }
 
+    /// The sound track belonging to a chat copy of this sticker file, if one is stored.
+    pub fn sticker_audio_copy_by_file_sha256(&self, file_sha256: &[u8]) -> Option<Media> {
+        let rows: Vec<(Media, String)> = self
+            .db
+            .prepare(&format!(
+                "SELECT {MEDIA_COLUMNS} FROM media
+                 WHERE media_type = 'sticker_audio' AND direct_path != '' AND chat_id != ?2
+                   AND EXISTS(SELECT 1 FROM media sticker
+                              WHERE sticker.chat_id = media.chat_id
+                                AND sticker.message_id || '#sound' = media.message_id
+                                AND sticker.file_sha256 = ?1)"
+            ))
+            .and_then(|mut stmt| {
+                stmt.query_map(params![file_sha256, FAVORITES], media_from_row)?
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut fallback = None;
+        for (media, path) in rows {
+            if !path.is_empty()
+                && path != crate::media::GONE
+                && std::path::Path::new(&path).exists()
+            {
+                return Some(media);
+            }
+            if fallback.is_none() {
+                fallback = Some(media);
+            }
+        }
+        fallback
+    }
+
     /// Favourite stickers, newest first.
     pub fn favorites(&self) -> Vec<crate::protocol::StickerDto> {
         self.db
             .prepare(
-                "SELECT f.key, x.width, x.height, x.path FROM favorite_stickers f
+                "SELECT f.key, f.ts, x.width, x.height, x.path, x.animated, x.is_lottie, x.emojis,
+                        EXISTS(SELECT 1 FROM media a WHERE a.chat_id = x.chat_id AND a.message_id = f.key || '#sound')
+                 FROM favorite_stickers f
                  JOIN media x ON x.chat_id = ?1 AND x.message_id = f.key
                  ORDER BY f.ts DESC, f.rowid DESC",
             )
             .and_then(|mut stmt| {
                 stmt.query_map([FAVORITES], |r| {
-                    let path: String = r.get(3)?;
+                    let path: String = r.get(4)?;
+                    let present = !path.is_empty() && std::path::Path::new(&path).exists();
+                    let emojis: String = r.get(7)?;
                     Ok(crate::protocol::StickerDto {
                         chat_id: FAVORITES.into(),
                         message_id: r.get(0)?,
-                        width: r.get(1)?,
-                        height: r.get(2)?,
-                        path: (!path.is_empty() && std::path::Path::new(&path).exists()).then_some(path),
+                        width: r.get(2)?,
+                        height: r.get(3)?,
+                        path: present.then_some(path.clone()),
+                        id: r.get(0)?,
+                        ts: r.get::<_, i64>(1)? * 1000,
+                        weight: None,
+                        animated: r.get::<_, i64>(5)? != 0 || (present && crate::extract::animated_file(&path)),
+                        lottie: r.get::<_, i64>(6)? != 0,
+                        has_audio: r.get::<_, i64>(8)? != 0,
+                        pack_id: None,
+                        emojis: serde_json::from_str(&emojis).unwrap_or_default(),
                     })
                 })?
                 .collect()
@@ -3106,33 +3320,202 @@ impl Store {
             .is_some_and(|data| data.contains("\"animated\":true"))
     }
 
-    /// Stickers you sent, newest first, each file once. WhatsApp's Recents are the ones you
-    /// used: the stickers other people send stay out, or they'd push yours off the panel.
+    /// Web's dedicated recent-sticker collection, initialized once from outgoing messages.
     pub fn recent_stickers(&self, limit: usize) -> Vec<crate::protocol::StickerDto> {
-        let rows: Vec<(String, String, u32, u32, String, Vec<u8>)> = self
+        if !self.initialize_recents() {
+            return Vec::new();
+        }
+        self.db
+            .prepare(
+                "SELECT r.key, r.chat_id, r.message_id, r.ts, r.weight, x.width, x.height, x.path,
+                        x.animated, x.is_lottie, x.emojis,
+                        EXISTS(SELECT 1 FROM media a WHERE a.chat_id = x.chat_id AND a.message_id = r.message_id || '#sound')
+                 FROM recent_stickers r
+                 JOIN media x ON x.chat_id = r.chat_id AND x.message_id = r.message_id
+                 ORDER BY r.weight DESC, r.ts DESC, r.rowid ASC LIMIT ?1",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map([limit.clamp(1, 32) as i64], |r| {
+                    let path: String = r.get(7)?;
+                    let present = !path.is_empty() && std::path::Path::new(&path).exists();
+                    let emojis: String = r.get(10)?;
+                    Ok(crate::protocol::StickerDto {
+                        chat_id: r.get(1)?,
+                        message_id: r.get(2)?,
+                        width: r.get(5)?,
+                        height: r.get(6)?,
+                        path: present.then_some(path.clone()),
+                        id: r.get(0)?,
+                        ts: r.get(3)?,
+                        weight: Some(r.get(4)?),
+                        animated: r.get::<_, i64>(8)? != 0 || (present && crate::extract::animated_file(&path)),
+                        lottie: r.get::<_, i64>(9)? != 0,
+                        has_audio: r.get::<_, i64>(11)? != 0,
+                        pack_id: None,
+                        emojis: serde_json::from_str(&emojis).unwrap_or_default(),
+                    })
+                })?
+                .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Record one successful outgoing sticker with Web's weight and timestamp rules.
+    pub fn record_recent_sticker(&self, chat_id: &str, message_id: &str, ts_ms: i64) -> bool {
+        self.initialize_recents_except(Some((chat_id, message_id)))
+            && self.record_recent_sticker_inner(chat_id, message_id, ts_ms, RecentRecordMode::Send)
+    }
+
+    /// History is a replay, not a new send arriving in real time. The first replay is ordered by
+    /// the messages' own timestamps; later discoveries catch up without decaying in arrival order.
+    pub fn record_history_sticker(&self, chat_id: &str, message_id: &str, ts_ms: i64) -> bool {
+        if !self.flag(RECENTS_INITIALIZED) {
+            return self.initialize_recents_except(None)
+                && self.media(chat_id, message_id).is_some_and(|(media, _)| media.media_type == "sticker");
+        }
+        self.record_recent_sticker_inner(chat_id, message_id, ts_ms, RecentRecordMode::CatchUp)
+    }
+
+    fn initialize_recents(&self) -> bool {
+        self.initialize_recents_except(None)
+    }
+
+    fn initialize_recents_except(&self, exclude: Option<(&str, &str)>) -> bool {
+        // Schema v3 replaced the unreleased table; this flag must backfill the new one once.
+        if self.flag(RECENTS_INITIALIZED) {
+            return true;
+        }
+        let rows: Vec<(String, String, i64)> = self
             .db
             .prepare(
-                "SELECT m.chat_id, m.id, x.width, x.height, x.path, x.file_sha256
-                 FROM messages m JOIN media x ON x.chat_id = m.chat_id AND x.message_id = m.id
-                 WHERE m.kind = 'sticker' AND m.from_me = 1 AND x.direct_path != ''
-                 ORDER BY m.ts DESC, m.rowid DESC LIMIT 2000",
+                "SELECT m.chat_id, m.id, m.ts FROM messages m
+                 JOIN media x ON x.chat_id = m.chat_id AND x.message_id = m.id
+                 WHERE m.kind = 'sticker' AND m.from_me = 1 AND x.media_type = 'sticker'
+                 ORDER BY m.ts ASC, m.rowid ASC",
             )
-            .and_then(|mut stmt| stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect())
-            .unwrap_or_default();
-        let mut seen = std::collections::HashSet::new();
-        rows.into_iter()
-            // One tile per sticker: the same file sent again moves to the top rather than
-            // repeating. Without a hash there's nothing to tell them apart by, so they stay.
-            .filter(|row| row.5.is_empty() || seen.insert(row.5.clone()))
-            .take(limit)
-            .map(|(chat_id, message_id, width, height, path, _)| crate::protocol::StickerDto {
-                path: (!path.is_empty() && std::path::Path::new(&path).exists()).then_some(path),
-                chat_id,
-                message_id,
-                width,
-                height,
+            .and_then(|mut stmt| {
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect()
             })
-            .collect()
+            .unwrap_or_default();
+        let initialize = |s: &Store| -> Result<(), String> {
+            for (chat_id, message_id, ts) in &rows {
+                if exclude == Some((chat_id.as_str(), message_id.as_str())) {
+                    continue;
+                }
+                if !s.record_recent_sticker_inner(chat_id, message_id, ts.saturating_mul(1000), RecentRecordMode::Send) {
+                    return Err(format!(
+                        "could not initialize recent sticker {chat_id}/{message_id}"
+                    ));
+                }
+            }
+            s.set_flag(RECENTS_INITIALIZED)
+        };
+        if self.db.is_autocommit() {
+            self.batch(initialize).is_ok()
+        } else {
+            // The caller already owns the history transaction; its rollback covers this too.
+            initialize(self).is_ok() && self.batch_error.borrow().is_none()
+        }
+    }
+
+    fn record_recent_sticker_inner(&self, chat_id: &str, message_id: &str, ts_ms: i64, mode: RecentRecordMode) -> bool {
+        let Some((media, _)) = self.media(chat_id, message_id) else {
+            return false;
+        };
+        if media.media_type != "sticker" {
+            return false;
+        }
+        let key = recent_key(chat_id, message_id, &media.file_sha256);
+        let ts_ms = if media.sticker_sent_ts > 0 {
+            media.sticker_sent_ts
+        } else {
+            ts_ms
+        };
+        let write = |s: &Store| -> Result<(), String> {
+            if mode == RecentRecordMode::Send {
+                // Every other entry loses a little weight; the reused entry is handled below.
+                s.write_recorded(
+                    "UPDATE recent_stickers SET weight = ROUND(weight * 0.9, 2) WHERE key <> ?1",
+                    [&key],
+                );
+            }
+            let existing =
+                s.db.query_row(
+                    "SELECT ts, weight FROM recent_stickers WHERE key = ?1",
+                    [&key],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            if let Some((old_ts, old_weight)) = existing {
+                if mode == RecentRecordMode::CatchUp && ts_ms <= old_ts {
+                    // An older row discovered late is not a newer reuse of this file.
+                    return Ok(());
+                }
+                // Web keeps the original msgId and moves only the timestamp. Its transient
+                // isNewSticker marker keeps a new row at 1 during insertion; every later reuse
+                // of an existing row gains one, rounded to two decimals like the other weights.
+                let weight = ((old_weight + 1.0) * 100.0).round() / 100.0;
+                s.write_recorded(
+                    "UPDATE recent_stickers SET ts = ?2, weight = ?3 WHERE key = ?1",
+                    params![key, old_ts.max(ts_ms), weight],
+                );
+            } else {
+                s.write_recorded(
+                    "INSERT INTO recent_stickers(key, chat_id, message_id, ts, weight)
+                     VALUES(?1, ?2, ?3, ?4, 1)",
+                    params![key, chat_id, message_id, ts_ms],
+                );
+            }
+            s.write_recorded(
+                "DELETE FROM recent_stickers WHERE key NOT IN
+                 (SELECT key FROM recent_stickers ORDER BY weight DESC, ts DESC, rowid ASC LIMIT 32)",
+                [],
+            );
+            Ok(())
+        };
+        if self.db.is_autocommit() {
+            self.batch(write).is_ok()
+        } else {
+            // History already owns the transaction; never issue a nested BEGIN.
+            write(self).is_ok() && self.batch_error.borrow().is_none()
+        }
+    }
+
+    /// Apply Web's remove-recent mutation. A newer entry survives a timestamped removal;
+    /// no timestamp removes the current entry unconditionally. A future send can re-add it.
+    pub fn remove_recent_sticker(&self, key: &str, last_sticker_sent_ts: Option<i64>) -> bool {
+        let key = normalize_recent_key(key);
+        if key.is_empty() {
+            return false;
+        }
+        let removed = match last_sticker_sent_ts {
+            Some(ts) => self.write_recorded(
+                "DELETE FROM recent_stickers WHERE key = ?1 AND ts <= ?2",
+                params![key, ts],
+            ),
+            None => self.write_recorded("DELETE FROM recent_stickers WHERE key = ?1", [&key]),
+        };
+        removed > 0
+    }
+
+    /// The entry timestamp Web puts in an outgoing remove-recent mutation.
+    pub fn recent_sticker_timestamp(&self, key: &str) -> Option<i64> {
+        if !self.initialize_recents() {
+            return None;
+        }
+        let key = normalize_recent_key(key);
+        self.db
+            .query_row(
+                "SELECT ts FROM recent_stickers WHERE key = ?1",
+                [&key],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
     }
 
     /// The same sticker as it came in a chat (the newest copy), for a favourite whose own app
@@ -3246,22 +3629,26 @@ impl Store {
 
     /// True when the attachment details are new (not already stored).
     pub fn insert_media(&self, chat_id: &str, message_id: &str, m: &Media) -> bool {
+        let emojis = serde_json::to_string(&m.emojis).unwrap_or_default();
         self.write_recorded(
             "INSERT OR IGNORE INTO media(chat_id, message_id, media_type, direct_path, media_key, file_sha256,
-                                         file_enc_sha256, file_length, mimetype, width, height, seconds, waveform)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                                         file_enc_sha256, file_length, mimetype, width, height, seconds, waveform,
+                                         url, media_key_timestamp, sticker_sent_ts, animated, is_lottie, emojis,
+                                         accessibility_label, is_avatar, is_ai_sticker, premium, reuploaded)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
             params![
                 chat_id, message_id, m.media_type, m.direct_path, m.media_key, m.file_sha256,
                 m.file_enc_sha256, m.file_length as i64, m.mimetype, m.width, m.height, m.seconds,
-                (!m.waveform.is_empty()).then_some(&m.waveform)
+                (!m.waveform.is_empty()).then_some(&m.waveform), m.url, m.media_key_timestamp, m.sticker_sent_ts,
+                m.animated, m.is_lottie, emojis, m.accessibility_label, m.is_avatar, m.is_ai_sticker, m.premium, m.reuploaded
             ],
         ) > 0
     }
 
-    /// The phone re-uploaded an expired attachment: its new CDN path.
+    /// The phone re-uploaded an expired attachment: its new CDN path and ciphertext may differ.
     pub fn set_direct_path(&self, chat_id: &str, message_id: &str, direct_path: &str) {
         self.write_recorded(
-            "UPDATE media SET direct_path = ?3 WHERE chat_id = ?1 AND message_id = ?2",
+            "UPDATE media SET direct_path = ?3, reuploaded = 1 WHERE chat_id = ?1 AND message_id = ?2",
             params![chat_id, message_id, direct_path],
         );
     }
@@ -3270,9 +3657,9 @@ impl Store {
     pub fn media(&self, chat_id: &str, message_id: &str) -> Option<(Media, String)> {
         self.db
             .query_row(
-                "SELECT media_type, direct_path, media_key, file_sha256, file_enc_sha256, file_length, mimetype, path,
-                        width, height, seconds, waveform
-                 FROM media WHERE chat_id = ?1 AND message_id = ?2",
+                &format!(
+                    "SELECT {MEDIA_COLUMNS} FROM media WHERE chat_id = ?1 AND message_id = ?2"
+                ),
                 [chat_id, message_id],
                 media_from_row,
             )
@@ -3684,6 +4071,36 @@ fn pin_expiry(
     (base_ms / 1000).saturating_add(i64::from(duration))
 }
 
+fn recent_key(chat_id: &str, message_id: &str, file_sha256: &[u8]) -> String {
+    use base64::Engine as _;
+    if file_sha256.is_empty() {
+        format!("message:{chat_id}/{message_id}")
+    } else {
+        base64::engine::general_purpose::STANDARD.encode(file_sha256)
+    }
+}
+
+fn decode_sticker_key(key: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD};
+    STANDARD
+        .decode(key)
+        .or_else(|_| URL_SAFE.decode(key))
+        .or_else(|_| URL_SAFE_NO_PAD.decode(key))
+        .ok()
+}
+
+pub(crate) fn sticker_file_hash(key: &str) -> Option<Vec<u8>> {
+    decode_sticker_key(key).filter(|hash| hash.len() == 32)
+}
+
+pub(crate) fn normalize_recent_key(key: &str) -> String {
+    use base64::Engine as _;
+    decode_sticker_key(key)
+        .map(|raw| base64::engine::general_purpose::STANDARD.encode(raw))
+        .unwrap_or_else(|| key.to_string())
+}
+
 /// A sticker with sound is two files, and an attachment row is one file keyed by its message: the
 /// track is filed under the message's own id plus this suffix, so asking for it is asking for an
 /// attachment like any other and neither file can take the other's place.
@@ -3954,8 +4371,8 @@ mod tests {
         assert_eq!((media.preview.text.as_str(), media.preview.label), ("The waterfall", false));
     }
 
-    /// The panel's Recents are the stickers you sent, newest first, each file once: the ones
-    /// other people send must not push yours out.
+    /// The panel's Recents are the stickers you sent, each file once: the ones other people
+    /// send must not push yours out. Backfill replays Web's weight rules oldest to newest.
     #[test]
     fn recents_are_the_stickers_you_sent() {
         let s = store();
@@ -3964,10 +4381,138 @@ mod tests {
         sticker(&s, chat_id, "A", true, 100, "mine-1");
         sticker(&s, chat_id, "B", false, 200, "theirs");
         sticker(&s, chat_id, "C", true, 300, "mine-2");
-        sticker(&s, chat_id, "D", true, 400, "mine-1");   // sent again: one tile, newest place
+        sticker(&s, chat_id, "D", true, 400, "mine-1");
 
-        let recents: Vec<String> = s.recent_stickers(10).into_iter().map(|s| s.message_id).collect();
-        assert_eq!(recents, ["D", "C"]);   // A is the same file as D: one tile, at its newest place
+        let recents = s.recent_stickers(10);
+        let ids: Vec<String> = recents.iter().map(|s| s.message_id.clone()).collect();
+        assert_eq!(
+            ids,
+            ["A", "C"],
+            "reuse keeps the original msgId, as Web does"
+        );
+        assert_eq!(
+            recents[0].ts, 400_000,
+            "reuse moves the existing entry's timestamp"
+        );
+        assert_eq!(
+            recents[0].weight,
+            Some(1.9),
+            "A decayed to .9 when C arrived, then gained 1"
+        );
+        assert_eq!(
+            recents[1].weight,
+            Some(0.9),
+            "every other entry decays by .9 on a send"
+        );
+        assert_eq!(recents[0].id, recent_key(chat_id, "A", b"mine-1"));
+        assert_ne!(
+            recents[0].id, recents[1].id,
+            "different files keep different tiles"
+        );
+    }
+
+    #[test]
+    fn a_new_recent_starts_at_one_and_each_later_reuse_gains_one() {
+        let s = store();
+        let chat_id = "5511999990002@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        sticker(&s, chat_id, "A", true, 100, "mine-1");
+        assert!(s.record_recent_sticker(chat_id, "A", 100_000));
+        assert_eq!(s.recent_stickers(10)[0].weight, Some(1.0));
+
+        sticker(&s, chat_id, "C", true, 300, "mine-2");
+        assert!(s.record_recent_sticker(chat_id, "C", 300_000));
+        sticker(&s, chat_id, "D", true, 400, "mine-1");
+        assert!(s.record_recent_sticker(chat_id, "D", 400_000));
+        sticker(&s, chat_id, "E", true, 500, "mine-1");
+        assert!(s.record_recent_sticker(chat_id, "E", 500_000));
+
+        let recents = s.recent_stickers(10);
+        assert_eq!(
+            recents[0].message_id, "A",
+            "neither reuse replaces the original msgId"
+        );
+        assert_eq!(recents[0].ts, 500_000);
+        assert_eq!(recents[0].weight, Some(2.9));
+        assert_eq!(
+            recents[1].weight,
+            Some(0.81),
+            "two later sends decayed C: 1 -> .9 -> .81"
+        );
+    }
+
+    #[test]
+    fn recent_removal_obeys_its_timestamp_and_a_future_send_can_readd() {
+        let s = store();
+        let chat_id = "5511999990002@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        sticker(&s, chat_id, "A", true, 100, "mine-1");
+        sticker(&s, chat_id, "C", true, 300, "mine-2");
+        let recents = s.recent_stickers(10);
+        let key = recents
+            .iter()
+            .find(|x| x.message_id == "A")
+            .expect("A's recent row")
+            .id
+            .clone();
+
+        s.remove_recent_sticker(&key, Some(99_999));
+        assert!(
+            s.recent_stickers(10).iter().any(|x| x.id == key),
+            "an older removal leaves a newer entry"
+        );
+        s.remove_recent_sticker(&key, Some(100_000));
+        assert!(
+            !s.recent_stickers(10).iter().any(|x| x.id == key),
+            "the timestamp boundary removes"
+        );
+        assert!(
+            !s.recent_stickers(10).iter().any(|x| x.id == key),
+            "opening the panel does not backfill it again"
+        );
+
+        sticker(&s, chat_id, "D", true, 400, "mine-1");
+        assert!(s.record_recent_sticker(chat_id, "D", 400_000));
+        assert!(
+            s.recent_stickers(10)
+                .iter()
+                .any(|x| x.id == key && x.message_id == "D"),
+            "a future send re-adds it"
+        );
+        s.remove_recent_sticker(&key, None);
+        assert!(
+            !s.recent_stickers(10).iter().any(|x| x.id == key),
+            "no timestamp removes unconditionally"
+        );
+    }
+
+    #[test]
+    fn recents_are_capped_at_32_and_accept_url_safe_event_keys() {
+        let s = store();
+        let chat_id = "5511999990002@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        for n in 0..33 {
+            sticker(
+                &s,
+                chat_id,
+                &format!("S{n:02}"),
+                true,
+                n + 1,
+                &format!("hash-{n:02}"),
+            );
+        }
+        let recents = s.recent_stickers(120);
+        assert_eq!(recents.len(), 32);
+        assert_eq!(recents.first().map(|x| x.message_id.as_str()), Some("S32"));
+        assert_eq!(recents.last().map(|x| x.message_id.as_str()), Some("S01"));
+
+        use base64::Engine as _;
+        let standard = base64::engine::general_purpose::STANDARD.encode([251, 255]);
+        let url_safe = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([251, 255]);
+        assert_eq!(standard, "+/8=");
+        assert_eq!(url_safe, "-_8");
+        assert_eq!(normalize_recent_key(&url_safe), standard);
+        s.remove_recent_sticker(&url_safe, None);
     }
 
     /// A pin holds what a chat's preview holds — the line, the kind, and whether the line is a
@@ -4312,16 +4857,20 @@ mod tests {
                 let rows: i64 = s.db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap();
                 assert_eq!(rows, 0, "the unversioned {table} rows are discarded once");
             }
-            let version: i64 = s.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-            assert_eq!(version, 2);
+            let version: i64 =
+                s.db.pragma_query_value(None, "user_version", |r| r.get(0))
+                    .unwrap();
+            assert_eq!(version, 3);
             s.add_alias(cus, lid);
             s.set_full_name(cus, "New", FullNameSource::AppState, 10);
             assert_eq!(s.person_name(pn, ""), "New");
         }
         {
             let s = Store::open(&path).expect("the reopened database");
-            let version: i64 = s.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-            assert_eq!(version, 2, "reopening must not reset identity again");
+            let version: i64 =
+                s.db.pragma_query_value(None, "user_version", |r| r.get(0))
+                    .unwrap();
+            assert_eq!(version, 3, "reopening must not reset identity again");
             assert_eq!(s.person_name(pn, ""), "New");
             assert_eq!(s.canonical(cus), s.canonical(lid));
             let rows: i64 = s.db.query_row("SELECT COUNT(*) FROM names", [], |r| r.get(0)).unwrap();
@@ -4354,18 +4903,112 @@ mod tests {
             let s = Store::open(&path).expect("the reset database");
             let old_rows: i64 = s.db.query_row("SELECT COUNT(*) FROM pins", [], |r| r.get(0)).unwrap();
             assert_eq!(old_rows, 0, "the old single-id rows are discarded once");
-            let version: i64 = s.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-            assert_eq!(version, 2);
+            let version: i64 =
+                s.db.pragma_query_value(None, "user_version", |r| r.get(0))
+                    .unwrap();
+            assert_eq!(version, 3);
             s.ensure_chat(chat_id, false);
             s.insert_message(chat_id, &message("P1", chat_id, 123));
             assert!(apply_test_pin(&s, chat_id, "P1", "E1", true, Some(604_800), unix_now() * 1000));
         }
         {
             let s = Store::open(&path).expect("the reopened database");
-            assert_eq!(s.pins(chat_id).len(), 1, "version 2 keeps the new pin table");
+            assert_eq!(
+                s.pins(chat_id).len(),
+                1,
+                "version 3 keeps the new pin table"
+            );
             assert_eq!(pin_row(&s, chat_id, "P1").1, "E1");
-            let version: i64 = s.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-            assert_eq!(version, 2, "reopening must not reset the table again");
+            let version: i64 =
+                s.db.pragma_query_value(None, "user_version", |r| r.get(0))
+                    .unwrap();
+            assert_eq!(version, 3, "reopening must not reset the table again");
+        }
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn sticker_schema_reset_replaces_unreleased_rows_and_happens_once() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "wafluent-sticker-schema-{}-{unique}.db",
+            std::process::id()
+        ));
+        {
+            let db = rusqlite::Connection::open(&path).expect("the version-2 database");
+            db.execute_batch(
+                "CREATE TABLE media(old TEXT);
+                 INSERT INTO media VALUES('old');
+                 CREATE TABLE recent_stickers(old TEXT);
+                 INSERT INTO recent_stickers VALUES('old');
+                 CREATE TABLE favorite_stickers(old TEXT);
+                 INSERT INTO favorite_stickers VALUES('old');
+                 CREATE TABLE flags(key TEXT PRIMARY KEY);
+                 INSERT INTO flags VALUES('recent_stickers_initialized_v1'), ('favorite_stickers_synced_v8');
+                 PRAGMA user_version = 2;",
+            )
+            .expect("the old sticker tables");
+        }
+        {
+            let s = Store::open(&path).expect("the version-3 database");
+            for table in ["media", "recent_stickers", "favorite_stickers"] {
+                let rows: i64 =
+                    s.db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                        .unwrap();
+                assert_eq!(
+                    rows, 0,
+                    "unreleased {table} rows are replaced, not migrated"
+                );
+            }
+            let columns: i64 =
+                s.db.query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('media') WHERE name IN
+                 ('url','media_key_timestamp','sticker_sent_ts','animated','is_lottie','emojis',
+                  'accessibility_label','is_avatar','is_ai_sticker','premium','reuploaded')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(columns, 11);
+            assert!(
+                !s.flag("recent_stickers_initialized_v2"),
+                "the old v1 flag does not suppress backfill"
+            );
+            assert!(
+                !s.flag(crate::STICKERS_SYNCED),
+                "the old v8 flag does not suppress the replay"
+            );
+            let version: i64 =
+                s.db.pragma_query_value(None, "user_version", |r| r.get(0))
+                    .unwrap();
+            assert_eq!(version, 3);
+            s.insert_media(
+                FAVORITES,
+                "new",
+                &Media {
+                    media_type: "sticker",
+                    direct_path: "/cdn/new".into(),
+                    url: "https://example.invalid/new".into(),
+                    ..Default::default()
+                },
+            );
+            s.set_flag("recent_stickers_initialized_v2")
+                .expect("the new flag");
+        }
+        {
+            let s = Store::open(&path).expect("the reopened database");
+            let version: i64 =
+                s.db.pragma_query_value(None, "user_version", |r| r.get(0))
+                    .unwrap();
+            assert_eq!(version, 3, "reopening does not reset sticker tables again");
+            let (media, _) = s.media(FAVORITES, "new").expect("the new row survives");
+            assert_eq!(media.url, "https://example.invalid/new");
+            assert!(s.flag("recent_stickers_initialized_v2"));
         }
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
@@ -4529,6 +5172,231 @@ mod tests {
         let (media, _) = s.media(FAVORITES, &key).expect("the favourite's row");
         assert_eq!(media.direct_path, "/cdn/fresh");
         assert_eq!(media.file_sha256, hash.to_vec());
+    }
+
+    #[test]
+    fn favorite_audio_heals_without_aliasing_the_chats_file() {
+        use base64::Engine as _;
+        let s = store();
+        let chat_id = "5511999990003@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        let hash = [7u8; 32];
+        let key = base64::engine::general_purpose::STANDARD.encode(hash);
+        let sticker = Media {
+            media_type: "sticker",
+            direct_path: "/cdn/sticker".into(),
+            file_sha256: hash.to_vec(),
+            mimetype: "image/webp".into(),
+            ..Default::default()
+        };
+        let sound = Media {
+            media_type: "sticker_audio",
+            direct_path: "/cdn/sound".into(),
+            media_key: vec![3; 32],
+            file_sha256: vec![4; 32],
+            file_enc_sha256: vec![5; 32],
+            mimetype: "audio/ogg".into(),
+            seconds: 2,
+            ..Default::default()
+        };
+        s.set_favorite(&key, &sticker, 100);
+        s.insert_media(chat_id, "M1", &sticker);
+        s.insert_media(chat_id, &sound_key("M1"), &sound);
+        assert_eq!(
+            s.sticker_audio_copy_by_file_sha256(&hash),
+            Some(sound.clone())
+        );
+
+        assert_eq!(
+            s.heal_favorite_audio_from_copy(&sticker, &sound),
+            vec![key.clone()]
+        );
+        let (stored, path) = s
+            .media(FAVORITES, &sound_key(&key))
+            .expect("the favorite's track");
+        assert_eq!(stored, sound);
+        assert_eq!(
+            path, "",
+            "the favorite fetches its own file instead of aliasing the chat's"
+        );
+        assert!(s.favorites()[0].has_audio);
+
+        let unique = format!("wafluent-audio-{}-{}", std::process::id(), key.len());
+        let chat_file = std::env::temp_dir().join(format!("{unique}-chat.ogg"));
+        let favorite_file = std::env::temp_dir().join(format!("{unique}-favorite.ogg"));
+        std::fs::write(&chat_file, b"chat").expect("the chat fixture");
+        std::fs::write(&favorite_file, b"favorite").expect("the favorite fixture");
+        s.set_media_path(
+            chat_id,
+            &sound_key("M1"),
+            chat_file.to_string_lossy().as_ref(),
+        );
+        s.set_media_path(
+            FAVORITES,
+            &sound_key(&key),
+            favorite_file.to_string_lossy().as_ref(),
+        );
+        assert!(
+            s.heal_favorite_audio_from_copy(&sticker, &sound).is_empty(),
+            "a present unchanged track needs no work"
+        );
+        s.remove_favorite(&key);
+        assert!(
+            !favorite_file.exists(),
+            "unstarring removes the favorite-owned track"
+        );
+        assert!(
+            chat_file.exists(),
+            "unstarring never removes the chat's track"
+        );
+        let _ = std::fs::remove_file(chat_file);
+        let _ = std::fs::remove_file(favorite_file);
+    }
+
+    #[test]
+    fn unstarring_does_not_delete_a_file_still_referenced_by_a_chat() {
+        use base64::Engine as _;
+        let s = store();
+        let chat_id = "5511999990003@s.whatsapp.net";
+        let key = base64::engine::general_purpose::STANDARD.encode([7u8; 32]);
+        let sticker = Media {
+            media_type: "sticker",
+            direct_path: "/cdn/sticker".into(),
+            file_sha256: vec![7; 32],
+            mimetype: "image/webp".into(),
+            ..Default::default()
+        };
+        s.set_favorite(&key, &sticker, 100);
+        s.insert_media(chat_id, "M1", &sticker);
+        let unique = format!("wafluent-shared-{}-{}", std::process::id(), key.len());
+        let file = std::env::temp_dir().join(format!("{unique}.webp"));
+        std::fs::write(&file, b"sticker").expect("the shared fixture");
+        let path = file.to_string_lossy().into_owned();
+        s.set_media_path(FAVORITES, &key, &path);
+        s.set_media_path(chat_id, "M1", &path); // a panel send reused the collection's file
+
+        s.remove_favorite(&key);
+
+        assert!(
+            file.exists(),
+            "unstarring removes ownership, not the chat's last local copy"
+        );
+        assert_eq!(s.media(chat_id, "M1").expect("the chat row").1, path);
+        assert!(s.media(FAVORITES, &key).is_none());
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn media_upsert_keeps_same_content_but_not_a_different_file() {
+        let s = store();
+        let key = "sticker";
+        let original = Media {
+            media_type: "sticker",
+            direct_path: "/cdn/old".into(),
+            file_sha256: vec![7; 32],
+            file_enc_sha256: vec![8; 32],
+            mimetype: "image/webp".into(),
+            ..Default::default()
+        };
+        s.insert_media(FAVORITES, key, &original);
+        s.set_media_path(FAVORITES, key, "/cached/old");
+        let refreshed = Media {
+            direct_path: "/cdn/new".into(),
+            ..original.clone()
+        };
+        s.upsert_media(FAVORITES, key, &refreshed);
+        assert_eq!(s.media(FAVORITES, key).expect("the row").1, "/cached/old");
+
+        s.set_media_path(FAVORITES, key, crate::media::GONE);
+        let retry = Media {
+            direct_path: "/cdn/retry".into(),
+            ..refreshed
+        };
+        s.upsert_media(FAVORITES, key, &retry);
+        assert_eq!(
+            s.media(FAVORITES, key).expect("the row").1,
+            "",
+            "a new path retries a missing file"
+        );
+
+        s.set_media_path(FAVORITES, key, "/cached/old");
+        let different = Media {
+            file_sha256: vec![9; 32],
+            ..retry
+        };
+        s.upsert_media(FAVORITES, key, &different);
+        assert_eq!(
+            s.media(FAVORITES, key).expect("the row").1,
+            "",
+            "different plaintext invalidates the old file"
+        );
+    }
+
+    #[test]
+    fn sparse_sticker_metadata_preserves_the_download_and_its_file() {
+        let s = store();
+        let key = "sticker";
+        let original = Media {
+            media_type: "sticker",
+            direct_path: "/cdn/original".into(),
+            media_key: vec![3; 32],
+            file_sha256: vec![7; 32],
+            file_enc_sha256: vec![8; 32],
+            file_length: 123,
+            mimetype: "image/webp".into(),
+            width: 512,
+            height: 256,
+            seconds: 2,
+            waveform: vec![1, 2, 3],
+            url: "https://example.invalid/original".into(),
+            media_key_timestamp: 1_000,
+            sticker_sent_ts: 2_000,
+            animated: true,
+            is_lottie: true,
+            emojis: vec!["😀".into()],
+            accessibility_label: "a smiling sticker".into(),
+            is_avatar: true,
+            is_ai_sticker: true,
+            premium: 7,
+            reuploaded: true,
+            ..Default::default()
+        };
+        s.insert_media(FAVORITES, key, &original);
+        s.set_media_path(FAVORITES, key, "/cached/original");
+
+        s.upsert_media(
+            FAVORITES,
+            key,
+            &Media {
+                media_type: "sticker".into(),
+                ..Default::default()
+            },
+        );
+
+        let (merged, path) = s.media(FAVORITES, key).expect("the merged row");
+        assert_eq!(
+            merged, original,
+            "empty fields mean not supplied, not erased"
+        );
+        assert_eq!(
+            path, "/cached/original",
+            "a blob hash never compares equal to a text empty string"
+        );
+
+        s.upsert_media(
+            FAVORITES,
+            key,
+            &Media {
+                media_type: "sticker".into(),
+                file_sha256: vec![9; 32],
+                ..Default::default()
+            },
+        );
+        let (replaced, path) = s.media(FAVORITES, key).expect("the different file");
+        assert_eq!(path, "", "a different plaintext hash invalidates the old file");
+        assert!(!replaced.animated && !replaced.is_lottie && !replaced.is_avatar && !replaced.is_ai_sticker);
+        assert!(replaced.emojis.is_empty() && replaced.accessibility_label.is_empty());
+        assert_eq!(replaced.premium, 0, "metadata belongs to the new hash, not the old file");
     }
 
     /// One person has two addresses (a number and a LID) and a name is kept under whichever
@@ -4851,7 +5719,7 @@ mod tests {
     /// back instead of committing, and its error is handed back to the caller.
     #[test]
     fn a_failed_batch_rolls_back_every_write() {
-        let mut s = store();
+        let s = store();
         let chat_id = "5511999990042@s.whatsapp.net";
         let result: Result<(), String> = s.batch(|s| {
             s.ensure_chat(chat_id, false);
@@ -4878,7 +5746,7 @@ mod tests {
     /// outside any transaction.
     #[test]
     fn a_batch_that_cannot_begin_propagates_the_error() {
-        let mut s = store();
+        let s = store();
         s.db.execute_batch("BEGIN").expect("the outer transaction");
         let ran = std::cell::Cell::new(false);
         let result: Result<(), String> = s.batch(|_| {
@@ -5020,7 +5888,7 @@ mod tests {
     /// half-done.
     #[test]
     fn a_failed_write_inside_a_batch_rolls_back_and_reports() {
-        let mut s = store();
+        let s = store();
         let chat_id = "5511999990051@s.whatsapp.net";
         s.db.execute_batch("DROP TABLE aliases").expect("drop the aliases table");
         let result: Result<(), String> = s.batch(|s| {
@@ -5156,7 +6024,7 @@ mod tests {
     /// with the name missing.
     #[test]
     fn a_failed_name_write_inside_a_batch_rolls_back() {
-        let mut s = store();
+        let s = store();
         let chat_id = "5511999990054@s.whatsapp.net";
         s.db.execute_batch("DROP TABLE names").expect("drop the names table");
         let result: Result<(), String> = s.batch(|s| {

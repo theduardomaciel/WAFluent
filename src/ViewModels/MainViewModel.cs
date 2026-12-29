@@ -80,7 +80,12 @@ public sealed partial class MainViewModel : Observable
                 if (Find(chatId, messageId[..^Message.SoundSuffix.Length]) is { } voiced) voiced.StickerAudio = path;
                 return;
             }
-            if (Find(chatId, messageId) is { } m) { m.MediaPath = path; m.MediaFailed = false; }
+            if (Find(chatId, messageId) is { } m)
+            {
+                m.MediaPath = path;
+                m.MediaFailed = false;
+                m.MediaFailureReason = null;
+            }
         };
         core.MediaFailed += (chatId, messageId, reason) =>
         {
@@ -96,7 +101,11 @@ public sealed partial class MainViewModel : Observable
                     trackless.StickerAudioMissing = true;
                 return;
             }
-            if (Find(chatId, messageId) is { } m) m.MediaFailed = true;
+            if (Find(chatId, messageId) is { } m)
+            {
+                m.MediaFailed = true;
+                m.MediaFailureReason = reason;
+            }
         };
         core.ChatMediaReceived += OnChatMedia;
         WireStatuses(core);
@@ -131,7 +140,7 @@ public sealed partial class MainViewModel : Observable
 
     /// <summary>A chat's messages with albums opened up into their items.</summary>
     public static IEnumerable<Message> Everything(Chat chat) =>
-        chat.Messages.SelectMany(m => m.AlbumItems ?? (IEnumerable<Message>)[m]);
+        chat.Messages.SelectMany(m => m.AlbumItems ?? (Message[])[m]);
 
     /// <summary>The oldest real wire key; album rows and local `notice-` rows are not phone anchors.</summary>
     private static Message? OldestMessage(Chat chat) =>
@@ -148,7 +157,7 @@ public sealed partial class MainViewModel : Observable
     private void RequestMedia(Chat chat, IEnumerable<Message> messages)
     {
         if (_core is null) return;
-        foreach (var m in messages.SelectMany(m => m.AlbumItems ?? (IEnumerable<Message>)[m]))
+        foreach (var m in messages.SelectMany(m => m.AlbumItems ?? (Message[])[m]))
         {
             if (m.HasMedia && m.MediaPath is null && !m.MediaFailed && m.AutoDownloads)
                 _core.DownloadMedia(chat.Id, m.Id);
@@ -164,6 +173,7 @@ public sealed partial class MainViewModel : Observable
     {
         if (_core is null || _selectedChat is null || !message.HasMedia || message.MediaPath is not null) return;
         message.MediaFailed = false;
+        message.MediaFailureReason = null;
         message.DownloadRequested = true;
         _core.DownloadMedia(_selectedChat.Id, message.Id);
     }
@@ -205,7 +215,7 @@ public sealed partial class MainViewModel : Observable
         var votes = poll.PollOptions.Select(o => new
         {
             name = o.Name,
-            voters = o.Voters.Where(v => v != "You").Concat(next.Contains(o.Name) ? ["You"] : []).ToArray(),
+            voters = o.Voters.Where(v => v != "You").Concat(next.Contains(o.Name) ? (string[])["You"] : []).ToArray(),
         });
         var extra = System.Text.Json.JsonSerializer.SerializeToElement(new
         {
@@ -233,6 +243,8 @@ public sealed partial class MainViewModel : Observable
     {
         if (_core is null || _selectedChat is null || !message.HasMedia) return;
         message.MediaFailed = false;   // back to the loading spinner
+        message.MediaFailureReason = null;
+        message.DownloadRequested = true;
         _core.DownloadMedia(_selectedChat.Id, message.Id, force: true);
     }
 
@@ -1116,7 +1128,7 @@ public sealed partial class MainViewModel : Observable
         message.AnimateIn = true;
         Append(chat, message);
         UpdateRuns(chat);
-        RequestMedia(chat, [message]);
+        RequestMedia(chat, (Message[])[message]);
         if (chat == _selectedChat) MessageArrived?.Invoke(message);
     }
 
@@ -1146,7 +1158,7 @@ public sealed partial class MainViewModel : Observable
         static bool Candidate(Message m) =>
             m.Kind is MessageKind.Image or MessageKind.Video && !m.IsGif && !m.IsVideoNote && !m.IsDeleted
             && m.Text.Length == 0 && !m.HasReply && !m.Id.StartsWith("pending-");
-        static IEnumerable<Message> Items(Message m) => m.AlbumItems ?? (IEnumerable<Message>)[m];
+        static IEnumerable<Message> Items(Message m) => m.AlbumItems ?? (Message[])[m];
 
         for (var i = 0; i < list.Count; i++)
         {
@@ -1213,7 +1225,7 @@ public sealed partial class MainViewModel : Observable
     {
         var list = chat.Messages;
         static bool Sticker(Message m) => m.Kind == MessageKind.Sticker || m.IsStickerPair;
-        static IEnumerable<Message> Items(Message m) => m.AlbumItems ?? (IEnumerable<Message>)[m];
+        static IEnumerable<Message> Items(Message m) => m.AlbumItems ?? (Message[])[m];
 
         for (var i = 0; i < list.Count; i++)
         {

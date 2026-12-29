@@ -110,7 +110,7 @@ public sealed partial class MainWindow
         var unstar = new MenuFlyoutItem { Text = Helpers.Loc.T("text.unstar"), Icon = new FontIcon { Glyph = Glyphs.StarFill } };
         unstar.Click += (_, _) =>
         {
-            ViewModel.Star([m], false);
+            ViewModel.Star((Message[])[m], false);
             ViewModel.LoadStarred();
         };
         row.ContextFlyout = new MenuFlyout { Items = { unstar } };

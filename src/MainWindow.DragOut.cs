@@ -31,7 +31,7 @@ public sealed partial class MainWindow
         try
         {
             var copy = NamedCopy(m, path);
-            e.Data.SetStorageItems([await StorageFile.GetFileFromPathAsync(copy)]);
+            e.Data.SetStorageItems((IStorageItem[])[await StorageFile.GetFileFromPathAsync(copy)]);
             e.Data.RequestedOperation = DataPackageOperation.Copy;
             e.AllowedOperations = DataPackageOperation.Copy;
             e.Data.Properties[OwnDrag] = true;   // so the conversation doesn't offer to send it again

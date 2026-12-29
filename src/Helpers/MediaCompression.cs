@@ -152,7 +152,7 @@ public static class MediaCompression
         int width = (int)decoder.PixelWidth, height = (int)decoder.PixelHeight;
         try
         {
-            var screen = await decoder.BitmapContainerProperties.GetPropertiesAsync(["/logscrdesc/Width", "/logscrdesc/Height"]);
+            var screen = await decoder.BitmapContainerProperties.GetPropertiesAsync((string[])["/logscrdesc/Width", "/logscrdesc/Height"]);
             if (screen.TryGetValue("/logscrdesc/Width", out var w) && screen.TryGetValue("/logscrdesc/Height", out var h))
                 (width, height) = (Convert.ToInt32(w.Value), Convert.ToInt32(h.Value));
         }
@@ -173,7 +173,7 @@ public static class MediaCompression
             int left = 0, top = 0, delay = 10, disposal = 0;
             try
             {
-                var props = await frame.BitmapProperties.GetPropertiesAsync(["/imgdesc/Left", "/imgdesc/Top", "/grctlext/Delay", "/grctlext/Disposal"]);
+                var props = await frame.BitmapProperties.GetPropertiesAsync((string[])["/imgdesc/Left", "/imgdesc/Top", "/grctlext/Delay", "/grctlext/Disposal"]);
                 if (props.TryGetValue("/imgdesc/Left", out var l)) left = Convert.ToInt32(l.Value);
                 if (props.TryGetValue("/imgdesc/Top", out var t)) top = Convert.ToInt32(t.Value);
                 if (props.TryGetValue("/grctlext/Delay", out var d)) delay = Convert.ToInt32(d.Value);

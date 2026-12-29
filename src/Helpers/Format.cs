@@ -564,6 +564,10 @@ public static class Format
                     && dto.Extra is { ValueKind: JsonValueKind.Object } sticker
                     && sticker.TryGetProperty("audio", out var audio)
                     && audio.ValueKind == JsonValueKind.True,
+                IsLottieSticker = dto.Kind == "sticker"
+                    && dto.Extra is { ValueKind: JsonValueKind.Object } lottieSticker
+                    && lottieSticker.TryGetProperty("lottie", out var lottie)
+                    && lottie.ValueKind == JsonValueKind.True,
                 ReactionSummary = channel.Summary,
                 PostReactions = channel.All,
                 ForwardCount = channel.Forwards,

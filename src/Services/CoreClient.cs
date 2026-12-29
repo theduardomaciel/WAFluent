@@ -79,8 +79,19 @@ public sealed record MessageDto(
     string? FileName, int Status, MediaDto? Media, ReplyDto? Reply, string[]? Reactions, string? MyReaction, bool Starred, bool Edited,
     string? Thumb = null, System.Text.Json.JsonElement? Extra = null, int Forwarded = 0, string? Avatar = null, string? Phone = null);
 
-/// <summary>A sticker for the sticker panel: the message it came in.</summary>
-public sealed record StickerDto(string ChatId, string MessageId, int Width, int Height, string? Path);
+/// <summary>A sticker for the panel: its source row, stable file hash, format and collection metadata.</summary>
+public sealed record StickerDto(
+    string ChatId, string MessageId, int Width, int Height, string? Path,
+    string Id, long Ts, double? Weight, bool Animated, bool Lottie,
+    bool HasAudio, string? PackId, string[]? Emojis);
+
+/// <summary>A first-party pack; Stickers is empty for store-list metadata responses.</summary>
+public sealed record StickerPackDto(
+    string Id, string Name, string Publisher, string? Description, long FileSize, string? ImageDataHash,
+    bool Animated, bool Lottie, int Premium, string[]? PreviewImageIds, string? TrayImageId,
+    List<StickerDto>? Stickers);
+
+public sealed record StickerPacksEvent(string RequestId, string Kind, List<StickerPackDto>? Packs, bool Cached);
 
 /// <summary>What one kind of saved attachment takes ("image", "video", "audio", "document", "sticker").</summary>
 public sealed record StorageKindDto(string Kind, long Bytes, int Count);
@@ -179,8 +190,10 @@ public sealed class CoreClient : IDisposable
     /// <summary>Video in the call: request | on | off | declined | ended | failed | keyframe.</summary>
     public event Action<string>? CallVideoState;
     public event Action<string, string>? Me;                                 // your name, number
-    public event Action? FavoritesChanged;                                   // starred/unstarred on the phone
+    public event Action? StickersChanged;                                    // any sticker collection changed
     public event Action<IReadOnlyList<StickerDto>, IReadOnlyList<StickerDto>>? Stickers;   // favourites, recent stickers
+    public event Action<string, string, IReadOnlyList<StickerPackDto>, bool>? StickerPacks; // request, kind, packs, cached interim
+    public event Action<string, string, string>? StickerPacksFailed;         // request, kind, reason
     public event Action<string, string, string, string?, string>? Typing;    // chat, who (groups), their id, their picture, typing | recording | paused
     public event Action<string, bool, long?>? Presence;                      // chat, online, last seen (Unix s)
     public event Action<bool, string, IReadOnlyDictionary<string, string>?>? Notice;   // ok, the sentence's key, what it names
@@ -252,6 +265,20 @@ public sealed class CoreClient : IDisposable
 
     /// <summary>Recent stickers and GIFs for the panel; answered by <see cref="Stickers"/>.</summary>
     public void LoadStickers() => Send(new { cmd = "loadStickers" });
+
+    public void SetStickerFavorite(StickerDto item, bool favorite) =>
+        Send(new { cmd = "setStickerFavorite", chatId = item.ChatId, messageId = item.MessageId, id = item.Id, favorite });
+
+    public void RemoveRecentSticker(StickerDto item) => Send(new { cmd = "removeRecentSticker", id = item.Id });
+
+    public void LoadStickerPacks(string requestId, string locale) =>
+        Send(new { cmd = "loadStickerPacks", requestId, locale });
+
+    public void LoadStickerPack(string requestId, string id, string locale) =>
+        Send(new { cmd = "loadStickerPack", requestId, id, locale });
+
+    public void DiscoverStickerPacks(string requestId, string locale, int packCount, int stickerCount) =>
+        Send(new { cmd = "discoverStickerPacks", requestId, locale, packCount, stickerCount });
 
     /// <summary>Sends a sticker or GIF from the panel (not as forwarded).</summary>
     public void SendStored(string chatId, string messageId, string to) => Send(new { cmd = "sendStored", chatId, messageId, to });
@@ -728,8 +755,18 @@ public sealed class CoreClient : IDisposable
                 long? lastSeen = root.TryGetProperty("lastSeen", out var ls) && ls.ValueKind == System.Text.Json.JsonValueKind.Number ? ls.GetInt64() : null;
                 Post(() => Presence?.Invoke(presenceChat, online, lastSeen));
                 break;
-            case "favoritesChanged":
-                Post(() => FavoritesChanged?.Invoke());
+            case "stickersChanged":
+                Post(() => StickersChanged?.Invoke());
+                break;
+            case "stickerPacks":
+                if (root.Deserialize<StickerPacksEvent>(Json) is { } packPage)
+                    Post(() => StickerPacks?.Invoke(packPage.RequestId, packPage.Kind, packPage.Packs ?? [], packPage.Cached));
+                break;
+            case "stickerPacksFailed":
+                var packRequest = root.GetProperty("requestId").GetString() ?? "";
+                var packKind = root.GetProperty("kind").GetString() ?? "";
+                var packReason = root.GetProperty("reason").GetString() ?? "";
+                Post(() => StickerPacksFailed?.Invoke(packRequest, packKind, packReason));
                 break;
             case "stickers":
                 var favorites = root.GetProperty("favorites").Deserialize<List<StickerDto>>(Json) ?? [];

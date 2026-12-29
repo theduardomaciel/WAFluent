@@ -27,6 +27,16 @@ public sealed class StickerView : Grid
         set => SetValue(SourceProperty, value);
     }
 
+    public static readonly DependencyProperty LottieProperty = DependencyProperty.Register(
+        nameof(Lottie), typeof(bool), typeof(StickerView), new PropertyMetadata(false, OnLottieChanged));
+
+    /// <summary>A TGS file: show its format honestly instead of sending it to the WebP decoder.</summary>
+    public bool Lottie
+    {
+        get => (bool)GetValue(LottieProperty);
+        set => SetValue(LottieProperty, value);
+    }
+
     /// <summary>Only the sticker under the pointer moves (Settings › Customization).</summary>
     public static bool AnimateOnHover { get; set; }
 
@@ -71,6 +81,26 @@ public sealed class StickerView : Grid
     }
 
     private readonly Image _image = new() { Stretch = Stretch.Uniform };
+    private readonly Border _lottie = new()
+    {
+        Width = 52,
+        Height = 52,
+        CornerRadius = new CornerRadius(8),
+        Background = Themed.Brush("SubtleFillColorSecondaryBrush"),
+        HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center,
+        Visibility = Visibility.Collapsed,
+        Child = new TextBlock
+        {
+            Text = "TGS",
+            FontSize = 13,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = Themed.Brush("TextFillColorSecondaryBrush"),
+        },
+    };
+
     /// <summary>
     /// The mute button WhatsApp puts on a sticker with sound: round, in the corner, over a shade
     /// that keeps it readable whatever the sticker shows. Pressing it silences the track and
@@ -122,6 +152,7 @@ public sealed class StickerView : Grid
     public StickerView()
     {
         Children.Add(_image);
+        Children.Add(_lottie);
         Children.Add(_sound);
         _sound.Resources["ButtonBackgroundPointerOver"] = SoundHover;
         _sound.Resources["ButtonBackgroundPressed"] = SoundPressed;
@@ -165,9 +196,11 @@ public sealed class StickerView : Grid
     /// <summary>Starts it, when it is somewhere the eye can be: on screen, and if asked, under the pointer.</summary>
     private void Play()
     {
-        if (Source is not { Length: > 0 } path || !_onScreen) return;
+        if (!_onScreen) return;
         if (AnimateOnHover && !_hovered) return;
-        if (!AnimatedWebp.IsPlaying(_image)) _ = AnimatedWebp.AttachAsync(_image, path);
+        // TGS has no visual renderer in this build, but its separate audio track is still playable.
+        if (!Lottie && Source is { Length: > 0 } path && !AnimatedWebp.IsPlaying(_image))
+            _ = AnimatedWebp.AttachAsync(_image, path);
         PlaySound();
     }
 
@@ -313,6 +346,9 @@ public sealed class StickerView : Grid
     private static void OnSourceChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) =>
         ((StickerView)d).Load(e.NewValue as string);
 
+    private static void OnLottieChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) =>
+        ((StickerView)d).Load(((StickerView)d).Source);
+
     private static void OnAudioChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) =>
         ((StickerView)d)._sound.Visibility = e.NewValue is true ? Visibility.Visible : Visibility.Collapsed;
 
@@ -326,6 +362,14 @@ public sealed class StickerView : Grid
     {
         AnimatedWebp.Detach(_image);
         var began = System.Diagnostics.Stopwatch.GetTimestamp();
+        _lottie.Visibility = Lottie ? Visibility.Visible : Visibility.Collapsed;
+        ToolTipService.SetToolTip(this, Lottie ? Loc.T("text.lottieStickerNotSupported") : null);
+        if (Lottie)
+        {
+            _image.Source = null;
+            LoadTimed?.Invoke(0, System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds);
+            return;
+        }
         var file = !string.IsNullOrEmpty(path) && File.Exists(path);
         var existsMs = System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds;
         // Nothing yet, however the emptiness arrives: a message with no file binding an empty

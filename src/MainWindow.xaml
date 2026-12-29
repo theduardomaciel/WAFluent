@@ -507,9 +507,11 @@
                                         <Grid Width="{x:Bind MediaWidth}" Height="{x:Bind MediaHeight}" Background="Transparent"
                                               Tag="{x:Bind}" Tapped="Media_Tapped" helpers:HandCursor.On="True"
                                               CanDrag="True" DragStarting="Media_DragStarting"
-                                              ContextRequested="Message_ContextRequested">
+                                              ContextRequested="Message_ContextRequested"
+                                              ToolTipService.ToolTip="{x:Bind MediaFailureReason, Mode=OneWay}">
                                             <ProgressRing Width="28" Height="28" IsActive="{x:Bind IsMediaLoading, Mode=OneWay}" />
                                             <controls:StickerView Source="{x:Bind MediaPath, Mode=OneWay}" Audio="{x:Bind IsAudioSticker}"
+                                                                  Lottie="{x:Bind IsLottieSticker}"
                                                                   AudioMissing="{x:Bind StickerAudioMissing, Mode=OneWay}"
                                                                   AudioSource="{x:Bind StickerAudio, Mode=OneWay}" />
                                             <!-- A sticker whose file couldn't be fetched: a ghost circle with a download

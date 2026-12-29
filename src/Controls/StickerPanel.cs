@@ -18,6 +18,10 @@ namespace WhatsAppNative.Controls;
 /// </summary>
 public sealed partial class StickerPanel : Grid
 {
+    private enum Mode { Gifs, Stickers, Packs }
+    private enum SectionKind { Favorites, Recents, Pack }
+    private sealed record PackFailure(string Kind, string Reason, string PackId);
+
     private const double Cell = 92;
     private const int Columns = 4;
     /// <summary>Room beside the grid: the panel is the grid and this much on each side.</summary>
@@ -36,6 +40,14 @@ public sealed partial class StickerPanel : Grid
 
     /// <summary>Asks for a sticker's file (it arrives through <see cref="MediaArrived"/>).</summary>
     public event Action<StickerDto>? DownloadWanted;
+    /// <summary>Force another fetch after a failed tile; a failed tile never sends by accident.</summary>
+    public event Action<StickerDto>? RetryWanted;
+    public event Action<StickerDto, bool>? FavoriteChanging;
+    public event Action<StickerDto>? RecentRemoving;
+    /// <summary>Pack requests carry the panel's request id so stale responses can be ignored.</summary>
+    public event Action<string>? PackListWanted;
+    public event Action<string, string>? PackWanted;
+    public event Action<string>? DiscoveryWanted;
 
     private readonly StackPanel _sections = new() { Padding = new Thickness(0, 4, 0, 0) };
     private readonly TextBlock _empty = new()
@@ -45,11 +57,28 @@ public sealed partial class StickerPanel : Grid
         Margin = new Thickness(40, 60, 40, 0),
         Visibility = Visibility.Collapsed,
     };
-    private readonly Button _gifTab, _stickerTab;
+    private readonly Button _gifTab, _stickerTab, _packTab;
     private readonly Dictionary<(string, string), Grid> _cells = new();
-    private readonly HashSet<(string, string)> _failed = new();
+    private readonly Dictionary<(string, string), Button> _buttons = new();
+    private readonly Dictionary<(string, string), string> _labels = new();
+    private readonly Dictionary<(string, string), StickerDto> _known = new();
+    private readonly Dictionary<(string, string), string> _failed = new();
     private IReadOnlyList<StickerDto> _favorites = [], _stickers = [];
-    private bool _showGifs;
+    private IReadOnlyList<StickerPackDto> _packs = [];
+    private StickerPackDto? _openPack;
+    private Mode _mode = Mode.Stickers;
+    private string _packRequest = "";
+    private string _packRequestPackId = "";
+    private PackFailure? _packError;
+    private string _packListKind = "store";
+    private bool _packsRequested;
+    private bool _packsLoading;
+
+    private PackFailure? ListError => _packError is { } error
+        && error.Kind == _packListKind && (error.Kind is "store" or "discovery") ? error : null;
+
+    private PackFailure? OpenPackError(string packId) => _packError is { Kind: "pack" } error
+        && error.PackId == packId ? error : null;
 
     private readonly TextBox _search = new()
     {
@@ -78,13 +107,19 @@ public sealed partial class StickerPanel : Grid
         SetRow(_scroller, 1);
         Children.Add(_scroller);
         _search.TextChanged += (_, _) => { _debounce.Stop(); _debounce.Start(); };
-        _debounce.Tick += (_, _) => { _debounce.Stop(); if (_showGifs) Show(gifs: true); };
+        _debounce.Tick += (_, _) => { _debounce.Stop(); if (_mode == Mode.Gifs) Show(Mode.Gifs); };
 
-        // GIF | Stickers, a quiet pill at the bottom.
+        // GIF | Stickers | Packs, a quiet pill at the bottom.
         _gifTab = Tab("GIF", null);
         _stickerTab = Tab(null, StickerGlyph());
-        _gifTab.Click += (_, _) => Show(gifs: true);
-        _stickerTab.Click += (_, _) => Show(gifs: false);
+        _packTab = Tab(Loc.T("text.packs"), null);
+        _gifTab.Click += (_, _) => Show(Mode.Gifs);
+        _stickerTab.Click += (_, _) => Show(Mode.Stickers);
+        _packTab.Click += (_, _) =>
+        {
+            if (_openPack is null && (!_packsRequested || ListError is not null)) RetryList();
+            else Show(Mode.Packs);
+        };
         var pill = new Border
         {
             CornerRadius = new CornerRadius(18),
@@ -94,7 +129,7 @@ public sealed partial class StickerPanel : Grid
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, 6, 0, 10),
             Padding = new Thickness(3),
-            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Children = { _gifTab, _stickerTab } },
+            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Children = { _gifTab, _stickerTab, _packTab } },
         };
         SetRow(pill, 2);
         Children.Add(pill);
@@ -105,46 +140,131 @@ public sealed partial class StickerPanel : Grid
     {
         _favorites = favorites;
         _stickers = stickers;
-        Show(_showGifs);
+        Show(_mode);
     }
 
     /// <summary>Switches to the GIF or sticker side.</summary>
-    public void ShowTab(bool gifs) => Show(gifs);
+    public void ShowTab(bool gifs) => Show(gifs ? Mode.Gifs : Mode.Stickers);
 
     /// <summary>A sticker's file finished downloading.</summary>
     public void MediaArrived(string chatId, string messageId, string path)
     {
-        _failed.Remove((chatId, messageId));
-        if (!_cells.Remove((chatId, messageId), out var cell)) return;
+        var key = (chatId, messageId);
+        _failed.Remove(key);
+        if (_buttons.TryGetValue(key, out var button) && _labels.TryGetValue(key, out var label))
+            ToolTipService.SetToolTip(button, label);
+        if (!_cells.Remove(key, out var cell)) return;
         cell.Children.Clear();
-        cell.Children.Add(new Image { Source = new BitmapImage(new Uri(path)) { DecodePixelWidth = 180 }, Stretch = Stretch.Uniform });
+        ToolTipService.SetToolTip(cell, null);
+        _known.TryGetValue(key, out var item);
+        if (item is { Lottie: true })
+        {
+            cell.Children.Add(LottieMark());
+            ToolTipService.SetToolTip(cell, Loc.T("text.lottieStickerNotSupported"));
+        }
+        else
+        {
+            cell.Children.Add(new Image { Source = new BitmapImage(new Uri(path)) { DecodePixelWidth = 180 }, Stretch = Stretch.Uniform });
+        }
+        if (item is { HasAudio: true }) cell.Children.Add(AudioBadge());
     }
 
-    /// <summary>A sticker's file couldn't be fetched (expired on the server).</summary>
-    public void MediaFailed(string chatId, string messageId)
+    /// <summary>A sticker's file couldn't be fetched; the reason stays on the tile and tap retries.</summary>
+    public void MediaFailed(string chatId, string messageId, string reason)
     {
-        _failed.Add((chatId, messageId));
-        if (!_cells.Remove((chatId, messageId), out var cell)) return;
+        var key = (chatId, messageId);
+        _failed[key] = reason;
+        if (_buttons.TryGetValue(key, out var button)) ToolTipService.SetToolTip(button, FailureText(reason));
+        if (!_cells.Remove(key, out var cell)) return;
         cell.Children.Clear();
         var glyph = StickerGlyph(22);
         glyph.Opacity = 0.35;
         cell.Children.Add(glyph);
-        ToolTipService.SetToolTip(cell, Loc.T("text.couldntLoadThisSticker"));
+        ToolTipService.SetToolTip(cell, FailureText(reason));
+        if (_known.TryGetValue(key, out var item) && item.HasAudio) cell.Children.Add(AudioBadge());
     }
 
-    private void Show(bool gifs)
+    private static string FailureText(string reason) => string.IsNullOrWhiteSpace(reason)
+        ? Loc.T("text.couldntLoadThisSticker")
+        : $"{Loc.T("text.couldntLoadThisSticker")}\n{reason}";
+
+    /// App-state favorite/recent mutations are indexed by the plaintext SHA-256. A local
+    /// `message:` fallback can be sent and retried, but there is no honest server mutation for it.
+    private static bool HasWireHash(string id)
     {
-        var scrollTop = gifs != _showGifs || _search.Text.Trim() != _loadedQuery;
-        _showGifs = gifs;
-        Highlight(_gifTab, gifs);
-        Highlight(_stickerTab, !gifs);
+        if (id.StartsWith("message:", StringComparison.Ordinal)) return false;
+        try
+        {
+            var base64 = id.Replace('-', '+').Replace('_', '/');
+            base64 = (base64.Length % 4) switch
+            {
+                0 => base64,
+                2 => base64 + "==",
+                3 => base64 + "=",
+                _ => "",
+            };
+            return base64.Length > 0 && Convert.FromBase64String(base64).Length == 32;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    private static string PackErrorText(string reason) => $"{Loc.T("text.packsCouldNotLoad")} {reason}";
+
+    private static UIElement LottieMark() => new Border
+    {
+        Width = 52,
+        Height = 52,
+        CornerRadius = new CornerRadius(8),
+        Background = Themed.Brush("SubtleFillColorSecondaryBrush"),
+        Child = new TextBlock
+        {
+            Text = "TGS",
+            FontSize = 13,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = Themed.Brush("TextFillColorSecondaryBrush"),
+        },
+    };
+
+    private static UIElement AudioBadge() => new Border
+    {
+        Width = 24,
+        Height = 24,
+        CornerRadius = new CornerRadius(12),
+        Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xB3, 0, 0, 0)),
+        HorizontalAlignment = HorizontalAlignment.Right,
+        VerticalAlignment = VerticalAlignment.Bottom,
+        Margin = new Thickness(0, 0, 3, 3),
+        Child = new FontIcon
+        {
+            Glyph = Glyphs.Volume,
+            FontFamily = new FontFamily("Segoe Fluent Icons"),
+            FontSize = 11,
+            Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
+        },
+    };
+
+    private void Show(Mode mode)
+    {
+        var scrollTop = mode != _mode || (mode == Mode.Gifs && _search.Text.Trim() != _loadedQuery);
+        _mode = mode;
+        Highlight(_gifTab, mode == Mode.Gifs);
+        Highlight(_stickerTab, mode == Mode.Stickers);
+        Highlight(_packTab, mode == Mode.Packs);
         _sections.Children.Clear();
         _cells.Clear();
+        _buttons.Clear();
+        _labels.Clear();
+        _known.Clear();
         var searchable = GiphyKey.Length > 0;
-        _search.Visibility = gifs && searchable ? Visibility.Visible : Visibility.Collapsed;
+        _search.Visibility = mode == Mode.Gifs && searchable ? Visibility.Visible : Visibility.Collapsed;
         var query = _search.Text.Trim();
         var empty = false;
-        if (gifs)
+        if (mode == Mode.Gifs)
         {
             if (searchable)
             {
@@ -155,18 +275,221 @@ public sealed partial class StickerPanel : Grid
             {
                 empty = true;
             }
+            _empty.Text = Loc.T("text.gifSearchIsntSetUp");
+        }
+        else if (mode == Mode.Stickers)
+        {
+            Section(Loc.T("text.favourites"), _favorites, SectionKind.Favorites);
+            Section(Loc.T("text.recentStickers"), _stickers, SectionKind.Recents);
+            empty = _favorites.Count + _stickers.Count == 0;
+            _empty.Text = Loc.T("text.stickersYouStarOnYour");
         }
         else
         {
-            Section(Loc.T("text.favourites"), _favorites);
-            Section(Loc.T("text.recentStickers"), _stickers);
-            empty = _favorites.Count + _stickers.Count == 0;
+            empty = ShowPacks();
+            _empty.Text = ListError is not null ? Loc.T("text.packsCouldNotLoad")
+                : _packsLoading ? Loc.T("text.loadingStickerPacks") : Loc.T("text.noStickerPacks");
         }
-        _empty.Text = gifs
-            ? Loc.T("text.gifSearchIsntSetUp")
-            : Loc.T("text.stickersYouStarOnYour");
         _empty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         if (scrollTop) _scroller.ChangeView(null, 0, null, disableAnimation: true);
+    }
+
+    /// <summary>A response owned by the current pack request; cached and fresh answers share its id.</summary>
+    public void SetPacks(string requestId, string kind, IReadOnlyList<StickerPackDto> packs, bool cached)
+    {
+        if (requestId != _packRequest) return;
+        if (!cached)
+        {
+            _packsLoading = false;
+            _packError = null;
+        }
+        if (kind == "pack")
+        {
+            if (packs.FirstOrDefault() is not { } pack) return;
+            var merged = _packs.ToList();
+            var at = merged.FindIndex(candidate => candidate.Id == pack.Id);
+            if (at >= 0) merged[at] = pack;
+            else merged.Add(pack);
+            _packs = merged;
+            _openPack = pack;
+        }
+        else if (kind is "store" or "discovery")
+        {
+            _packs = packs;
+            _openPack = null;
+        }
+        else
+        {
+            return;
+        }
+        if (_mode == Mode.Packs) Show(Mode.Packs);
+    }
+
+    public void SetPackError(string requestId, string kind, string reason)
+    {
+        if (requestId != _packRequest) return;
+        _packsLoading = false;
+        _packError = new PackFailure(kind, reason, _packRequestPackId);
+        if (_mode == Mode.Packs) Show(Mode.Packs);
+    }
+
+    private string NextPackRequest(string packId = "")
+    {
+        _packsRequested = true;
+        _packsLoading = true;
+        _packError = null;
+        _packRequestPackId = packId;
+        _packRequest = Guid.NewGuid().ToString("N");
+        return _packRequest;
+    }
+
+    /// Local navigation owns a new generation even when it needs no network request. A response
+
+    /// for the view the user just left must not reopen a pack or replace the current one.
+    private void InvalidatePackRequest()
+    {
+        _packsLoading = false;
+        _packRequestPackId = "";
+        _packRequest = Guid.NewGuid().ToString("N");
+    }
+
+    private void RetryList()
+    {
+        if (ListError is { Kind: "discovery" }) RequestDiscovery();
+        else RequestStore();
+    }
+
+    private void RequestStore()
+    {
+        _openPack = null;
+        if (_packListKind != "store") { _packListKind = "store"; _packs = []; }
+        var request = NextPackRequest();
+        Show(Mode.Packs);
+        PackListWanted?.Invoke(request);
+    }
+
+    private void RequestDiscovery()
+    {
+        _openPack = null;
+        if (_packListKind != "discovery") { _packListKind = "discovery"; _packs = []; }
+        var request = NextPackRequest();
+        Show(Mode.Packs);
+        DiscoveryWanted?.Invoke(request);
+    }
+
+    private void RequestPack(StickerPackDto pack)
+    {
+        _openPack = pack;
+        var request = NextPackRequest(pack.Id);
+        Show(Mode.Packs);
+        PackWanted?.Invoke(request, pack.Id);
+    }
+
+    private void OpenPack(StickerPackDto pack)
+    {
+        if (pack.Stickers is { Count: > 0 })
+        {
+            _openPack = pack;
+            InvalidatePackRequest();
+            Show(Mode.Packs);
+        }
+        else
+        {
+            RequestPack(pack);
+        }
+    }
+
+    /// <summary>Draws the pack list or one open pack and returns whether the generic empty text is needed.</summary>
+    private bool ShowPacks()
+    {
+        if (_openPack is { } open)
+        {
+            var back = new Button { Content = Loc.T("text.backToPacks"), Margin = new Thickness(Inset, 8, Inset, 0) };
+            back.Click += (_, _) => { _openPack = null; InvalidatePackRequest(); Show(Mode.Packs); };
+            _sections.Children.Add(back);
+            _sections.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(open.Publisher) ? open.Name : $"{open.Name} · {open.Publisher}",
+                FontSize = 15,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(Inset, 8, Inset, 6),
+            });
+            var items = open.Stickers ?? [];
+            Section(Loc.T("text.stickers"), items, SectionKind.Pack);
+            if (OpenPackError(open.Id) is { } openError) Hint(PackErrorText(openError.Reason));
+            else if (items.Count == 0) Hint(Loc.T(_packsLoading ? "text.loadingStickerPacks" : "text.noStickersInPack"));
+            return false;
+        }
+
+        var discover = new Button { Content = Loc.T("text.discoverStickerPacks"), Margin = new Thickness(Inset, 8, Inset, 4) };
+        discover.Click += (_, _) => RequestDiscovery();
+        _sections.Children.Add(discover);
+        if (_packs.Count > 0)
+        {
+            var grid = new VariableSizedWrapGrid
+            {
+                Orientation = Orientation.Horizontal,
+                ItemWidth = Cell,
+                ItemHeight = Cell + 28,
+                Width = Columns * Cell,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 4),
+            };
+            foreach (var pack in _packs) grid.Children.Add(PackButton(pack));
+            _sections.Children.Add(grid);
+        }
+        if (ListError is { } error) Hint(PackErrorText(error.Reason));
+        return _packs.Count == 0 && ListError is null;
+    }
+
+    private UIElement PackButton(StickerPackDto pack)
+    {
+        var panel = new StackPanel { Width = Cell };
+        var items = pack.Stickers ?? [];
+        StickerDto? tray = null;
+        if (pack.TrayImageId is { } trayId) tray = items.FirstOrDefault(item => item.Id == trayId);
+        if (tray is null && pack.PreviewImageIds is { } previews)
+        {
+            foreach (var id in previews)
+            {
+                tray = items.FirstOrDefault(item => item.Id == id);
+                if (tray is not null) break;
+            }
+        }
+        tray ??= items.FirstOrDefault();
+        Button button;
+        if (tray is not null)
+        {
+            button = ItemButton(tray, SectionKind.Pack, () => OpenPack(pack));
+        }
+        else
+        {
+            button = new Button
+            {
+                Content = StickerGlyph(28),
+                Padding = new Thickness(0),
+                Margin = new Thickness(3),
+                Width = Cell - 6,
+                Height = Cell - 6,
+                CornerRadius = new CornerRadius(10),
+                BorderThickness = new Thickness(0),
+                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            };
+            button.Click += (_, _) => OpenPack(pack);
+        }
+        ToolTipService.SetToolTip(button, pack.Name);
+        panel.Children.Add(button);
+        panel.Children.Add(new TextBlock
+        {
+            Text = pack.Name,
+            FontSize = 11,
+            TextAlignment = TextAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = Cell,
+            Margin = new Thickness(3, 0, 3, 3),
+        });
+        return panel;
     }
 
     // â”€â”€â”€â”€â”€ GIF search â”€â”€â”€â”€â”€
@@ -197,7 +520,7 @@ public sealed partial class StickerPanel : Grid
         {
             return;   // replaced by a newer search
         }
-        if (_showGifs) Show(gifs: true);
+        if (_mode == Mode.Gifs) Show(Mode.Gifs);
     }
 
     /// <summary>Search results (or trending) with GIPHY's attribution.</summary>
@@ -296,7 +619,7 @@ public sealed partial class StickerPanel : Grid
     });
 
     /// <summary>A titled grid; nothing when there are no items.</summary>
-    private void Section(string title, IReadOnlyList<StickerDto> items)
+    private void Section(string title, IReadOnlyList<StickerDto> items, SectionKind kind)
     {
         if (items.Count == 0) return;
         _sections.Children.Add(new TextBlock
@@ -315,35 +638,48 @@ public sealed partial class StickerPanel : Grid
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, 0, 0, 4),
         };
-        foreach (var item in items) grid.Children.Add(ItemButton(item));
+        foreach (var item in items) grid.Children.Add(ItemButton(item, kind));
         _sections.Children.Add(grid);
     }
 
-    private Button ItemButton(StickerDto item)
+    private Button ItemButton(StickerDto item, SectionKind kind, Action? open = null)
     {
+        var key = (item.ChatId, item.MessageId);
+        _known[key] = item;
         var cell = new Grid { Width = Cell - 12, Height = Cell - 12 };
         Image? picture = null;
+        var failed = _failed.TryGetValue(key, out var reason);
         if (item.Path is { Length: > 0 } path && File.Exists(path))
         {
-            _failed.Remove((item.ChatId, item.MessageId));
-            picture = new Image { Source = new BitmapImage(new Uri(path)) { DecodePixelWidth = 180 }, Stretch = Stretch.Uniform };
-            cell.Children.Add(picture);
+            _failed.Remove(key);
+            failed = false;
+            if (item.Lottie)
+            {
+                cell.Children.Add(LottieMark());
+                ToolTipService.SetToolTip(cell, Loc.T("text.lottieStickerNotSupported"));
+            }
+            else
+            {
+                picture = new Image { Source = new BitmapImage(new Uri(path)) { DecodePixelWidth = 180 }, Stretch = Stretch.Uniform };
+                cell.Children.Add(picture);
+            }
         }
-        else if (_failed.Contains((item.ChatId, item.MessageId)))
+        else if (failed)
         {
-            // Already failed this session: show the glyph instead of asking again on every rebuild.
+            // Already failed this session: show the reason instead of asking again on every rebuild.
             var glyph = StickerGlyph(22);
             glyph.Opacity = 0.35;
             cell.Children.Add(glyph);
-            ToolTipService.SetToolTip(cell, Loc.T("text.couldntLoadThisSticker"));
-            _cells[(item.ChatId, item.MessageId)] = cell;
+            ToolTipService.SetToolTip(cell, FailureText(reason ?? ""));
+            _cells[key] = cell;
         }
         else
         {
             cell.Children.Add(new ProgressRing { Width = 22, Height = 22, IsActive = true });
-            _cells[(item.ChatId, item.MessageId)] = cell;
+            _cells[key] = cell;
             DownloadWanted?.Invoke(item);
         }
+        if (item.HasAudio) cell.Children.Add(AudioBadge());
 
         var button = new Button
         {
@@ -363,8 +699,38 @@ public sealed partial class StickerPanel : Grid
             button.PointerEntered += (_, _) => { if (!AnimatedWebp.IsPlaying(picture)) _ = AnimatedWebp.AttachAsync(picture, animated); };
             button.PointerExited += (_, _) => AnimatedWebp.Detach(picture);
         }
-        ToolTipService.SetToolTip(button, Loc.T("text.sendSticker"));
-        button.Click += (_, _) => Picked?.Invoke(item);
+        var label = open is null ? Loc.T("text.sendSticker") : Loc.T("text.openStickerPack");
+        ToolTipService.SetToolTip(button, label);
+        _buttons[key] = button;
+        _labels[key] = label;
+        if (failed) ToolTipService.SetToolTip(button, FailureText(reason ?? ""));
+        button.Click += (_, _) =>
+        {
+            var failedTap = _failed.ContainsKey(key);
+            if (failedTap) RetryWanted?.Invoke(item);
+            // A pack's tray is only its picture: a failed tray retries in the background but
+            // must not trap the user outside the pack's other stickers.
+            if (open is not null) open();
+            else if (!failedTap) Picked?.Invoke(item);
+        };
+
+        var menu = new MenuFlyout();
+        void Add(string text, Action action)
+        {
+            var entry = new MenuFlyoutItem { Text = text };
+            entry.Click += (_, _) => action();
+            menu.Items.Add(entry);
+        }
+        if (open is not null) Add(Loc.T("text.openStickerPack"), () => open());
+        if (_failed.ContainsKey(key)) Add(Loc.T("text.retryDownload"), () => RetryWanted?.Invoke(item));
+        if (HasWireHash(item.Id))
+        {
+            var isFavorite = kind == SectionKind.Favorites || _favorites.Any(candidate => candidate.Id == item.Id);
+            if (isFavorite) Add(Loc.T("text.removeFromFavorites"), () => FavoriteChanging?.Invoke(item, false));
+            else Add(Loc.T("text.addToFavorites"), () => FavoriteChanging?.Invoke(item, true));
+            if (kind == SectionKind.Recents) Add(Loc.T("text.removeFromRecentStickers"), () => RecentRemoving?.Invoke(item));
+        }
+        if (menu.Items.Count > 0) button.ContextFlyout = menu;
         return button;
     }
 

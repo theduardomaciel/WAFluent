@@ -11,9 +11,26 @@ pub enum Event {
     /// You: your WhatsApp name and number (for "You" in the contact picker).
     Me { name: String, phone: String },
     /// The sticker panel's contents: the favourites, then the stickers you sent.
-    Stickers { favorites: Vec<StickerDto>, stickers: Vec<StickerDto> },
-    /// A favourite sticker was added or removed on the phone (the open panel reloads).
-    FavoritesChanged,
+    Stickers {
+        favorites: Vec<StickerDto>,
+        stickers: Vec<StickerDto>,
+    },
+    /// A sticker collection changed on the phone or after a local mutation (the open panel reloads).
+    StickersChanged,
+    /// One owned first-party pack response. `kind`: store | pack | discovery. `cached` is an
+    /// interim cache hit; only a non-cached response or StickerPacksFailed completes the request.
+    StickerPacks {
+        request_id: String,
+        kind: &'static str,
+        packs: Vec<StickerPackDto>,
+        cached: bool,
+    },
+    /// A pack request failed; cached rows, if any, remain usable and the reason is explicit.
+    StickerPacksFailed {
+        request_id: String,
+        kind: &'static str,
+        reason: String,
+    },
     /// Someone in the chat is typing ("typing"), recording a voice note ("recording") or
     /// stopped ("paused"). In groups `who` names them, `sender` is their id (so their picture
     /// can be asked for) and `avatar` is that picture once this PC has it.
@@ -598,6 +615,33 @@ pub enum Command {
     OpenNumber { phone: String },
     /// Your recent stickers and GIFs (from every chat, newest first, each once); answered by `stickers`.
     LoadStickers,
+    /// Star or unstar the stable sticker file hash, using the media row named by chat/message.
+    SetStickerFavorite {
+        chat_id: String,
+        message_id: String,
+        id: String,
+        favorite: bool,
+    },
+    /// Remove a stable sticker file hash from the dedicated recent collection.
+    RemoveRecentSticker {
+        id: String,
+    },
+    /// First-party store metadata, one pack with its items, or discovery packs with items.
+    LoadStickerPacks {
+        request_id: String,
+        locale: String,
+    },
+    LoadStickerPack {
+        request_id: String,
+        id: String,
+        locale: String,
+    },
+    DiscoverStickerPacks {
+        request_id: String,
+        locale: String,
+        pack_count: u32,
+        sticker_count: u32,
+    },
     /// Send a sticker or GIF you've seen before (its stored message) to a chat, not as forwarded.
     SendStored { chat_id: String, message_id: String, to: String },
     /// Upload an MP4 from GIF search and send it as a GIF (GIPHY attribution). `thumb`: a
@@ -777,6 +821,41 @@ pub struct StickerDto {
     /// Downloaded file, when it is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Stable sticker/file hash, which is not always the message it was seen in.
+    pub id: String,
+    /// Unix milliseconds for recents/favourites; zero when the source has no timestamp.
+    pub ts: i64,
+    /// Web's recent-sticker weight, when this row belongs to that collection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight: Option<f64>,
+    pub animated: bool,
+    pub lottie: bool,
+    pub has_audio: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pack_id: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub emojis: Vec<String>,
+}
+
+/// A first-party pack and, for single-pack/discovery responses, its sticker items.
+#[derive(Serialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct StickerPackDto {
+    pub id: String,
+    pub name: String,
+    pub publisher: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub file_size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_data_hash: Option<String>,
+    pub animated: bool,
+    pub lottie: bool,
+    pub premium: i32,
+    pub preview_image_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tray_image_id: Option<String>,
+    pub stickers: Vec<StickerDto>,
 }
 
 /// A contact to share: a name and a number.

@@ -26,9 +26,11 @@ public sealed partial class MainWindow
         StickerButton.Content = Controls.StickerPanel.StickerGlyph(host: StickerButton);
         if (_core is null) return;
         _core.Stickers += (favorites, stickers) => _stickerPanel?.SetItems(favorites, stickers);
+        _core.StickerPacks += (requestId, kind, packs, cached) => _stickerPanel?.SetPacks(requestId, kind, packs, cached);
+        _core.StickerPacksFailed += (requestId, kind, reason) => _stickerPanel?.SetPackError(requestId, kind, reason);
         _core.MediaReceived += (chatId, messageId, path) => _stickerPanel?.MediaArrived(chatId, messageId, path);
-        _core.MediaFailed += (chatId, messageId, _) => _stickerPanel?.MediaFailed(chatId, messageId);
-        _core.FavoritesChanged += () => { if (_stickerFlyout?.IsOpen == true) _core.LoadStickers(); };
+        _core.MediaFailed += (chatId, messageId, reason) => _stickerPanel?.MediaFailed(chatId, messageId, reason);
+        _core.StickersChanged += () => { if (_stickerFlyout?.IsOpen == true) _core.LoadStickers(); };
     }
 
     private void Stickers_Click(object sender, RoutedEventArgs e)
@@ -37,6 +39,12 @@ public sealed partial class MainWindow
         {
             _stickerPanel = new Controls.StickerPanel();
             _stickerPanel.DownloadWanted += item => _core?.DownloadMedia(item.ChatId, item.MessageId);
+            _stickerPanel.RetryWanted += item => _core?.DownloadMedia(item.ChatId, item.MessageId, force: true);
+            _stickerPanel.FavoriteChanging += (item, favorite) => _core?.SetStickerFavorite(item, favorite);
+            _stickerPanel.RecentRemoving += item => _core?.RemoveRecentSticker(item);
+            _stickerPanel.PackListWanted += requestId => _core?.LoadStickerPacks(requestId, CultureInfo.CurrentUICulture.Name);
+            _stickerPanel.PackWanted += (requestId, id) => _core?.LoadStickerPack(requestId, id, CultureInfo.CurrentUICulture.Name);
+            _stickerPanel.DiscoveryWanted += requestId => _core?.DiscoverStickerPacks(requestId, CultureInfo.CurrentUICulture.Name, 8, 24);
             _stickerPanel.GifPicked += SendGif;
             _stickerPanel.Picked += item =>
             {

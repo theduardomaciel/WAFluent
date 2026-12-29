@@ -120,7 +120,7 @@ public sealed partial class MainWindow
             camera.PhotoSettings.Format = Microsoft.Windows.Media.Capture.CameraCaptureUIPhotoFormat.Jpeg;
             camera.PhotoSettings.AllowCropping = false;
             var photo = await camera.CaptureFileAsync(Microsoft.Windows.Media.Capture.CameraCaptureUIMode.Photo);
-            if (photo is not null) await OpenComposerAsync([photo], documents: false);
+            if (photo is not null) await OpenComposerAsync((StorageFile[])[photo], documents: false);
         }
         catch (Exception)
         {
@@ -544,7 +544,7 @@ public sealed partial class MainWindow
             || r.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase)
             || (digits.Length > 0 && r.Phone.Contains(digits));
         var groups = new List<ContactGroup>();
-        if (_meRow is not null && Matches(_meRow)) groups.Add(new ContactGroup(Helpers.Loc.T("text.you"), [_meRow]));
+        if (_meRow is not null && Matches(_meRow)) groups.Add(new ContactGroup(Helpers.Loc.T("text.you"), (ContactRow[])[_meRow]));
         var others = _contacts.Where(Matches).ToList();
         if (others.Count > 0) groups.Add(new ContactGroup(_forwarding is null ? Helpers.Loc.T("text.contacts") : Helpers.Loc.T("text.recentChats"), others));
         ContactList.ItemsSource = new Microsoft.UI.Xaml.Data.CollectionViewSource { IsSourceGrouped = true, Source = groups }.View;

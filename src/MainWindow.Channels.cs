@@ -91,7 +91,7 @@ public sealed partial class MainWindow
                     ViewModel.OpenChannel(pick);
                     await Task.Delay(11000);
                     var posts = ViewModel.SelectedChat?.Messages.Where(m => m.Kind != Models.MessageKind.DateDivider).ToList() ?? [];
-                    var all = posts.SelectMany(m => m.AlbumItems ?? [m]).ToList();
+                    var all = posts.SelectMany(m => m.AlbumItems ?? (Models.Message[])[m]).ToList();
                     lines.Add($"opened one ({(pick.Followed ? "followed" : "suggested")}, {pick.Followers} followers): {posts.Count} posts; "
                               + string.Join(", ", posts.GroupBy(m => m.Kind).Select(g => $"{g.Key} {g.Count()}"))
                               + $"; with media {all.Count(m => m.HasMedia)}, downloaded {all.Count(m => m.MediaPath is not null)}, failed {all.Count(m => m.MediaFailed)}, with reaction counts {posts.Count(m => m.ReactionSummary.Length > 0)}");
@@ -210,7 +210,7 @@ public sealed partial class MainWindow
     {
         if (sender is not FrameworkElement { Tag: Models.Message post }) return;
         e.Handled = true;
-        _ = ForwardAsync([post]);
+        _ = ForwardAsync((Models.Message[])[post]);
     }
 
     /// <summary>Searching waits until you stop typing for a moment.</summary>

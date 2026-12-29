@@ -105,7 +105,7 @@ public sealed partial class MainWindow
             encoder.SetSoftwareBitmap(bitmap);
             await encoder.FlushAsync();
         }
-        return [await StorageFile.GetFileFromPathAsync(path)];
+        return (StorageFile[])[await StorageFile.GetFileFromPathAsync(path)];
     }
 
     /// <summary>Into the send preview: media when they're all photos and videos, otherwise documents.</summary>

@@ -155,7 +155,7 @@ public sealed partial class MainWindow
 
             case MessageKind.Image or MessageKind.Sticker:
                 menu.Items.Add(Item(Helpers.Loc.T("text.open"), Glyphs.View, () => OpenFromBubble(m, bubble), hasFile));
-                menu.Items.Add(Item(Helpers.Loc.T("text.copyImage"), Glyphs.Copy, () => _ = MediaActions.CopyImageAsync(m.MediaPath!), hasFile));
+                menu.Items.Add(Item(Helpers.Loc.T("text.copyImage"), Glyphs.Copy, () => _ = MediaActions.CopyImageAsync(m.MediaPath!), hasFile && !m.IsLottieSticker));
                 if (m.Kind == MessageKind.Image && m.HasText)
                     menu.Items.Add(Item(Helpers.Loc.T(selection is not null ? "text.copySelection" : "text.copyCaption"), Glyphs.Copy,
                                         () => MediaActions.CopyText(selection ?? m.Text)));
@@ -215,7 +215,7 @@ public sealed partial class MainWindow
         if (sent && !m.IsDeleted)
         {
             menu.Items.Add(new MenuFlyoutSeparator());
-            var forward = Item(Helpers.Loc.T("text.forward"), Glyphs.Forward, () => _ = ForwardAsync([m]));
+            var forward = Item(Helpers.Loc.T("text.forward"), Glyphs.Forward, () => _ = ForwardAsync((Message[])[m]));
             forward.Icon.RenderTransformOrigin = new Windows.Foundation.Point(0.5, 0.5);
             forward.Icon.RenderTransform = new Microsoft.UI.Xaml.Media.ScaleTransform { ScaleX = -1 };   // Reply, pointing the other way
             menu.Items.Add(forward);
@@ -229,7 +229,7 @@ public sealed partial class MainWindow
             var pinned = ViewModel.SelectedChat?.HasPin(m.Id) == true;
             menu.Items.Add(Item(Helpers.Loc.T(pinned ? "text.unpin" : "text.pin"), pinned ? Glyphs.Unpin : Glyphs.Pin,
                 () => { if (pinned) ViewModel.PinMessage(m, false); else _ = ChoosePinAsync(m); }));
-            menu.Items.Add(Item(Helpers.Loc.T(m.Starred ? "text.unstar" : "text.star"), m.Starred ? Glyphs.StarFill : Glyphs.Star, () => ViewModel.Star([m], !m.Starred)));
+            menu.Items.Add(Item(Helpers.Loc.T(m.Starred ? "text.unstar" : "text.star"), m.Starred ? Glyphs.StarFill : Glyphs.Star, () => ViewModel.Star((Message[])[m], !m.Starred)));
         }
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(Item(Helpers.Loc.T("text.select"), Glyphs.Select, () => ViewModel.BeginSelect(m)));
@@ -239,7 +239,7 @@ public sealed partial class MainWindow
         if (!m.IsOutgoing && !m.IsDeleted)
             menu.Items.Add(Item(Helpers.Loc.T("text.report"), Glyphs.Report, () => _ = ConfirmAsync(Helpers.Loc.T("text.reportThisMessage"),
                 Helpers.Loc.T("text.theMessageAndWhoSentIt"), Helpers.Loc.T("text.report"), () => ViewModel.Report(m))));
-        menu.Items.Add(Item(Helpers.Loc.T("text.delete"), Glyphs.Delete, () => _ = DeleteAsync([m])));
+        menu.Items.Add(Item(Helpers.Loc.T("text.delete"), Glyphs.Delete, () => _ = DeleteAsync((Message[])[m])));
         return menu;
     }
 

@@ -24,7 +24,7 @@ public static class MediaActions
         var file = await StorageFile.GetFileFromPathAsync(path);
         var data = new DataPackage();
         data.SetBitmap(RandomAccessStreamReference.CreateFromFile(file));
-        data.SetStorageItems([file]);
+        data.SetStorageItems((IStorageItem[])[file]);
         Clipboard.SetContent(data);
     }
 

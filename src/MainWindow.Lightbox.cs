@@ -47,13 +47,28 @@ public sealed partial class MainWindow
     private void Media_Tapped(object sender, TappedRoutedEventArgs e)
     {
         if (ViewModel.IsSelecting) return;   // in select mode a tap picks the message instead
-        if (sender is not FrameworkElement { Tag: Message { MediaPath: { } path } message } element || !File.Exists(path)) return;
-        e.Handled = true;
-        OpenViewer(message, element);
+        if (sender is not FrameworkElement { Tag: Message message } element) return;
+        if (message.MediaPath is { } path && File.Exists(path))
+        {
+            e.Handled = true;
+            OpenViewer(message, element);
+            return;
+        }
+        if (message.Kind == MessageKind.Sticker && message.MediaFailed)
+        {
+            e.Handled = true;
+            ViewModel.RetryDownload(message);
+        }
     }
 
     private void OpenViewer(Message message, FrameworkElement source)
     {
+        // Every entry point comes here, including the message menu and album/gallery tiles.
+        if (message.IsLottieSticker)
+        {
+            ShowToast(false, Helpers.Loc.T("text.lottieStickerNotSupported"));
+            return;
+        }
         // Photos: every downloaded photo in this chat, in order, so ←/→ can walk through them.
         // A sticker opens on its own (no arrows); stickers never show up while stepping photos.
         _viewerItems = message.Kind == MessageKind.Sticker ? [message] : (ViewModel.SelectedChat is { } open ? ViewModels.MainViewModel.Everything(open) : [])

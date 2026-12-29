@@ -277,7 +277,7 @@ public sealed partial class MainWindow
                     {
                         OpenCall(sampleGroup, null);
                         await Task.Delay(3200);
-                        _call?.ShowPeople(["Rebecca", "Chris"], 1);
+                        _call?.ShowPeople((string[])["Rebecca", "Chris"], 1);
                     }
                     break;
                 case "call-group-ask":

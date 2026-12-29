@@ -15,6 +15,7 @@ mod extract;
 mod favorites;
 mod protocol;
 mod status;
+mod stickers;
 mod store;
 
 use std::collections::{HashMap, HashSet};
@@ -944,11 +945,66 @@ async fn on_command(ctx: &Ctx, client: &Arc<Client>, cmd: Command) {
         Command::LoadStickers => {
             let (favorites, stickers) = {
                 let db = ctx.db();
-                (db.favorites(), db.recent_stickers(120))
+                (db.favorites(), db.recent_stickers(32))
             };
             ctx.send(Out::Stickers { favorites, stickers });
         }
-        Command::SendMedia { chat_id, path, kind, caption, mime, width, height, seconds, thumb, temp_id, waveform } => {
+        Command::SetStickerFavorite {
+            chat_id,
+            message_id,
+            id,
+            favorite,
+        } => {
+            let (ctx, client) = (ctx.clone(), Arc::clone(client));
+            tokio::spawn(async move {
+                stickers::set_favorite(&ctx, &client, chat_id, message_id, id, favorite).await;
+            });
+        }
+        Command::RemoveRecentSticker { id } => {
+            let (ctx, client) = (ctx.clone(), Arc::clone(client));
+            tokio::spawn(async move { stickers::remove_recent(&ctx, &client, id).await });
+        }
+        Command::LoadStickerPacks { request_id, locale } => {
+            let (ctx, client) = (ctx.clone(), Arc::clone(client));
+            tokio::spawn(
+                async move { stickers::load_store(&ctx, &client, request_id, locale).await },
+            );
+        }
+        Command::LoadStickerPack {
+            request_id,
+            id,
+            locale,
+        } => {
+            let (ctx, client) = (ctx.clone(), Arc::clone(client));
+            tokio::spawn(async move {
+                stickers::load_pack(&ctx, &client, request_id, id, locale).await
+            });
+        }
+        Command::DiscoverStickerPacks {
+            request_id,
+            locale,
+            pack_count,
+            sticker_count,
+        } => {
+            let (ctx, client) = (ctx.clone(), Arc::clone(client));
+            tokio::spawn(async move {
+                stickers::discover(&ctx, &client, request_id, locale, pack_count, sticker_count)
+                    .await;
+            });
+        }
+        Command::SendMedia {
+            chat_id,
+            path,
+            kind,
+            caption,
+            mime,
+            width,
+            height,
+            seconds,
+            thumb,
+            temp_id,
+            waveform,
+        } => {
             let (ctx, client) = (ctx.clone(), Arc::clone(client));
             let media = actions::Outgoing { path, kind, caption, mime, width, height, seconds, thumb, waveform };
             let id = temp_id.clone();
@@ -1663,7 +1719,7 @@ fn favorite_sticker(ctx: &Ctx, client: &Arc<Client>, update: &whatsapp_rust::wac
     );
     // A full sync replays a key's whole star/unstar history in one burst; applying every
     // intermediate state makes the panel flicker, deletes files an earlier add just fetched
-    // and re-triggers every failed download on each FavoritesChanged. Collapse the burst to
+    // and re-triggers every failed download on each StickersChanged. Collapse the burst to
     // the last state per key.
     lock(&STICKER_PENDING).insert(key, update.clone());
     if !STICKER_DRAIN.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -1690,23 +1746,25 @@ fn apply_favorite_sticker(ctx: &Ctx, client: &Arc<Client>, key: &str, update: &w
     let action = &update.action;
     // When the star happened, for the panel's order: the mutation's own action time, not the
     // local filing time — a full sync re-files everything and would order by replay otherwise.
-    let star_ts = update.action_timestamp.map(|t| t.as_secs()).unwrap_or_else(|| update.timestamp.as_secs());
+    let media_ts = update
+        .action_timestamp
+        .unwrap_or(update.timestamp)
+        .as_millis();
+    let star_ts = media_ts / 1000;
     if action.is_favorite == Some(false) {
         // Un-starred on the phone (WA Web writes every change as a Set, so this is the remove).
         ctx.db().remove_favorite(key);
-        info!("favourite sticker removed (full sync: {})", update.from_full_sync);
-        ctx.send(Out::FavoritesChanged);
+        info!(
+            "favourite sticker removed (full sync: {})",
+            update.from_full_sync
+        );
+        ctx.send(Out::StickersChanged);
         return;
     }
     // The key is the base64 plaintext SHA-256 of the sticker file; kept on the row, it lets the
     // download pass validation and lets a chat copy be found by hash when the mutation omits the
     // CDN fields (a live star omits them).
-    use base64::Engine as _;
-    let hash = base64::engine::general_purpose::STANDARD
-        .decode(key)
-        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(key))
-        .ok()
-        .filter(|h| h.len() == 32);
+    let hash = store::sticker_file_hash(key);
     let build = |a: &wa::sync_action_value::StickerAction| -> Option<extract::Media> {
         Some(extract::Media {
             media_type: "sticker",
@@ -1720,30 +1778,79 @@ fn apply_favorite_sticker(ctx: &Ctx, client: &Arc<Client>, key: &str, update: &w
             height: a.height.unwrap_or(0),
             seconds: 0,
             waveform: Vec::new(),
+            url: a.url.clone().unwrap_or_default(),
+            media_key_timestamp: media_ts,
+            is_lottie: a.is_lottie == Some(true),
+            is_avatar: a.is_avatar_sticker == Some(true),
+            ..Default::default()
         })
     };
     // Added. A full-sync mutation carries the CDN fields; a live one carries only the filehash —
     // the base64 plaintext SHA-256 of the file — because the phone assumes you already have the
     // sticker. The copy that came in a chat carried the same hash on its message, so its media
     // details are filed under the favourite and the fetch falls back to that copy on its own.
+    let copy = hash
+        .as_ref()
+        .and_then(|h| ctx.db().sticker_copy_by_file_sha256(h));
     let (media, source) = if let Some(m) = build(action) {
         (Some(m), "mutation fields")
     } else {
-        (
-            hash.as_ref().and_then(|h| ctx.db().sticker_copy_by_file_sha256(h)),
-            "chat copy",
-        )
+        (copy.clone(), "chat copy")
     };
     match media {
-        Some(media) => {
-            ctx.db().set_favorite(key, &media, star_ts);
+        Some(mut media) => {
+            if let Some(copy) = &copy {
+                // StickerAction carries only the download fields. Keep the rest when this PC has
+                // seen the same file in a chat; never replace a mutation value with an older one.
+                if media.url.is_empty() {
+                    media.url = copy.url.clone()
+                }
+                if media.sticker_sent_ts == 0 {
+                    media.sticker_sent_ts = copy.sticker_sent_ts
+                }
+                if media.emojis.is_empty() {
+                    media.emojis = copy.emojis.clone()
+                }
+                if media.accessibility_label.is_empty() {
+                    media.accessibility_label = copy.accessibility_label.clone();
+                }
+                media.animated |= copy.animated;
+                media.is_lottie |= copy.is_lottie;
+                media.is_avatar |= copy.is_avatar;
+                media.is_ai_sticker |= copy.is_ai_sticker;
+                if media.premium == 0 {
+                    media.premium = copy.premium
+                }
+            }
+            media.media_key_timestamp = media_ts;
+            let sound = hash
+                .as_ref()
+                .and_then(|h| ctx.db().sticker_audio_copy_by_file_sha256(h));
+            let audio_healed = {
+                let db = ctx.db();
+                db.set_favorite(key, &media, star_ts);
+                sound
+                    .as_ref()
+                    .map(|track| db.heal_favorite_audio_from_copy(&media, track))
+                    .unwrap_or_default()
+            };
             if !media.direct_path.is_empty() {
                 // Fetched now, while its link is good: the panel is usually opened days later, and
                 // an app-state link that has expired is one the phone can't be asked to upload
                 // again (there's no message behind it).
                 let _ = ctx.media.send(media::Request { chat_id: store::FAVORITES.into(), message_id: key.to_string(), force: false });
             }
-            info!("favourite sticker added (full sync: {}, from {source})", update.from_full_sync);
+            for healed in audio_healed {
+                let _ = ctx.media.send(media::Request {
+                    chat_id: store::FAVORITES.into(),
+                    message_id: store::sound_key(&healed),
+                    force: false,
+                });
+            }
+            info!(
+                "favourite sticker added (full sync: {}, from {source})",
+                update.from_full_sync
+            );
         }
         None => {
             // Starred on the phone, but no copy of the file here: list it anyway (the panel shows
@@ -1751,19 +1858,31 @@ fn apply_favorite_sticker(ctx: &Ctx, client: &Arc<Client>, key: &str, update: &w
             // carries the media fields a live one omits, and the fetch then gets the file.
             // Full-sync events themselves never retrigger this, so a phone that omits the fields
             // everywhere cannot loop us.
-            ctx.db().set_favorite(key, &extract::Media {
-                media_type: "sticker",
-                direct_path: String::new(),
-                media_key: Vec::new(),
-                file_sha256: hash.clone().unwrap_or_default(),
-                file_enc_sha256: Vec::new(),
-                file_length: action.file_length.unwrap_or(0),
-                mimetype: action.mimetype.clone().unwrap_or_else(|| "image/webp".into()),
-                width: action.width.unwrap_or(0),
-                height: action.height.unwrap_or(0),
-                seconds: 0,
-                waveform: Vec::new(),
-            }, star_ts);
+            ctx.db().set_favorite(
+                key,
+                &extract::Media {
+                    media_type: "sticker",
+                    direct_path: String::new(),
+                    media_key: Vec::new(),
+                    file_sha256: hash.clone().unwrap_or_default(),
+                    file_enc_sha256: Vec::new(),
+                    file_length: action.file_length.unwrap_or(0),
+                    mimetype: action
+                        .mimetype
+                        .clone()
+                        .unwrap_or_else(|| "image/webp".into()),
+                    width: action.width.unwrap_or(0),
+                    height: action.height.unwrap_or(0),
+                    seconds: 0,
+                    waveform: Vec::new(),
+                    url: action.url.clone().unwrap_or_default(),
+                    media_key_timestamp: media_ts,
+                    is_lottie: action.is_lottie == Some(true),
+                    is_avatar: action.is_avatar_sticker == Some(true),
+                    ..Default::default()
+                },
+                star_ts,
+            );
             if !update.from_full_sync
                 && !STICKER_RESYNC_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst)
             {
@@ -1777,25 +1896,40 @@ fn apply_favorite_sticker(ctx: &Ctx, client: &Arc<Client>, key: &str, update: &w
             }
         }
     }
-    ctx.send(Out::FavoritesChanged);
+    ctx.send(Out::StickersChanged);
 }
 
 /// A sticker message whose file hash is a favourite's key re-files that favourite under the
 /// message's media details (the star arrived before the message, or the file came back from
 /// the phone's favourites tray) and fetches it now. Takes the caller's store guard: locking
 /// ctx.db() again here would deadlock against the guard the message store already holds.
-fn heal_favorites_from_copy(ctx: &Ctx, db: &Store, m: &extract::Media) {
+fn heal_favorites_from_copy(
+    ctx: &Ctx,
+    db: &Store,
+    m: &extract::Media,
+    sound: Option<&extract::Media>,
+) {
     let healed = db.heal_favorite_from_copy(m);
     for key in &healed {
         info!("favourite sticker re-filed from a chat copy: {}", key.chars().take(12).collect::<String>());
         let _ = ctx.media.send(media::Request { chat_id: store::FAVORITES.into(), message_id: key.clone(), force: false });
     }
-    if !healed.is_empty() {
-        ctx.send(Out::FavoritesChanged);
+    let audio_healed = sound
+        .map(|track| db.heal_favorite_audio_from_copy(m, track))
+        .unwrap_or_default();
+    for key in &audio_healed {
+        let _ = ctx.media.send(media::Request {
+            chat_id: store::FAVORITES.into(),
+            message_id: store::sound_key(key),
+            force: false,
+        });
+    }
+    if !healed.is_empty() || !audio_healed.is_empty() {
+        ctx.send(Out::StickersChanged);
     }
 }
 
-pub(crate) const STICKERS_SYNCED: &str = "favorite_stickers_synced_v8";
+pub(crate) const STICKERS_SYNCED: &str = "favorite_stickers_synced_v9";
 
 /// Favourite stickers were dropped before the library patch; pull the app state once more
 /// so the ones starred earlier arrive too. Later changes come as they happen. v6: favourites
@@ -1803,7 +1937,8 @@ pub(crate) const STICKERS_SYNCED: &str = "favorite_stickers_synced_v8";
 /// re-files the existing rows with both. v7: the same replay now prints every contact update
 /// and removal, to date the entry of a contact whose name the phone's sync leaves out. v8: one
 /// more replay, this time with the library's per-mutation app-state log at debug, so a contact
-/// entry that is sent and dropped says so instead of looking like one that was never sent.
+/// entry that is sent and dropped says so instead of looking like one that was never sent. v9:
+/// schema 3 deliberately replaced unreleased sticker metadata, so favorites are replayed into it.
 fn resync_stickers_once(ctx: &Ctx, client: &Arc<Client>) {
     const FLAG: &str = STICKERS_SYNCED;
     if ctx.db().flag(FLAG) {
@@ -2166,7 +2301,12 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>, event_gene
             }
             let mut decode_error = None;
             match result {
-                Ok(Ok(Ingested { response, upgraded, calls })) => {
+                Ok(Ok(Ingested {
+                    response,
+                    upgraded,
+                    calls,
+                    stickers_changed,
+                })) => {
                     info!(
                         "history chunk: {} conversations, {} messages gained media details, {} calls listed ({} new) (progress {progress:?}, on-demand {on_demand}, kind {})",
                         response.conversations.len(),
@@ -2177,6 +2317,9 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>, event_gene
                     );
                     for (chat_id, message_id) in &upgraded {
                         send_message_update(ctx, chat_id, message_id);
+                    }
+                    if stickers_changed {
+                        ctx.send(Out::StickersChanged);
                     }
                     if on_demand {
                         answer_history_requests(ctx, Some(client), &response, session.as_deref());
@@ -2237,6 +2380,14 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>, event_gene
         // collections itself (the library patch handed them over before). All three are Set-only
         // upstream — WA Web writes every change as a Set — so no Remove handling is needed.
         Event::FavoriteStickerUpdate(update) => favorite_sticker(ctx, client, update),
+        Event::RemoveRecentStickerUpdate(update) => {
+            if ctx
+                .db()
+                .remove_recent_sticker(&update.filehash, update.action.last_sticker_sent_ts)
+            {
+                ctx.send(Out::StickersChanged);
+            }
+        }
         Event::FavoritesUpdate(update) => {
             let ids: Vec<String> = update.action.favorites.iter().filter_map(|f| f.id.clone()).collect();
             favorites::mutation(ctx, ids);
@@ -2531,17 +2682,19 @@ fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
         (chat_id, stored, (content.media, content.audio, content.thumb, content.extra))
     };
 
-    let (dto, chat) = {
+    let (dto, chat, recent) = {
         let db = ctx.db();
         if !db.insert_message(&chat_id, &stored) {
             return; // duplicate delivery
         }
         if let Some(media) = &media {
             db.insert_media(&chat_id, &stored.id, media);
-            heal_favorites_from_copy(ctx, &db, media);
         }
         if let Some(sound) = &sound {
             db.insert_media(&chat_id, &store::sound_key(&stored.id), sound);
+        }
+        if let Some(media) = &media {
+            heal_favorites_from_copy(ctx, &db, media, sound.as_ref());
         }
         db.insert_extra(&chat_id, &stored.id, &thumb, extra.as_ref());
         if extra.as_ref().is_some_and(|e| e.get("call").is_some()) {
@@ -2562,12 +2715,21 @@ fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
         if !stored.from_me {
             db.increment_unread(&chat_id);
         }
+        let recent = stored.from_me
+            && stored.kind == "sticker"
+            && db.record_recent_sticker(&chat_id, &stored.id, info.timestamp.as_millis());
         let chat = db.chat(&chat_id);
-        (db.to_dto(&chat_id, stored), chat)
+        (db.to_dto(&chat_id, stored), chat, recent)
     };
 
     let sender = dto.sender.clone();
-    ctx.send(Out::Message { chat_id: chat_id.clone(), message: dto });
+    ctx.send(Out::Message {
+        chat_id: chat_id.clone(),
+        message: dto,
+    });
+    if recent {
+        ctx.send(Out::StickersChanged);
+    }
     if let Some(chat) = chat {
         ctx.send(Out::Chat { chat });
     }
@@ -3687,6 +3849,8 @@ struct Ingested {
     upgraded: Vec<(String, String)>,
     /// Calls the chunk listed (the phone's call history), and how many of them were new here.
     calls: (usize, usize),
+    /// A newly inserted outgoing sticker changed the dedicated recent collection.
+    stickers_changed: bool,
 }
 
 struct ConversationValidation {
@@ -3699,6 +3863,7 @@ struct ConversationValidation {
 struct IngestedConversation {
     chat_id: String,
     validation: ConversationValidation,
+    stickers_changed: bool,
 }
 
 #[allow(clippy::type_complexity)]
@@ -3871,15 +4036,17 @@ fn ingest_history(
     db: &Mutex<Store>,
 ) -> Result<Ingested, String> {
     let mut stream = lazy.stream();
-    let mut store = db.lock().unwrap_or_else(|p| p.into_inner());
+    let store = db.lock().unwrap_or_else(|p| p.into_inner());
     store.batch(|s| {
         let mut response = HistoryResponse::default();
         let mut upgraded = Vec::new();
+        let mut stickers_changed = false;
         while let Some(conv) = stream.next_conversation().map_err(|e| e.to_string())? {
             let wire_id = conv.id.clone();
             let message_count = conv.messages.len();
             match ingest_conversation(s, &conv, &mut upgraded)? {
                 Some(ingested) => {
+                    stickers_changed |= ingested.stickers_changed;
                     let chat_id = ingested.chat_id;
                     response.conversations.push(ConversationReceipt {
                         wire_id,
@@ -3925,7 +4092,12 @@ fn ingest_history(
                 if s.chat(lid).is_some() { s.add_alias(pn, lid) } else { s.add_alias(lid, pn) }
             }
         }
-        Ok(Ingested { response, upgraded, calls })
+        Ok(Ingested {
+            response,
+            upgraded,
+            calls,
+            stickers_changed,
+        })
     })
 }
 
@@ -4007,6 +4179,7 @@ fn ingest_conversation(
         s.set_ephemeral(&chat_id, seconds);
     }
 
+    let mut stickers_changed = false;
     for (index, hm) in conv.messages.iter().enumerate() {
         if !validation.rows[index] {
             continue;
@@ -4101,6 +4274,12 @@ fn ingest_conversation(
         if let Some(sound) = &content.audio {
             s.insert_media(&chat_id, &store::sound_key(&id), sound);
         }
+        if let Some(sticker) = &content.media {
+            stickers_changed |= !s.heal_favorite_from_copy(sticker).is_empty();
+            if let Some(sound) = &content.audio {
+                stickers_changed |= !s.heal_favorite_audio_from_copy(sticker, sound).is_empty();
+            }
+        }
         let new_extra = s.insert_extra(&chat_id, &id, &content.thumb, content.extra.as_ref());
         let mut new_votes = false;
         if content.kind == "poll" {
@@ -4146,11 +4325,23 @@ fn ingest_conversation(
         );
         s.set_forwarded(&chat_id, &id, forwarded);
         s.set_expiry(&chat_id, &id, eph_start, eph_secs);
+        // Schema v3 kept old message rows while replacing their media. History supplies the first
+        // media row for those messages, but its arrival order is not the sends' order.
+        if (inserted || new_media) && from_me && content.kind == "sticker" {
+            let ts_ms = i64::try_from(wmi.message_timestamp.unwrap_or(0))
+                .unwrap_or(i64::MAX)
+                .saturating_mul(1000);
+            stickers_changed |= s.record_history_sticker(&chat_id, &id, ts_ms);
+        }
         if (new_media || new_extra || new_votes) && !inserted {
             upgraded.push((chat_id.clone(), id));
         }
     }
-    Ok(Some(IngestedConversation { chat_id, validation }))
+    Ok(Some(IngestedConversation {
+        chat_id,
+        validation,
+        stickers_changed,
+    }))
 }
 
 /// History carries WhatsApp's own notices as stubs: missed calls, group changes... The app has the
@@ -4575,6 +4766,164 @@ mod tests {
         conversation.id = envelope_id.to_string();
         conversation.messages = vec![history];
         conversation
+    }
+
+    fn history_sticker(chat_id: &str, id: &str, from_me: bool, ts: i64) -> wa::Conversation {
+        let mut sticker = wa::message::StickerMessage::default();
+        sticker.direct_path = Some(format!("/cdn/{id}").into());
+        sticker.media_key = Some(vec![9; 32]);
+        sticker.file_sha256 = Some(vec![7; 32]);
+        sticker.file_enc_sha256 = Some(vec![8; 32]);
+        sticker.file_length = Some(123);
+        sticker.mimetype = Some("image/webp".into());
+        sticker.width = Some(512);
+        sticker.height = Some(512);
+        sticker.is_animated = Some(true);
+        sticker.sticker_sent_ts = Some(ts.saturating_mul(1000) + 500);
+        sticker.emojis = Some("😀".into());
+        let mut message = wa::Message::default();
+        message.sticker_message = MessageField::some(sticker);
+        let mut wmi = wa::WebMessageInfo::default();
+        wmi.key = MessageField::some(test_key(chat_id, id, from_me));
+        wmi.message_timestamp = Some(ts.max(0) as u64);
+        wmi.message = MessageField::some(message);
+        let mut history = wa::HistorySyncMsg::default();
+        history.message = MessageField::some(wmi);
+        let mut conversation = wa::Conversation::default();
+        conversation.id = chat_id.to_string();
+        conversation.messages = vec![history];
+        conversation
+    }
+
+    #[test]
+    fn history_own_stickers_update_recents_only_when_the_row_is_new() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let chat_id = "5511999990120@s.whatsapp.net";
+        let mut upgraded = Vec::new();
+        let own = history_sticker(chat_id, "OWN-1", true, 100);
+        let first = ingest_conversation(&db, &own, &mut upgraded)
+            .expect("valid own sticker")
+            .expect("visible conversation");
+        assert!(first.stickers_changed);
+        let recents = db.recent_stickers(32);
+        assert_eq!(recents.len(), 1);
+        assert_eq!(recents[0].message_id, "OWN-1");
+        assert_eq!(
+            recents[0].ts, 100_500,
+            "stickerSentTs wins over the envelope timestamp"
+        );
+        assert_eq!(recents[0].weight, Some(1.0));
+        assert!(recents[0].animated);
+        assert_eq!(recents[0].emojis, ["😀"]);
+
+        let replay = ingest_conversation(&db, &own, &mut upgraded)
+            .expect("valid replay")
+            .expect("visible conversation");
+        assert!(
+            !replay.stickers_changed,
+            "a duplicate history row has no recent side effect"
+        );
+        assert_eq!(db.recent_stickers(32)[0].weight, Some(1.0));
+
+        let theirs = history_sticker(chat_id, "THEIRS", false, 200);
+        let other = ingest_conversation(&db, &theirs, &mut upgraded)
+            .expect("valid incoming sticker")
+            .expect("visible conversation");
+        assert!(!other.stickers_changed);
+        assert_eq!(db.recent_stickers(32).len(), 1);
+
+        let reuse = history_sticker(chat_id, "OWN-2", true, 300);
+        let reused = ingest_conversation(&db, &reuse, &mut upgraded)
+            .expect("valid reused sticker")
+            .expect("visible conversation");
+        assert!(reused.stickers_changed);
+        let recents = db.recent_stickers(32);
+        assert_eq!(recents.len(), 1);
+        assert_eq!(recents[0].message_id, "OWN-1");
+        assert_eq!(recents[0].ts, 300_500);
+        assert_eq!(recents[0].weight, Some(2.0));
+
+        let older = history_sticker(chat_id, "OWN-0", true, 50);
+        let _ = ingest_conversation(&db, &older, &mut upgraded)
+            .expect("valid older discovery")
+            .expect("visible conversation");
+        let recents = db.recent_stickers(32);
+        assert_eq!(recents.len(), 1);
+        assert_eq!(recents[0].message_id, "OWN-1");
+        assert_eq!(recents[0].ts, 300_500, "an older arrival is not a newer reuse");
+        assert_eq!(recents[0].weight, Some(2.0), "catch-up never inflates weight in arrival order");
+    }
+
+    #[test]
+    fn history_recents_survive_a_kept_message_whose_media_arrives_later() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let chat_id = "5511999990121@s.whatsapp.net";
+        db.ensure_chat(chat_id, false);
+        let mut old = parent_message("OLD", chat_id, 50);
+        old.from_me = true;
+        old.kind = "sticker".into();
+        db.insert_message(chat_id, &old); // schema v3 kept the message but dropped its media
+
+        let mut upgraded = Vec::new();
+        let newer = history_sticker(chat_id, "NEW", true, 100);
+        let first = ingest_conversation(&db, &newer, &mut upgraded)
+            .expect("valid newer sticker")
+            .expect("visible conversation");
+        assert!(
+            first.stickers_changed,
+            "one media-less old row must not abort the whole backfill"
+        );
+        let recents = db.recent_stickers(32);
+        assert_eq!(recents.len(), 1);
+        assert_eq!(recents[0].message_id, "NEW");
+        assert_eq!(recents[0].weight, Some(1.0));
+
+        let mut late = history_sticker(chat_id, "OLD", true, 50);
+        let envelope = late.messages[0]
+            .message
+            .as_option_mut()
+            .expect("the late history row");
+        let sticker = envelope
+            .message
+            .as_option_mut()
+            .and_then(|message| message.sticker_message.as_option_mut())
+            .expect("the late sticker");
+        sticker.file_sha256 = Some(vec![8; 32]);
+        sticker.file_enc_sha256 = Some(vec![10; 32]);
+        let healed = ingest_conversation(&db, &late, &mut upgraded)
+            .expect("valid late media")
+            .expect("visible conversation");
+        assert!(
+            healed.stickers_changed,
+            "the first media row for a kept message is a recent send"
+        );
+        let recents = db.recent_stickers(32);
+        assert_eq!(recents.len(), 2);
+        assert!(
+            recents
+                .iter()
+                .any(|sticker| sticker.message_id == "OLD" && sticker.weight == Some(1.0))
+        );
+        assert!(
+            recents
+                .iter()
+                .any(|sticker| sticker.message_id == "NEW" && sticker.weight == Some(1.0)),
+            "late history must not decay a newer entry in arrival order"
+        );
+        assert_eq!(recents[0].message_id, "NEW", "equal catch-up weights leave timestamp order");
+
+        let replay = ingest_conversation(&db, &late, &mut upgraded)
+            .expect("valid replay")
+            .expect("visible conversation");
+        assert!(!replay.stickers_changed);
+        assert_eq!(
+            db.recent_stickers(32)
+                .iter()
+                .find(|sticker| sticker.message_id == "OLD")
+                .unwrap()
+                .weight,
+            Some(1.0)
+        );
     }
 
     #[test]

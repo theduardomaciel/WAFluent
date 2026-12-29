@@ -90,9 +90,23 @@ pub fn clear_cache(ctx: &Ctx) {
     let _ = std::fs::remove_dir_all(ctx.data_dir.join("media"));
 }
 
-/// Downloads now, outside the queue (a favourite sticker about to be sent).
-pub async fn fetch_now(ctx: &Ctx, client: &Arc<Client>, chat_id: &str, message_id: &str) -> Result<String, String> {
-    fetch(ctx, client, &Request { chat_id: chat_id.into(), message_id: message_id.into(), force: false }).await
+/// Downloads now, outside the queue (a panel sticker about to be sent).
+pub async fn fetch_now(
+    ctx: &Ctx,
+    client: &Arc<Client>,
+    chat_id: &str,
+    message_id: &str,
+) -> Result<String, String> {
+    fetch(
+        ctx,
+        client,
+        &Request {
+            chat_id: chat_id.into(),
+            message_id: message_id.into(),
+            force: false,
+        },
+    )
+    .await
 }
 
 async fn fetch(ctx: &Ctx, client: &Arc<Client>, req: &Request) -> Result<String, String> {
@@ -100,7 +114,7 @@ async fn fetch(ctx: &Ctx, client: &Arc<Client>, req: &Request) -> Result<String,
     if cached == GONE && !req.force {
         // A favourite's link is gone for good (app state, and no message to ask the phone
         // about); the copy that came in a chat is the way back.
-        return match recover_favorite(ctx, client, req, &media).await {
+        return match recover_sticker(ctx, client, req, &media).await {
             Some(path) => Ok(path),
             None => Err("no longer on your phone".into()),
         };
@@ -118,22 +132,26 @@ async fn fetch(ctx: &Ctx, client: &Arc<Client>, req: &Request) -> Result<String,
                 // The CDN rejected the reference (401/403/404/410): the direct path has expired.
                 let expired = matches!(e, ClientDownloadError::ReferenceRejected(_));
                 let detail = format!("{e}");
-                if expired && !reuploaded && !crate::channels::is_channel(&req.chat_id) {
+                if expired
+                    && !reuploaded
+                    && !crate::channels::is_channel(&req.chat_id)
+                    && !crate::store::is_sticker_collection(&req.chat_id)
+                {
                     reuploaded = true;
                     match reupload(ctx, client, req, &media.media_key).await {
                         Ok(path) => {
-                            media.direct_path = path;
+                            accept_reupload(&mut media, path);
                             continue;
                         }
                         Err(Reupload::Gone) => {
-                            if let Some(path) = recover_favorite(ctx, client, req, &media).await {
+                            if let Some(path) = recover_sticker(ctx, client, req, &media).await {
                                 return Ok(path);
                             }
                             ctx.db().set_media_path(&req.chat_id, &req.message_id, GONE);
                             return Err("no longer on your phone".into());
                         }
                         Err(Reupload::NoAnswer) => {
-                            if let Some(path) = recover_favorite(ctx, client, req, &media).await {
+                            if let Some(path) = recover_sticker(ctx, client, req, &media).await {
                                 return Ok(path);
                             }
                             return Err("expired, and your phone didn't send it again".into());
@@ -147,13 +165,15 @@ async fn fetch(ctx: &Ctx, client: &Arc<Client>, req: &Request) -> Result<String,
                     tokio::time::sleep(Duration::from_secs(2u64.pow(rate_limited))).await; // 2, 4, 8, 16 s
                     continue;
                 }
-                if let Some(path) = recover_favorite(ctx, client, req, &media).await {
+                if let Some(path) = recover_sticker(ctx, client, req, &media).await {
                     return Ok(path);
                 }
                 // The CDN answered but the file failed validation: the reference is dead (an
                 // expired link serves an error page that decrypts to garbage). Remember it so
                 // the next ask goes straight to copy recovery instead of trying every host again.
-                if req.chat_id == crate::store::FAVORITES && detail.contains("media_validation: true") {
+                if crate::store::is_sticker_collection(&req.chat_id)
+                    && detail.contains("media_validation: true")
+                {
                     ctx.db().set_media_path(&req.chat_id, &req.message_id, GONE);
                 }
                 return Err(detail);
@@ -179,30 +199,23 @@ fn save(ctx: &Ctx, chat_id: &str, message_id: &str, media: &Media, bytes: &[u8])
     Ok(path)
 }
 
-/// A favourite sticker's own CDN link belongs to the app state: it expires, and there is no
-/// message for the phone to upload again from, so it is marked gone for good. The same sticker
-/// usually came in a chat, though, and that message can be asked for: its file is kept as the
-/// favourite's own, so the panel has something to show and to send.
-async fn recover_favorite(ctx: &Ctx, client: &Arc<Client>, req: &Request, media: &Media) -> Option<String> {
-    if req.chat_id != crate::store::FAVORITES {
+/// A panel sticker has no message of its own for the phone to reupload. When its CDN link expires,
+/// a matching chat copy can supply the bytes; the panel collection keeps its own saved file.
+async fn recover_sticker(
+    ctx: &Ctx,
+    client: &Arc<Client>,
+    req: &Request,
+    media: &Media,
+) -> Option<String> {
+    if !crate::store::is_sticker_collection(&req.chat_id) {
         return None;
     }
-    // The favourite's own CDN link belongs to the app state and expires, and a live star carries
-    // no link at all — the way back is a copy that came in a chat, matched by the encrypted hash,
-    // the plaintext hash, or the favourite key itself (the base64 plaintext SHA-256).
+    // Match a chat copy by encrypted hash, plaintext hash, or the panel key itself (base64 SHA-256).
     let mut plain: Vec<Vec<u8>> = Vec::new();
     if !media.file_sha256.is_empty() {
         plain.push(media.file_sha256.clone());
-    } else {
-        use base64::Engine as _;
-        if let Ok(h) = base64::engine::general_purpose::STANDARD
-            .decode(&req.message_id)
-            .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(&req.message_id))
-        {
-            if h.len() == 32 {
-                plain.push(h);
-            }
-        }
+    } else if let Some(hash) = crate::store::sticker_file_hash(&req.message_id) {
+        plain.push(hash);
     }
     let (chat, message, path) = (if media.file_enc_sha256.is_empty() {
         None
@@ -217,11 +230,21 @@ async fn recover_favorite(ctx: &Ctx, client: &Arc<Client>, req: &Request, media:
         std::fs::read(Box::pin(fetch(ctx, client, &copy)).await.ok()?).ok()?
     };
     let saved = save(ctx, &req.chat_id, &req.message_id, media, &bytes).ok()?;
-    info!("favourite sticker {}/{} recovered from its copy in {chat}", req.chat_id, req.message_id);
+    info!(
+        "panel sticker {}/{} recovered from its copy in {chat}",
+        req.chat_id, req.message_id
+    );
     Some(saved)
 }
 
-async fn download(client: &Client, media: &Media) -> Result<Vec<u8>, ClientDownloadError> {
+/// The retry is already in flight: the store write alone would not change the params built from
+/// this in-memory row, so mark it here as well as in `set_direct_path`.
+fn accept_reupload(media: &mut Media, direct_path: String) {
+    media.direct_path = direct_path;
+    media.reuploaded = true;
+}
+
+fn params(media: &Media) -> Result<DownloadParams, ClientDownloadError> {
     let media_type = match media.media_type {
         "image" => MediaType::Image,
         "video" => MediaType::Video,
@@ -235,7 +258,22 @@ async fn download(client: &Client, media: &Media) -> Result<Vec<u8>, ClientDownl
     };
     let params = if media.media_key.is_empty() {
         // A channel's post: the file is on the CDN as it is.
-        DownloadParams::plaintext(&media.direct_path, &media.file_sha256, media.file_length, media_type)
+        DownloadParams::plaintext(
+            &media.direct_path,
+            &media.file_sha256,
+            media.file_length,
+            media_type,
+        )
+    } else if media.reuploaded {
+        // The phone's new ciphertext need not match the message's old encrypted hash. The media
+        // key HMAC and plaintext hash still authenticate the downloaded file.
+        DownloadParams::reupload(
+            &media.direct_path,
+            &media.media_key,
+            &media.file_sha256,
+            media.file_length,
+            media_type,
+        )
     } else {
         DownloadParams::encrypted(
             &media.direct_path,
@@ -245,9 +283,16 @@ async fn download(client: &Client, media: &Media) -> Result<Vec<u8>, ClientDownl
             media.file_length,
             media_type,
         )
-    }
-    .map_err(|e| ClientDownloadError::Preparation(BoxedErrorSource::new(DownloadCause::from(e))))?;
-    client.download(&params, DownloadLimits::default()).await
+    };
+    params.map_err(|e| {
+        ClientDownloadError::Preparation(BoxedErrorSource::new(DownloadCause::from(e)))
+    })
+}
+
+async fn download(client: &Client, media: &Media) -> Result<Vec<u8>, ClientDownloadError> {
+    client
+        .download(&params(media)?, DownloadLimits::default())
+        .await
 }
 
 enum Reupload {
@@ -317,6 +362,7 @@ fn extension(mime: &str, media_type: &str) -> &'static str {
         "image/jpeg" => "jpg",
         "image/png" => "png",
         "image/webp" => "webp",
+        "application/was" => "tgs",
         "image/gif" => "gif",
         "audio/ogg" => "ogg",
         "audio/mpeg" => "mp3",
@@ -335,4 +381,57 @@ fn extension(mime: &str, media_type: &str) -> &'static str {
 
 fn file_safe(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use whatsapp_rust::download::Downloadable as _;
+
+    fn sticker(reuploaded: bool) -> Media {
+        Media {
+            media_type: "sticker",
+            direct_path: "/reuploaded/sticker.enc".into(),
+            media_key: vec![7; 32],
+            file_sha256: vec![8; 32],
+            file_enc_sha256: vec![9; 32],
+            file_length: 123,
+            mimetype: "image/webp".into(),
+            reuploaded,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn reupload_keeps_authentication_but_not_the_old_ciphertext_hash() {
+        let params = params(&sticker(true)).expect("valid reupload metadata");
+        assert!(!params.requires_encrypted_hash());
+        assert_eq!(params.file_enc_sha256(), None);
+        assert_eq!(params.direct_path(), Some("/reuploaded/sticker.enc"));
+        assert_eq!(params.media_key(), Some(&[7u8; 32][..]));
+        assert_eq!(params.file_sha256(), Some(&[8u8; 32][..]));
+        assert_eq!(params.file_length(), Some(123));
+    }
+
+    #[test]
+    fn the_in_flight_retry_uses_the_reuploaded_params() {
+        let mut media = sticker(false);
+        accept_reupload(&mut media, "/reuploaded/sticker.enc".into());
+        let params = params(&media).expect("the active row changed with the store write");
+        assert!(media.reuploaded);
+        assert!(!params.requires_encrypted_hash());
+        assert_eq!(params.file_enc_sha256(), None);
+    }
+
+    #[test]
+    fn ordinary_download_still_requires_the_encrypted_hash() {
+        let params = params(&sticker(false)).expect("valid encrypted metadata");
+        assert!(params.requires_encrypted_hash());
+        assert_eq!(params.file_enc_sha256(), Some(&[9u8; 32][..]));
+    }
+
+    #[test]
+    fn lottie_uses_its_real_file_extension() {
+        assert_eq!(extension("application/was", "sticker"), "tgs");
+    }
 }
