@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 
 namespace WhatsAppNative.Helpers;
 
@@ -177,6 +178,9 @@ public static class Mp4InfoTests
             var d = MediaDecision.Decide(path, 640, 360, 2, false, false);
             Eq(MediaPreparationAction.Transcode, d.Action, "action");
             Check(d.Reason.Contains("fragmented"), "reason: " + d.Reason);
+            var inspected = MediaPreparationInspector.InspectTranscoded(path, "fixture");
+            Eq(MediaPreparationOutcome.Failed, inspected.Outcome, "strict inspection rejects fragmented output");
+            Check(inspected.Reason.Contains("fragmented"), "inspection reason: " + inspected.Reason);
         });
 
         yield return ("sound track before video still passes through", dir =>
@@ -583,6 +587,111 @@ public static class Mp4InfoTests
             Check(MediaDecision.Decide(shortEntry, 0, 0, 0, false, false).Action != MediaPreparationAction.Passthrough, "short entry never passes through");
         });
 
+        yield return ("faststart remux adjusts stco/co64 and strict inspection accepts the result", dir =>
+        {
+            foreach (var wide in new[] { false, true })
+            {
+                var source = WriteRemuxFixture(dir, wide ? "late-co64.mp4" : "late-stco.mp4",
+                    wide: wide, surroundingBoxes: true);
+                var sourceBytes = File.ReadAllBytes(source);
+                var before = MediaPreparationInspector.InspectTranscoded(source, "fixture");
+                Eq(MediaPreparationOutcome.Failed, before.Outcome, "non-faststart output is rejected, wide=" + wide);
+                Check(before.Reason.Contains("faststart"), "rejection names faststart: " + before.Reason);
+
+                var output = Path.Combine(dir, wide ? "fast-co64.mp4" : "fast-stco.mp4");
+                Mp4Faststart.Remux(source, output);
+                Check(sourceBytes.SequenceEqual(File.ReadAllBytes(source)), "remux never modifies its source");
+                var outputBytes = File.ReadAllBytes(output);
+                Eq(sourceBytes.Length, outputBytes.Length, "remux preserves the file length");
+                var info = Mp4Parser.Parse(output);
+                Eq(null, info.Error, "remuxed output parses, wide=" + wide);
+                Check(info.FastStart, "remuxed output is faststart");
+                var after = MediaPreparationInspector.InspectTranscoded(output, "fixture");
+                Eq(MediaPreparationOutcome.Transcoded, after.Outcome, "strict inspection accepts remuxed output");
+                Eq(64, after.Width, "width survives remux");
+                Eq(64, after.Height, "height survives remux");
+                Eq(2, after.Seconds, "duration survives remux");
+                Eq(MediaPreparationAction.Passthrough, MediaDecision.Decide(output, 0, 0, 0, false, false).Action,
+                    "the app's own decision now accepts the remuxed bytes");
+
+                var sourceBoxes = ReadBoxes(sourceBytes, 0, sourceBytes.Length);
+                var outputBoxes = ReadBoxes(outputBytes, 0, outputBytes.Length);
+                var sourceMoov = sourceBoxes.Single(b => b.Type == "moov");
+                var outputMoov = outputBoxes.Single(b => b.Type == "moov");
+                var sourceMdat = sourceBoxes.Single(b => b.Type == "mdat");
+                var outputMdat = outputBoxes.Single(b => b.Type == "mdat");
+                Eq(outputMoov.End, outputMdat.Start, "moov is inserted immediately before mdat");
+                Check(Content(sourceBytes, sourceMdat).SequenceEqual(Content(outputBytes, outputMdat)),
+                    "mdat payload bytes are stream-copied unchanged");
+
+                var delta = (ulong)(sourceMoov.End - sourceMoov.Start);
+                var oldOffsets = ReadChunkOffsets(sourceBytes, wide);
+                var newOffsets = ReadChunkOffsets(outputBytes, wide);
+                Eq(4, oldOffsets.Length, "both video and audio chunk tables are covered");
+                Eq(oldOffsets.Length, newOffsets.Length, "chunk count survives remux");
+                for (var i = 0; i < oldOffsets.Length; i++)
+                {
+                    Eq(oldOffsets[i] + delta, newOffsets[i], $"chunk offset {i} moves by the moov length, wide={wide}");
+                    Eq(oldOffsets[i] - (ulong)sourceMdat.ContentStart,
+                        newOffsets[i] - (ulong)outputMdat.ContentStart,
+                        $"chunk offset {i} keeps its relative payload position, wide={wide}");
+                }
+            }
+        });
+
+        yield return ("already faststart output passes inspection and remux refuses it", dir =>
+        {
+            var path = WriteRemuxFixture(dir, "already-fast.mp4", faststart: true);
+            var original = File.ReadAllBytes(path);
+            var inspected = MediaPreparationInspector.InspectTranscoded(path, "fixture");
+            Eq(MediaPreparationOutcome.Transcoded, inspected.Outcome, "faststart output passes strict inspection");
+            Eq(MediaPreparationAction.Passthrough, MediaDecision.Decide(path, 0, 0, 0, false, false).Action,
+                "faststart fixture is otherwise passthrough-eligible");
+            var output = Path.Combine(dir, "should-not-exist.mp4");
+            var error = Throws<InvalidDataException>(() => Mp4Faststart.Remux(path, output), "already-faststart remux");
+            Check(error.Message.Contains("already faststart"), "refusal is explicit: " + error.Message);
+            Check(!File.Exists(output), "already-faststart refusal creates no output");
+            Check(original.SequenceEqual(File.ReadAllBytes(path)), "already-faststart source is untouched");
+        });
+
+        yield return ("unsupported remux layouts fail explicitly without output or source changes", dir =>
+        {
+            foreach (var kind in new[] { "fragmented", "external", "second-mdat", "second-moov", "bad-offset", "unsupported-top-level", "unknown-uuid", "moov-uuid" })
+            {
+                var path = WriteRemuxFixture(dir, kind + ".mp4",
+                    fragmented: kind == "fragmented",
+                    external: kind == "external",
+                    secondMdat: kind == "second-mdat",
+                    secondMoov: kind == "second-moov",
+                    badOffset: kind == "bad-offset",
+                    unsupportedTopLevel: kind == "unsupported-top-level",
+                    unknownUuid: kind == "unknown-uuid",
+                    moovUuid: kind == "moov-uuid");
+                var original = File.ReadAllBytes(path);
+                var output = Path.Combine(dir, kind + "-output.mp4");
+                var error = Throws<InvalidDataException>(() => Mp4Faststart.Remux(path, output), kind);
+                Check(error.Message.Length > 0, kind + " has a concrete failure reason");
+                Check(!File.Exists(output), kind + " leaves no incomplete output");
+                Check(original.SequenceEqual(File.ReadAllBytes(path)), kind + " leaves the source unchanged");
+            }
+        });
+
+        yield return ("remux preserves existing destinations and honors pre-cancellation", dir =>
+        {
+            var source = WriteRemuxFixture(dir, "cancel-source.mp4");
+            var existing = Path.Combine(dir, "existing.mp4");
+            var original = new byte[] { 9, 8, 7, 6 };
+            File.WriteAllBytes(existing, original);
+            Throws<IOException>(() => Mp4Faststart.Remux(source, existing), "existing destination");
+            Check(original.SequenceEqual(File.ReadAllBytes(existing)), "create-new never overwrites an existing destination");
+
+            var cancelled = Path.Combine(dir, "cancelled.mp4");
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            Throws<OperationCanceledException>(() => Mp4Faststart.Remux(source, cancelled, cts.Token), "pre-cancelled remux");
+            Check(!File.Exists(cancelled), "pre-cancellation creates no output");
+        });
+
         yield return ("metadata caps are enforced", dir =>
         {
             // moov over 32 MiB: a sparse file with only headers written, no big allocation.
@@ -633,6 +742,23 @@ public static class Mp4InfoTests
     private static void Eq<T>(T expected, T actual, string what)
     {
         if (!Equals(expected, actual)) throw new Exception($"{what}: expected '{expected}', got '{actual}'");
+    }
+
+    private static T Throws<T>(Action body, string what) where T : Exception
+    {
+        try
+        {
+            body();
+        }
+        catch (T e)
+        {
+            return e;
+        }
+        catch (Exception e)
+        {
+            throw new Exception($"{what}: expected {typeof(T).Name}, got {e.GetType().Name}: {e.Message}", e);
+        }
+        throw new Exception($"{what}: expected {typeof(T).Name}, but no exception was thrown");
     }
 
     // ---- box writers --------------------------------------------------------------------------
@@ -811,6 +937,168 @@ public static class Mp4InfoTests
         Box("stsc", BE32(0), BE32(0)),
         Box("stsz", BE32(0), BE32(0), BE32(0)),
         Box("stco", BE32(0), BE32(0)));
+
+    private readonly record struct FixtureBox(string Type, long Start, long ContentStart, long End);
+
+    private static string WriteRemuxFixture(string dir, string name, bool wide = false, bool faststart = false,
+        bool external = false, bool fragmented = false, bool secondMdat = false, bool secondMoov = false,
+        bool badOffset = false, bool unsupportedTopLevel = false, bool unknownUuid = false, bool moovUuid = false,
+        bool surroundingBoxes = false)
+    {
+        var payload = new byte[128];
+        for (var i = 0; i < payload.Length; i++) payload[i] = (byte)(i * 11 + 7);
+        var prefix = Concat(Ftyp("isom", "isom", "iso2", "avc1", "mp41"),
+            MicrosoftVersionUuid(), Box("free", new byte[12]));
+
+        byte[] BuildMoov(ulong[] videoOffsets, ulong[] audioOffsets) => Box("moov",
+            fragmented ? Box("mvex") : Array.Empty<byte>(),
+            moovUuid ? UuidBox(new byte[16], new byte[8]) : Array.Empty<byte>(),
+            RemuxVideoTrak(1, videoOffsets, wide, external),
+            RemuxSoundTrak(2, audioOffsets, wide, external));
+
+        // Chunk-table values do not change the box length, so a placeholder establishes where
+        // mdat will start in either layout before the real offsets are written.
+        var placeholder = BuildMoov(new ulong[2], new ulong[2]);
+        var mdatContent = (ulong)prefix.Length + 8 + (faststart ? (ulong)placeholder.Length : 0);
+        var videoOffsets = new[] { mdatContent + (badOffset ? 1000u : 0u), mdatContent + 32 };
+        var audioOffsets = new[] { mdatContent + 64, mdatContent + 96 };
+        var moov = BuildMoov(videoOffsets, audioOffsets);
+        Eq(placeholder.Length, moov.Length, "fixture moov length is independent of offset values");
+        var mdat = Box("mdat", payload);
+        var parts = new List<byte[]> { prefix };
+        if (faststart)
+        {
+            parts.Add(moov);
+            parts.Add(mdat);
+        }
+        else
+        {
+            parts.Add(mdat);
+            if (surroundingBoxes) parts.Add(Box("free", Ascii4("between")));
+            parts.Add(moov);
+            if (surroundingBoxes) parts.Add(Box("skip", Ascii4("after")));
+        }
+        if (secondMdat) parts.Add(Box("mdat", new byte[8]));
+        if (secondMoov) parts.Add(moov);
+        if (unsupportedTopLevel) parts.Add(Box("sidx", new byte[8]));
+        if (unknownUuid) parts.Add(UuidBox(new byte[16], new byte[8]));
+        return WriteFile(dir, name, parts.ToArray());
+    }
+
+    private static byte[] RemuxVideoTrak(uint trackId, ulong[] offsets, bool wide, bool external)
+    {
+        var stbl = Box("stbl",
+            Stsd(VisualEntry("avc1", 64, 64, AvcC())),
+            Box("stts", BE32(0), BE32(0)),
+            Box("stsc", BE32(0), BE32(0)),
+            Box("stsz", BE32(0), BE32(0), BE32(0)),
+            ChunkOffsets(offsets, wide));
+        var mdia = Box("mdia", Mdhd(1000, 2000), Hdlr("vide"),
+            Box("minf", Box("dinf", DataReferences(external)), stbl));
+        return Box("trak", Tkhd(trackId, 64, 64), mdia);
+    }
+
+    private static byte[] RemuxSoundTrak(uint trackId, ulong[] offsets, bool wide, bool external)
+    {
+        var stbl = Box("stbl",
+            Stsd(Box("mp4a", new byte[28])),
+            Box("stts", BE32(0), BE32(0)),
+            Box("stsc", BE32(0), BE32(0)),
+            Box("stsz", BE32(0), BE32(0), BE32(0)),
+            ChunkOffsets(offsets, wide));
+        var mdia = Box("mdia", Mdhd(1000, 1000), Hdlr("soun"),
+            Box("minf", Box("dinf", DataReferences(external)), stbl));
+        return Box("trak", Tkhd(trackId, 0, 0), mdia);
+    }
+
+    private static byte[] MicrosoftVersionUuid()
+    {
+        // Raw bytes from the real Microsoft output; Guid.ToByteArray would use mixed endianness.
+        var userType = new byte[]
+        {
+            0x5C, 0xA7, 0x08, 0xFB, 0x32, 0x8E, 0x42, 0x05,
+            0xA8, 0x61, 0x65, 0x0E, 0xCA, 0x0A, 0x95, 0x96,
+        };
+        var version = System.Text.Encoding.ASCII.GetBytes("10.0.26300.0");
+        return UuidBox(userType, Concat(BE32((uint)version.Length), version));
+    }
+
+    private static byte[] ChunkOffsets(ulong[] offsets, bool wide)
+    {
+        var step = wide ? 8 : 4;
+        var content = new byte[8 + offsets.Length * step];
+        WriteBE32(content, 4, (uint)offsets.Length);
+        for (var i = 0; i < offsets.Length; i++)
+        {
+            if (wide) WriteBE64(content, 8 + i * step, offsets[i]);
+            else WriteBE32(content, 8 + i * step, checked((uint)offsets[i]));
+        }
+        return Box(wide ? "co64" : "stco", content);
+    }
+
+    private static byte[] DataReferences(bool external) =>
+        Box("dref", BE32(0), BE32(1), Box("url ", BE32(external ? 0u : 1u)));
+
+    private static List<FixtureBox> ReadBoxes(byte[] data, long start, long end)
+    {
+        var boxes = new List<FixtureBox>();
+        var pos = start;
+        while (pos < end)
+        {
+            if (end - pos < 8) throw new Exception($"fixture has a truncated header at {pos}");
+            var size32 = ReadBE32(data, checked((int)pos));
+            var type = System.Text.Encoding.ASCII.GetString(data, checked((int)pos + 4), 4);
+            long header = 8;
+            ulong size = size32;
+            if (size32 == 1)
+            {
+                size = ReadBE64(data, checked((int)pos + 8));
+                header = 16;
+            }
+            if (type == "uuid") header += 16;
+            var boxEnd = size32 == 0 ? end : pos + checked((long)size);
+            if (boxEnd < pos + header || boxEnd > end) throw new Exception($"fixture box '{type}' at {pos} is out of bounds");
+            boxes.Add(new FixtureBox(type, pos, pos + header, boxEnd));
+            pos = boxEnd;
+        }
+        return boxes;
+    }
+
+    private static FixtureBox Child(byte[] data, FixtureBox parent, string type) =>
+        ReadBoxes(data, parent.ContentStart, parent.End).Single(b => b.Type == type);
+
+    private static ulong[] ReadChunkOffsets(byte[] data, bool wide)
+    {
+        var moov = ReadBoxes(data, 0, data.Length).Single(b => b.Type == "moov");
+        var offsets = new List<ulong>();
+        foreach (var trak in ReadBoxes(data, moov.ContentStart, moov.End).Where(b => b.Type == "trak"))
+        {
+            var mdia = Child(data, trak, "mdia");
+            var minf = Child(data, mdia, "minf");
+            var stbl = Child(data, minf, "stbl");
+            var table = Child(data, stbl, wide ? "co64" : "stco");
+            var count = (int)ReadBE32(data, checked((int)table.ContentStart + 4));
+            var step = wide ? 8 : 4;
+            for (var i = 0; i < count; i++)
+            {
+                var at = checked((int)table.ContentStart + 8 + i * step);
+                offsets.Add(wide ? ReadBE64(data, at) : ReadBE32(data, at));
+            }
+        }
+        return offsets.ToArray();
+    }
+
+    private static byte[] Content(byte[] data, FixtureBox box)
+    {
+        var content = new byte[checked((int)(box.End - box.ContentStart))];
+        Array.Copy(data, checked((int)box.ContentStart), content, 0, content.Length);
+        return content;
+    }
+
+    private static uint ReadBE32(byte[] bytes, int offset) =>
+        (uint)((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]);
+
+    private static ulong ReadBE64(byte[] bytes, int offset) => ((ulong)ReadBE32(bytes, offset) << 32) | ReadBE32(bytes, offset + 4);
 
     private static byte[] VideoTrak(uint trackId, int width, int height, string entry, int entryWidth, int entryHeight,
         uint timescale, ulong duration, int[]? matrix = null, int version = 0, params byte[][] entryChildren)

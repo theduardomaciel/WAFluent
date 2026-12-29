@@ -126,7 +126,8 @@ public static class MediaCompression
                     if (!prepared.CanTranscode)
                         throw new InvalidOperationException($"can't transcode the video: {prepared.FailureReason}");
                     await prepared.TranscodeAsync().AsTask(cancel);
-                    var inspected = InspectTranscoded(output, decision.Reason);
+                    await MakeFaststart(output, cancel);
+                    var inspected = MediaPreparationInspector.InspectTranscoded(output, decision.Reason);
                     if (inspected.Outcome == MediaPreparationOutcome.Failed)
                         throw new InvalidDataException(inspected.Reason);
                     return inspected;
@@ -162,21 +163,23 @@ public static class MediaCompression
         return PreparationFailed("no video encoder was available");
     }
 
-    /// <summary>Checks the bytes a transcoder actually wrote before they can be sent.</summary>
-    private static MediaPreparationResult InspectTranscoded(string path, string reason)
+    /// <summary>Windows' MP4 muxer normally leaves moov after mdat. Remux those app-generated
+    /// bytes without re-encoding, then let the strict inspector accept or reject the result.</summary>
+    private static async Task MakeFaststart(string path, CancellationToken cancel)
     {
         var info = Mp4Parser.Parse(path);
-        if (info.Error is not null) return PreparationFailed($"transcoded output is not a readable MP4 ({info.Error})");
-        if (info.ContainerMime != "video/mp4") return PreparationFailed($"transcoded output has container '{info.ContainerMime}', not video/mp4");
-        if (info.VideoTracks.Count != 1) return PreparationFailed($"transcoded output has {info.VideoTracks.Count} video tracks, expected one");
-        var track = info.VideoTracks[0];
-        if (track.Encrypted || track.Codec != Mp4Codec.Avc || !track.SingleAvcSampleEntry || track.SampleEntryCount != 1)
-            return PreparationFailed($"transcoded output is {track.Codec} ({track.SampleEntry}) with {track.SampleEntryCount} sample entries, not one verified unencrypted H.264 description");
-        if (info.Width <= 0 || info.Height <= 0) return PreparationFailed($"transcoded output has unusable dimensions {info.Width}x{info.Height}");
-        var seconds = info.Seconds > 0 ? (int)Math.Round(info.Seconds) : 0;
-        var duration = info.Seconds > 0 ? "" : "; the output container reports no duration";
-        return new(MediaPreparationOutcome.Transcoded, path, "video/mp4", info.Width, info.Height, seconds,
-            $"{reason}; verified transcoded H.264 MP4 at {info.Width}x{info.Height}{duration}");
+        if (info.Error is null && info.FastStart) return;
+        var remuxed = path + "." + Guid.NewGuid().ToString("N") + ".faststart.tmp";
+        try
+        {
+            await Task.Run(() => Mp4Faststart.Remux(path, remuxed, cancel), cancel);
+            cancel.ThrowIfCancellationRequested();
+            File.Move(remuxed, path, overwrite: true);
+        }
+        finally
+        {
+            DeleteOutput(remuxed);
+        }
     }
 
     private static MediaPreparationResult PreparationFailed(string reason) =>
@@ -400,7 +403,8 @@ public static class MediaCompression
                     await prepared.TranscodeAsync().AsTask(cancel);
                 }
                 cancel.ThrowIfCancellationRequested();
-                var inspected = InspectTranscoded(output, $"GIF {path} transcoded to H.264 MP4");
+                await MakeFaststart(output, cancel);
+                var inspected = MediaPreparationInspector.InspectTranscoded(output, $"GIF {path} transcoded to H.264 MP4");
                 if (inspected.Outcome == MediaPreparationOutcome.Failed)
                     throw new InvalidDataException(inspected.Reason);
                 return inspected;

@@ -828,3 +828,29 @@ public record MediaPreparationResult(
     int Height,
     int Seconds,
     string Reason);
+
+/// <summary>Validates the bytes a transcoder actually wrote before they can be sent. Kept free of
+/// WinRT so the app-owned fixtures exercise the same inspection as VideoAsync and GifAsync.</summary>
+public static class MediaPreparationInspector
+{
+    public static MediaPreparationResult InspectTranscoded(string path, string reason)
+    {
+        var info = Mp4Parser.Parse(path);
+        if (info.Error is not null) return Failed($"transcoded output is not a readable MP4 ({info.Error})");
+        if (info.ContainerMime != "video/mp4") return Failed($"transcoded output has container '{info.ContainerMime}', not video/mp4");
+        if (!info.FastStart) return Failed("transcoded output is not faststart (moov follows mdat)");
+        if (info.Fragmented) return Failed("transcoded output is fragmented (mvex/moof/mfra)");
+        if (info.VideoTracks.Count != 1) return Failed($"transcoded output has {info.VideoTracks.Count} video tracks, expected one");
+        var track = info.VideoTracks[0];
+        if (track.Encrypted || track.Codec != Mp4Codec.Avc || !track.SingleAvcSampleEntry || track.SampleEntryCount != 1)
+            return Failed($"transcoded output is {track.Codec} ({track.SampleEntry}) with {track.SampleEntryCount} sample entries, not one verified unencrypted H.264 description");
+        if (info.Width <= 0 || info.Height <= 0) return Failed($"transcoded output has unusable dimensions {info.Width}x{info.Height}");
+        var seconds = info.Seconds > 0 ? (int)Math.Round(info.Seconds) : 0;
+        var duration = info.Seconds > 0 ? "" : "; the output container reports no duration";
+        return new(MediaPreparationOutcome.Transcoded, path, "video/mp4", info.Width, info.Height, seconds,
+            $"{reason}; verified faststart transcoded H.264 MP4 at {info.Width}x{info.Height}{duration}");
+    }
+
+    private static MediaPreparationResult Failed(string reason) =>
+        new(MediaPreparationOutcome.Failed, "", "", 0, 0, 0, reason);
+}
