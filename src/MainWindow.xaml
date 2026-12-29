@@ -475,9 +475,20 @@
                                          Source="{x:Bind SenderAvatar, Mode=OneWay}" Tapped="Sender_Tapped"
                                          helpers:HandCursor.On="True" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderAvatar), Mode=OneWay}" />
                         <StackPanel HorizontalAlignment="{x:Bind helpers:Ui.Align(IsOutgoing, IsPost)}" Margin="{x:Bind helpers:Ui.SenderInset(ShowSender)}" Spacing="2">
+                            <!-- The name, in a bubble of its own like the phone's: a sticker draws no
+                                 bubble, so there is nothing under the name to carry the tail a run
+                                 starts with — this little bubble does. The name is said once, on the
+                                 row that opens the run (Message.ShowSenderName), as it is over a chain
+                                 of bubbles. Its height has to outgrow the point: the point is 13 px
+                                 long and the bottom corner turns over the last 8, so a 24 px chip
+                                 left it running straight into the turn and the tail looked like a
+                                 bump. 5 px over and under a 12.5 px name makes 28, which leaves 7 px
+                                 of straight edge between the two. -->
                             <controls:Redact HorizontalAlignment="Left" Visibility="{x:Bind helpers:Ui.Visible(ShowSenderName), Mode=OneWay}" Tag="{x:Bind}" Tapped="Sender_Tapped" helpers:HandCursor.On="True">
-                                <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
-                                           Foreground="{x:Bind helpers:SenderColors.Of(SenderName)}" />
+                                <controls:Bubble Tail="{x:Bind HasTail, Mode=OneWay}" Padding="8,5,8,5">
+                                    <TextBlock Text="{x:Bind SenderName}" FontSize="12.5" FontWeight="SemiBold"
+                                               Foreground="{x:Bind helpers:SenderColors.Of(SenderName)}" />
+                                </controls:Bubble>
                             </controls:Redact>
                             <!-- Forwarded: an arrow and the words, in grey italics, like WhatsApp. -->
                             <StackPanel x:Name="ForwardedLabel" Orientation="Horizontal" Spacing="4" Margin="0,0,0,2" x:Load="{x:Bind IsForwarded}">
