@@ -48,6 +48,7 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         SetupSwipe();
         EmojiData.Warm();
+        Helpers.MediaExtensions.Warm();   // asked now, so Settings › Voice messages never waits for it
         SetupChatListPane();
         BuildQuickReactionSlots();
         SetupChatMenus();
@@ -1320,6 +1321,7 @@ public sealed partial class MainWindow : Window
         ChatList.Visibility = isList ? Visibility.Visible : Visibility.Collapsed;
         StarredList.Visibility = isStarred ? Visibility.Visible : Visibility.Collapsed;
         SettingsPanel.Visibility = isSettings ? Visibility.Visible : Visibility.Collapsed;
+        if (isSettings) ShowPlaybackHelp();
         var isProfile = section == "Profile" && (ViewModel.IsLive || ViewModel.SelfName.Length > 0);
         ProfilePanel.Visibility = isProfile ? Visibility.Visible : Visibility.Collapsed;
         if (isProfile)

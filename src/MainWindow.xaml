@@ -1584,13 +1584,16 @@
 
                             <!-- Voice messages (MainWindow.Settings.cs): Windows opens an Ogg only with
                                  the Store's Web Media Extensions, and without them every note is converted
-                                 here first, which is a wait nobody would guess the reason for. -->
-                            <TextBlock Text="{x:Bind helpers:Loc.T('settings.playback')}" FontWeight="SemiBold" Margin="0,10,0,0" />
-                            <StackPanel Spacing="6">
-                                <TextBlock Text="{x:Bind helpers:Loc.T('settings.playback.mediaExtensions')}" TextWrapping="Wrap"
-                                           FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <HyperlinkButton Content="{x:Bind helpers:Loc.T('settings.playback.install')}" Padding="0"
-                                                 Click="InstallMediaExtensions_Click" />
+                                 here first, which is a wait nobody would guess the reason for. Hidden
+                                 where they are installed, since there is nothing left to do about it. -->
+                            <StackPanel x:Name="PlaybackHelp" Spacing="20" Margin="0,10,0,0" Visibility="Collapsed">
+                                <TextBlock Text="{x:Bind helpers:Loc.T('settings.playback')}" FontWeight="SemiBold" />
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="{x:Bind helpers:Loc.T('settings.playback.mediaExtensions')}" TextWrapping="Wrap"
+                                               FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <HyperlinkButton Content="{x:Bind helpers:Loc.T('settings.playback.install')}" Padding="0"
+                                                     Click="InstallMediaExtensions_Click" />
+                                </StackPanel>
                             </StackPanel>
 
                             <!-- About (MainWindow.Updates.cs): the version this copy is, what the fork has

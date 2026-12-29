@@ -165,6 +165,17 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
+    /// Settings › Voice messages: the paragraph about Web Media Extensions is for a PC that hasn't
+    /// got them, so it is shown where it is worth its room and never where it isn't. The answer is
+    /// asked early (MediaExtensions.Warm at start), so it is usually ready by now and the section is
+    /// decided in the same tick; the panel starts hidden, so a slow answer delays it rather than
+    /// showing something that then has to go. Kept for the run: installing the extensions while the
+    /// app is open shows from the next start.
+    /// </summary>
+    private async void ShowPlaybackHelp() =>
+        PlaybackHelp.Visibility = await Helpers.MediaExtensions.Asked ? Visibility.Collapsed : Visibility.Visible;
+
+    /// <summary>
     /// Settings › Voice messages: Web Media Extensions in the Microsoft Store, which is what lets
     /// Windows open an Ogg at all. The Store app opens its own page for the package; a machine
     /// without it (or with it failing) gets the web page instead.
