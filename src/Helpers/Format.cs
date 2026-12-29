@@ -102,7 +102,7 @@ public static class Format
         "video" => Loc.T("text.video"),
         "gif" => "GIF",
         "videonote" => Loc.T("text.videoMessage"),
-        "voice" => preview.Text.Length > 0 ? Loc.T("text.voiceMessageDuration", preview.Text) : Loc.T("text.voiceMessage"),
+        "voice" => preview.Seconds > 0 ? Loc.T("text.voiceMessageDuration", Duration(TimeSpan.FromSeconds(preview.Seconds))) : Loc.T("text.voiceMessage"),
         "audio" => Loc.T("text.audio"),
         "document" => Loc.T("text.document"),
         "sticker" => Loc.T("text.sticker"),
@@ -143,7 +143,7 @@ public static class Format
     {
         MessageKind.Image => new(m.Text, "image", Label: !m.HasText),
         MessageKind.Sticker => new("", "sticker", Label: true),
-        MessageKind.Voice when m.IsVoiceNote => new(Duration(TimeSpan.FromSeconds(m.Seconds)), "voice", Label: true),
+        MessageKind.Voice when m.IsVoiceNote => new("", "voice", Label: true, Seconds: m.Seconds),
         MessageKind.Voice => new("", "audio", Label: true),
         MessageKind.File => new(m.FileName, "document", Label: m.FileName.Length == 0),
         MessageKind.Video when m.IsGif => new("", "gif", Label: true),

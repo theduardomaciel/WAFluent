@@ -10,9 +10,11 @@ namespace WhatsAppNative.Services;
 /// banner reads — with what it takes to word it: the kind it is, whether the line is a label (a
 /// label is the app's word, not the sender's, so the app words it: Helpers/Format.PreviewLine), and,
 /// when the message is a notice, which sentence it is and who is in it, since only the app has the
-/// words for that.
+/// words for that. A voice note whose length the app's own side knows carries its seconds here: the
+/// app words those too ("Voice message (0:19)"), and a preview from the core has none, so its label
+/// is spoken as the app's word and never read as a length.
 /// </summary>
-public sealed record PreviewDto(string Text, string Kind, bool Label, JsonElement? Notice = null);
+public sealed record PreviewDto(string Text, string Kind, bool Label, JsonElement? Notice = null, int Seconds = 0);
 
 public sealed record ChatDto(
     string Id, string Name, bool IsGroup, int Unread, bool Pinned, bool Archived, bool Muted,
