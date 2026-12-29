@@ -744,7 +744,11 @@ public sealed class Chat : Observable
     /// <summary>The conversation's rows: a page goes in at once, with one notification.</summary>
     public RangeCollection<Message> Messages { get; } = new();
 
-    public required string Name { get => _name; set => Set(ref _name, value); }
+    public required string Name
+    {
+        get => _name;
+        set { if (Set(ref _name, value)) Raise(nameof(PushNameLine)); }
+    }
     public string Preview { get => _preview; set => Set(ref _preview, value); }
 
     private string _previewSender = "";

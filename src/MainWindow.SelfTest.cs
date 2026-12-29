@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Media;
 using WhatsAppNative.Controls;
 using WhatsAppNative.Helpers;
 using WhatsAppNative.Models;
+using WhatsAppNative.Services;
 
 namespace WhatsAppNative;
 
@@ -664,6 +665,49 @@ public sealed partial class MainWindow
         Save();
     }
 
+    /// <summary>
+    /// WAFLUENT_SELFTEST=contacts: exercise the real ChatDto -> MainViewModel.Upsert -> Chat
+    /// binding with no core and no WhatsApp mutation. The report goes to
+    /// %TEMP%\wafluent-contact-binding.txt and includes PropertyChanged coverage for removal.
+    /// </summary>
+    internal void ContactBindingReport()
+    {
+        var lines = new List<string> { "contact binding self-test; no core and no WhatsApp mutation" };
+        var failures = 0;
+        void Check(bool condition, string name)
+        {
+            lines.Add($"{(condition ? "PASS" : "FAIL")} {name}");
+            if (!condition) failures++;
+        }
+
+        var viewModel = new ViewModels.MainViewModel(null);
+        const string id = "100000000000999@lid";
+        ChatDto Dto(string name, bool saved, string pushName) => new(
+            id, name, false, 0, false, false, false, 1,
+            new PreviewDto("", "text", false), false, 0, null, null, 0, false, saved, [],
+            pushName, new PhoneDto("BR", "+55", "11999990999"));
+
+        var chat = viewModel.Upsert(Dto("Saved", true, "New"));
+        Check(chat.Name == "Saved", "saved full name reaches Chat.Name");
+        Check(chat.IsSaved, "saved flag reaches Chat.IsSaved");
+        Check(chat.PushName == "New", "independent pushname reaches Chat.PushName");
+        Check(chat.PushNameLine == "~New", "pushname line is computed beside the saved name");
+
+        var changes = new List<string?>();
+        chat.PropertyChanged += (_, e) => changes.Add(e.PropertyName);
+        var same = viewModel.Upsert(Dto("New", false, "New"));
+        Check(ReferenceEquals(chat, same), "removal updates the existing chat object");
+        Check(chat.Name == "New", "removal falls back to pushname in Chat.Name");
+        Check(!chat.IsSaved, "removal clears Chat.IsSaved");
+        Check(chat.PushNameLine == "", "pushname line follows the new display name");
+        Check(changes.Contains(nameof(Chat.Name)), "Chat.Name raises PropertyChanged");
+        Check(changes.Contains(nameof(Chat.IsSaved)), "Chat.IsSaved raises PropertyChanged");
+        Check(changes.Contains(nameof(Chat.PushNameLine)), "Chat.Name also raises PushNameLine");
+
+        lines.Add($"{failures} failure(s)");
+        File.WriteAllLines(Path.Combine(Path.GetTempPath(), "wafluent-contact-binding.txt"), lines);
+    }
+
     /// <summary>The report for the mode the environment asks for, or nothing.</summary>
     internal void StartScrollReportIfAsked()
     {
@@ -682,6 +726,9 @@ public sealed partial class MainWindow
                 break;
             case "wic":
                 Root.Loaded += async (_, _) => await WicReportAsync();
+                break;
+            case "contacts":
+                Root.Loaded += (_, _) => ContactBindingReport();
                 break;
         }
     }

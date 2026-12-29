@@ -88,8 +88,8 @@ pub(crate) fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
     };
     {
         let db = ctx.db();
-        if !source.is_from_me {
-            db.set_push_name(&stored.sender, &info.push_name);
+        if !source.is_from_me && !info.push_name.is_empty() {
+            db.set_push_name(&stored.sender, &info.push_name, store::PushNameSource::Live, info.timestamp.as_millis());
         }
         if !db.insert_message(CHAT, &stored) {
             return; // delivered twice

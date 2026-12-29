@@ -30,7 +30,7 @@ use tokio::sync::{Notify, mpsc};
 use whatsapp_rust::prelude::*;
 
 use protocol::{Command, DownloadWhen, Event as Out};
-use store::{ChatMeta, Store, StoredMessage, format_phone};
+use store::{ChatMeta, FullNameSource, PushNameSource, Store, StoredMessage, format_phone, normalize_jid};
 
 type Tx = mpsc::UnboundedSender<Out>;
 type Db = Arc<Mutex<Store>>;
@@ -1508,6 +1508,62 @@ async fn chat_setting_at(ctx: &Ctx, client: &Arc<Client>, jid: &Jid, kind: &str,
     taken
 }
 
+/// Order a contact mutation by its own timestamp when present. Only an incremental update with
+/// no wire time uses receipt time; an untimed full replay stays at zero and cannot look newer.
+fn contact_action_ts(
+    action_timestamp: Option<whatsapp_rust::wacore::time::Timestamp>,
+    from_full_sync: bool,
+) -> i64 {
+    action_timestamp.map(|t| t.as_millis()).unwrap_or_else(|| {
+        if from_full_sync {
+            0
+        } else {
+            whatsapp_rust::wacore::time::now_millis()
+        }
+    })
+}
+
+fn contact_update_source(
+    action_timestamp: Option<whatsapp_rust::wacore::time::Timestamp>,
+    from_full_sync: bool,
+) -> FullNameSource {
+    if action_timestamp.is_some() || from_full_sync {
+        FullNameSource::AppState
+    } else {
+        FullNameSource::AppStateLive
+    }
+}
+
+/// `None` means no name field was carried; `Some("")` is an explicit clear.
+fn contact_update_name(action: &wa::sync_action_value::ContactAction) -> Option<&str> {
+    action.full_name.as_deref().or(action.first_name.as_deref())
+}
+
+/// A contact address accepted at the app-state boundary. The vendor parser already collapses
+/// `@c.us`; normalize_jid also covers strings read directly from an older cache.
+fn contact_jid(value: &str) -> Option<String> {
+    let jid = value.parse::<Jid>().ok()?;
+    if !jid.is_pn() && !jid.is_lid() {
+        return None;
+    }
+    Some(normalize_jid(&jid.to_non_ad_string()))
+}
+
+/// Link only pairwise LID/PN evidence. A same-namespace alias or a lone optional field is not
+/// allowed to merge two existing chats; Store::add_alias still checks row conflicts before moving.
+fn link_contact_pair(db: &Store, left: &str, right: &str) {
+    let (Ok(left_jid), Ok(right_jid)) = (left.parse::<Jid>(), right.parse::<Jid>()) else { return };
+    let opposite = (left_jid.is_lid() && right_jid.is_pn()) || (left_jid.is_pn() && right_jid.is_lid());
+    if !opposite {
+        return;
+    }
+    let left = normalize_jid(&left_jid.to_non_ad_string());
+    let right = normalize_jid(&right_jid.to_non_ad_string());
+    if left != right {
+        db.add_alias(&left, &right);
+    }
+}
+
 /// The stored chat for a JID. The phone may name a chat by phone number while we keep
 /// it under its LID (or the reverse): try the other form from the LID<->number map.
 pub(crate) async fn chat_for(ctx: &Ctx, client: &Arc<Client>, jid: &Jid) -> String {
@@ -1716,7 +1772,7 @@ fn apply_favorite_sticker(ctx: &Ctx, client: &Arc<Client>, key: &str, update: &w
                     tokio::time::sleep(Duration::from_secs(8)).await;
                     STICKER_RESYNC_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
                     info!("favourite sticker had no copy here: re-syncing the app state for its media fields");
-                    resync_sticker_collections(&client).await;
+                    resync_app_state_collections(&client).await;
                 });
             }
         }
@@ -1757,7 +1813,7 @@ fn resync_stickers_once(ctx: &Ctx, client: &Arc<Client>) {
     tokio::spawn(async move {
         // After the chat settings resync, which touches two of these.
         tokio::time::sleep(Duration::from_secs(20)).await;
-        resync_sticker_collections(&client).await;
+        resync_app_state_collections(&client).await;
         let _ = ctx.db().set_flag(FLAG);
         info!("favourite stickers synced: {}", ctx.db().favorites().len());
         // The same replay is the only way the app-state contacts come back, and it has been seen
@@ -1769,9 +1825,10 @@ fn resync_stickers_once(ctx: &Ctx, client: &Arc<Client>) {
     });
 }
 
-/// Forces a full sync of every app-state collection, so the phone re-sends its mutations in
-/// full — favourite stickers among them, this time with their media fields.
-async fn resync_sticker_collections(client: &Arc<Client>) {
+/// Force a full app-state replay at link and when the server asks for fresh contact state.
+/// This covers favourite-sticker media fields and both contact collections (CriticalUnblockLow
+/// for contact/lid_contact, RegularLow for out_contact).
+async fn resync_app_state_collections(client: &Arc<Client>) {
     use whatsapp_rust::sync_task::MajorSyncTask;
     use whatsapp_rust::wacore::appstate::hash::HashState;
     use whatsapp_rust::wacore::appstate::patch_decode::WAPatchName;
@@ -1789,6 +1846,51 @@ async fn resync_sticker_collections(client: &Arc<Client>) {
         let _ = backend.clear_mutation_macs(name.as_str()).await;
         client.process_sync_task(MajorSyncTask::AppStateSync { name, full_sync: true }).await;
     }
+}
+
+/// A server-requested contact replay has one running worker and a separate request bit. Every
+/// caller sets both; the worker clears REQUESTED immediately before each await. Completion then
+/// atomically either consumes a request that arrived during the await and runs again, or clears
+/// RUNNING when none arrived. A later caller therefore starts a new worker instead of being lost.
+const CONTACT_RESYNC_RUNNING: u32 = 1;
+const CONTACT_RESYNC_REQUESTED: u32 = 2;
+static CONTACT_RESYNC_STATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn contact_resync_requested(state: u32) -> u32 {
+    state | CONTACT_RESYNC_RUNNING | CONTACT_RESYNC_REQUESTED
+}
+
+fn contact_resync_begin(state: u32) -> u32 {
+    state & !CONTACT_RESYNC_REQUESTED
+}
+
+fn contact_resync_finished(state: u32) -> u32 {
+    if state & CONTACT_RESYNC_REQUESTED != 0 { CONTACT_RESYNC_RUNNING } else { 0 }
+}
+
+fn spawn_contact_resync(client: &Arc<Client>) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let previous = CONTACT_RESYNC_STATE
+        .try_update(SeqCst, SeqCst, |state| Some(contact_resync_requested(state)))
+        .expect("the contact-resync request transition always has a next state");
+    if previous & CONTACT_RESYNC_RUNNING != 0 {
+        return;
+    }
+    let client = Arc::clone(client);
+    tokio::spawn(async move {
+        loop {
+            CONTACT_RESYNC_STATE
+                .try_update(SeqCst, SeqCst, |state| Some(contact_resync_begin(state)))
+                .expect("the contact-resync begin transition always has a next state");
+            resync_app_state_collections(&client).await;
+            let previous = CONTACT_RESYNC_STATE
+                .try_update(SeqCst, SeqCst, |state| Some(contact_resync_finished(state)))
+                .expect("the contact-resync completion transition always has a next state");
+            if previous & CONTACT_RESYNC_REQUESTED == 0 {
+                break;
+            }
+        }
+    });
 }
 
 /// Set while a no-copy star's resync is pending, so a burst of stars costs one sync.
@@ -2227,35 +2329,74 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>, event_gene
                 }
             }
         }
+        Event::ContactSyncRequested(request) => {
+            if event_generation != client.connection_generation() {
+                return;   // a delayed request must not restart sync on a newer connection
+            }
+            info!(
+                "contact sync requested: after={:?} at={}",
+                request.after.map(|t| t.as_secs()),
+                request.timestamp.as_secs(),
+            );
+            spawn_contact_resync(client);
+        }
         Event::ContactUpdate(update) => {
-            let name = update.action.full_name.as_deref().or(update.action.first_name.as_deref()).unwrap_or("");
+            let primary = contact_jid(&update.jid.to_non_ad_string());
+            let pn = update.action.pn_jid.as_deref().and_then(contact_jid);
+            let lid = update.action.lid_jid.as_deref().and_then(contact_jid);
+            // None means the mutation carried no name field. Some("") is an explicit clear and
+            // must remain distinguishable from it.
+            let name = contact_update_name(&update.action);
+            let source = contact_update_source(update.action_timestamp, update.from_full_sync);
+            let ts = contact_action_ts(update.action_timestamp, update.from_full_sync);
             // The phone's contact sync is the only place address-book names come from, and a
             // contact saved there sometimes shows up as its number alone. Written out in full so
             // the next replay says whether it arrived name-less, under another address, or not
             // at all.
             info!(
-                "contact update: jid={} name={:?} full={:?} first={:?} pn={:?} lid={:?} save={:?}",
+                "contact update: jid={} name={:?} full={:?} first={:?} pn={:?} lid={:?} save={:?} source={:?} action_ts={} full_sync={}",
                 update.jid.to_non_ad_string(), name, update.action.full_name, update.action.first_name,
                 update.action.pn_jid, update.action.lid_jid, update.action.save_on_primary_addressbook,
+                source, ts, update.from_full_sync,
             );
+            if primary.is_none() {
+                warn!("contact update had no valid LID/PN primary address");
+            }
             let db = ctx.db();
-            db.set_full_name(&update.jid.to_non_ad_string(), name);
-            for alt in [&update.action.pn_jid, &update.action.lid_jid].into_iter().flatten() {
-                db.set_full_name(alt, name);
+            if let (Some(primary), Some(pn)) = (&primary, &pn) {
+                link_contact_pair(&db, primary, pn);
+            }
+            if let (Some(primary), Some(lid)) = (&primary, &lid) {
+                link_contact_pair(&db, primary, lid);
+            }
+            if let (Some(pn), Some(lid)) = (&pn, &lid) {
+                link_contact_pair(&db, pn, lid);
+            }
+            if let Some(name) = name {
+                for address in [&primary, &pn, &lid].into_iter().flatten() {
+                    db.set_full_name(address, name, source, ts);
+                }
             }
             drop(db);
             ctx.chats_dirty.notify_one();
         }
         Event::ContactRemoved(update) => {
-            // A removal is the other half of the contact sync, and it says nothing about who: it
-            // is logged with the mutation's own instant so a name that went missing can be dated.
+            let jid = normalize_jid(&update.jid.to_non_ad_string());
+            // An untimed full replay stays at zero and cannot erase a newer timed name. Only an
+            // incremental removal with no wire time uses receipt time, at the event boundary.
+            let ts = contact_action_ts(update.action_timestamp, update.from_full_sync);
             info!(
                 "contact removed: jid={} at={:?} fallback={} full_sync={}",
-                update.jid.to_non_ad_string(),
+                jid,
                 update.action_timestamp.map(|t| t.as_secs()),
                 update.timestamp.as_secs(),
                 update.from_full_sync,
             );
+            let removed = ctx.db().remove_full_name(&jid, ts);
+            info!("contact removal tombstoned {removed} alternate name rows");
+            // Removal clears only the address-book name. Pushname remains as the person's own
+            // fallback, and the same chat snapshot path updates Name/Saved/PushName in the UI.
+            ctx.chats_dirty.notify_one();
         }
         Event::UndecryptableMessage(update) => {
             // A view-once message reaches a companion as a fanout with nothing inside: the phone
@@ -2367,13 +2508,11 @@ fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
         }
         let chat_id = db.canonical(&raw_chat);
         let sender = if source.is_from_me { String::new() } else { source.sender.to_non_ad_string() };
-        if !source.is_from_me {
+        if !source.is_from_me && !info.push_name.is_empty() {
             // Recon: a live message's push name is the only name a contact the phone's contact
             // sync leaves out can get, so one line says whether the stanza still carries it.
-            if !info.push_name.is_empty() {
-                info!("push name from a live message: {} is {:?}", sender, info.push_name);
-            }
-            db.set_push_name(&sender, &info.push_name);
+            info!("push name from a live message: {} is {:?}", sender, info.push_name);
+            db.set_push_name(&sender, &info.push_name, PushNameSource::Live, info.timestamp.as_millis());
         }
         if db.ensure_chat(&chat_id, source.is_group) {
             let _ = ctx.avatars.send(avatars::Request { chat_id: chat_id.clone(), force: false });
@@ -2455,8 +2594,8 @@ fn viewonce_placeholder(ctx: &Ctx, info: &MessageInfo) {
         }
         let chat_id = db.canonical(&raw_chat);
         let sender = if source.is_from_me { String::new() } else { source.sender.to_non_ad_string() };
-        if !source.is_from_me {
-            db.set_push_name(&sender, &info.push_name);
+        if !source.is_from_me && !info.push_name.is_empty() {
+            db.set_push_name(&sender, &info.push_name, PushNameSource::Live, info.timestamp.as_millis());
         }
         if db.ensure_chat(&chat_id, source.is_group) {
             let _ = ctx.avatars.send(avatars::Request { chat_id: chat_id.clone(), force: false });
@@ -3714,6 +3853,18 @@ fn validate_conversation(s: &Store, chat_id: &str, conv: &wa::Conversation) -> C
     validation
 }
 
+/// Validate a JID after applying the same namespace normalization as the identity store. The
+/// original string remains available for wire anchors; only this comparison is normalized.
+fn has_jid_namespace(value: &str, namespace: &str) -> bool {
+    value.parse::<Jid>().is_ok() && normalize_jid(value).ends_with(namespace)
+}
+
+/// History uses an empty field and `-` for an absent pushname, not an explicit clear. wacore
+/// documents the sentinel in its own-pushname decoder; the raw remainder reaches the app unfiltered.
+fn history_push_name(name: &str) -> Option<&str> {
+    (!name.is_empty() && name != "-").then_some(name)
+}
+
 /// Decodes one history-sync chunk into the store.
 fn ingest_history(
     lazy: &whatsapp_rust::wacore::types::events::LazyHistorySync,
@@ -3753,17 +3904,19 @@ fn ingest_history(
         let rest = stream.remainder().map_err(|e| e.to_string())?;
         let calls = (rest.call_log_records.len(), call_log::ingest(s, &rest.call_log_records));
         for p in &rest.pushnames {
-            if let (Some(id), Some(name)) = (&p.id, &p.pushname) {
-                s.set_push_name(id, name);
+            if let (Some(id), Some(name)) = (&p.id, &p.pushname)
+                && let Some(name) = history_push_name(name)
+            {
+                // Top-level history pushname rows carry no timestamp. They can fill an unseen
+                // identity, but time 0 cannot overwrite timed live or message evidence.
+                s.set_push_name(id, name, PushNameSource::History, 0);
             }
         }
         for m in &rest.phone_number_to_lid_mappings {
             if let (Some(pn), Some(lid)) = (&m.pn_jid, &m.lid_jid) {
-                if pn.parse::<Jid>().is_err()
-                    || lid.parse::<Jid>().is_err()
-                    || !pn.ends_with("@s.whatsapp.net")
-                    || !lid.ends_with("@lid")
-                    || pn == lid
+                if !has_jid_namespace(pn, "@s.whatsapp.net")
+                    || !has_jid_namespace(lid, "@lid")
+                    || normalize_jid(pn) == normalize_jid(lid)
                 {
                     return Err(format!("invalid phone-number/LID mapping {pn} <-> {lid}"));
                 }
@@ -3789,19 +3942,22 @@ fn ingest_conversation(
     }
     for (alt, namespace) in [(&conv.pn_jid, "@s.whatsapp.net"), (&conv.lid_jid, "@lid")] {
         if let Some(alt) = alt {
-            if alt.parse::<Jid>().is_err() || !alt.ends_with(namespace) {
+            if !has_jid_namespace(alt, namespace) {
                 return Err(format!("history conversation has invalid alias {alt}"));
             }
         }
     }
+    let normalized_conv_id = normalize_jid(&conv.id);
     if !conv.id.ends_with("@g.us")
         && let (Some(pn), Some(lid)) = (&conv.pn_jid, &conv.lid_jid)
-        && conv.id != pn.as_str()
-        && conv.id != lid.as_str()
     {
-        let canonical = s.canonical(&conv.id);
-        if canonical != s.canonical(pn) && canonical != s.canonical(lid) {
-            return Err(format!("history conversation {} does not match its PN/LID envelope", conv.id));
+        let normalized_pn = normalize_jid(pn);
+        let normalized_lid = normalize_jid(lid);
+        if normalized_conv_id != normalized_pn && normalized_conv_id != normalized_lid {
+            let canonical = s.canonical(&conv.id);
+            if canonical != s.canonical(pn) && canonical != s.canonical(lid) {
+                return Err(format!("history conversation {} does not match its PN/LID envelope", conv.id));
+            }
         }
     }
     let complete_pair = !conv.id.ends_with("@g.us") && conv.pn_jid.is_some() && conv.lid_jid.is_some();
@@ -3809,10 +3965,13 @@ fn ingest_conversation(
     for alt in [&conv.pn_jid, &conv.lid_jid].into_iter().flatten() {
         let alt_canonical = s.canonical(alt);
         let distinct = chat_id != alt_canonical;
+        let normalized_alt = normalize_jid(alt);
         let same_namespace = ["@s.whatsapp.net", "@lid", "@g.us"]
             .into_iter()
-            .any(|namespace| conv.id.ends_with(namespace) && alt.ends_with(namespace));
-        if distinct && same_namespace && alt != &conv.id {
+            .any(|namespace| {
+                normalized_conv_id.ends_with(namespace) && normalized_alt.ends_with(namespace)
+            });
+        if distinct && same_namespace && normalized_alt != normalized_conv_id {
             return Err(format!("history conversation {} has same-namespace alias {alt}", conv.id));
         }
         if distinct && !complete_pair && s.chat(&chat_id).is_some() && s.chat(&alt_canonical).is_some() {
@@ -3928,9 +4087,14 @@ fn ingest_conversation(
             (false, false) => chat_id.clone(),
         };
         let Some(content) = msg.and_then(extract::content).or_else(|| system_notice(s, wmi, from_me, &sender)) else { continue };
-        let push_name = wmi.push_name.clone().unwrap_or_default();
-        if !from_me && !sender.is_empty() {
-            s.set_push_name(&sender, &push_name);
+        let push_name = wmi.push_name.as_deref().and_then(history_push_name);
+        if !from_me && !sender.is_empty()
+            && let Some(name) = push_name
+        {
+            let ts = i64::try_from(wmi.message_timestamp.unwrap_or(0))
+                .unwrap_or(i64::MAX)
+                .saturating_mul(1000);
+            s.set_push_name(&sender, name, PushNameSource::History, ts);
         }
         let id = key.id.clone().unwrap_or_default();
         let new_media = content.media.as_ref().is_some_and(|media| s.insert_media(&chat_id, &id, media));
@@ -3972,7 +4136,7 @@ fn ingest_conversation(
                 id: id.clone(),
                 from_me,
                 sender,
-                push_name,
+                push_name: push_name.unwrap_or("").to_string(),
                 ts: wmi.message_timestamp.unwrap_or(0) as i64,
                 kind: content.kind.to_string(),
                 text: content.text,
@@ -4257,6 +4421,42 @@ async fn resolve_number(ctx: &Ctx, client: &Arc<Client>, phone: &str) -> Option<
 mod tests {
     use super::*;
 
+    #[test]
+    fn contact_resync_transitions_preserve_requests_without_an_extra_initial_run() {
+        let initial = contact_resync_requested(0);
+        assert_eq!(initial, CONTACT_RESYNC_RUNNING | CONTACT_RESYNC_REQUESTED);
+        let running = contact_resync_begin(initial);
+        assert_eq!(running, CONTACT_RESYNC_RUNNING);
+        assert_eq!(running & CONTACT_RESYNC_REQUESTED, 0);
+        assert_eq!(contact_resync_finished(running), 0, "the initial request causes one run");
+
+        let during_await = contact_resync_requested(running);
+        assert_eq!(contact_resync_finished(during_await), CONTACT_RESYNC_RUNNING);
+        assert_ne!(during_await & CONTACT_RESYNC_REQUESTED, 0, "the worker must run again");
+        let next_run = contact_resync_begin(CONTACT_RESYNC_RUNNING);
+        assert_eq!(contact_resync_finished(next_run), 0);
+
+        let previous = 0;
+        let after_exit = contact_resync_requested(previous);
+        assert_eq!(after_exit, CONTACT_RESYNC_RUNNING | CONTACT_RESYNC_REQUESTED);
+        assert_eq!(previous & CONTACT_RESYNC_RUNNING, 0, "a request after exit starts a new worker");
+    }
+
+    #[test]
+    fn history_absent_pushnames_are_not_name_states() {
+        assert_eq!(history_push_name(""), None);
+        assert_eq!(history_push_name("-"), None);
+        assert_eq!(history_push_name("Maya"), Some("Maya"));
+    }
+
+    #[test]
+    fn history_namespace_validation_normalizes_c_us() {
+        assert!(has_jid_namespace("5511999990120@c.us", "@s.whatsapp.net"));
+        assert!(has_jid_namespace("5511999990120@s.whatsapp.net", "@s.whatsapp.net"));
+        assert!(!has_jid_namespace("100000000000120@lid", "@s.whatsapp.net"));
+        assert!(!has_jid_namespace("not a JID", "@s.whatsapp.net"));
+    }
+
     fn policy(photos: DownloadWhen, videos: DownloadWhen, metered: bool) -> Downloads {
         Downloads { photos, videos, audio: DownloadWhen::Open, documents: DownloadWhen::Open, metered }
     }
@@ -4375,6 +4575,61 @@ mod tests {
         conversation.id = envelope_id.to_string();
         conversation.messages = vec![history];
         conversation
+    }
+
+    #[test]
+    fn history_sentinel_pushname_is_not_cached_as_a_name() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let chat_id = "5511999990119@s.whatsapp.net";
+        let mut conversation = history_text(chat_id, chat_id, "M1", 100);
+        conversation.messages[0]
+            .message
+            .as_option_mut()
+            .expect("the history row")
+            .push_name = Some("-".into());
+        let mut upgraded = Vec::new();
+
+        ingest_conversation(&db, &conversation, &mut upgraded).expect("valid history conversation");
+
+        let stored = db.message(chat_id, "M1").expect("the stored history row");
+        assert_eq!(stored.push_name, "", "the absent sentinel is not a cached fallback");
+        assert_ne!(db.person_name(chat_id, &stored.push_name), "-");
+    }
+
+    #[test]
+    fn history_accepts_c_us_envelope_and_aliases() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let pn = "5511999990120@c.us";
+        let lid = "100000000000120@lid";
+        let mut conversation = history_text(pn, pn, "M1", 100);
+        conversation.pn_jid = Some(pn.into());
+        conversation.lid_jid = Some(lid.into());
+        let mut upgraded = Vec::new();
+
+        ingest_conversation(&db, &conversation, &mut upgraded).expect("valid normalized history aliases");
+
+        let canonical = db.canonical(pn);
+        assert_eq!(db.canonical(lid), canonical);
+        assert!(db.message(&canonical, "M1").is_some());
+    }
+
+    #[test]
+    fn history_rejects_distinct_phone_aliases_across_c_us_and_standard_form() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let chat_pn = "5511999990121@c.us";
+        let other_pn = "5511999990122@s.whatsapp.net";
+        let lid = "100000000000121@lid";
+        db.add_alias(lid, chat_pn);
+        let mut conversation = history_text(chat_pn, chat_pn, "M1", 100);
+        conversation.pn_jid = Some(other_pn.into());
+        conversation.lid_jid = Some(lid.into());
+        let mut upgraded = Vec::new();
+
+        let error = match ingest_conversation(&db, &conversation, &mut upgraded) {
+            Ok(_) => panic!("two different phone identities cannot be aliases"),
+            Err(error) => error,
+        };
+        assert!(error.contains("same-namespace alias"), "{error}");
     }
 
     fn history_system_notice(chat_id: &str, id: &str, ts: i64) -> wa::Conversation {
@@ -5461,6 +5716,35 @@ mod tests {
         assert!(!target_found);
         assert_eq!(state, "failed");
         assert!(reason.is_some());
+    }
+
+    #[test]
+    fn contact_update_distinguishes_an_absent_name_from_an_empty_clear() {
+        let mut action = wa::sync_action_value::ContactAction::default();
+        assert_eq!(contact_update_name(&action), None);
+        action.first_name = Some(String::new());
+        assert_eq!(contact_update_name(&action), Some(""));
+        action.first_name = Some("First".into());
+        action.full_name = Some("Full".into());
+        assert_eq!(contact_update_name(&action), Some("Full"));
+        action.full_name = Some(String::new());
+        assert_eq!(contact_update_name(&action), Some(""), "fullName wins even when it clears");
+    }
+
+    #[test]
+    fn contact_time_and_address_validation_keep_replay_from_looking_new() {
+        assert_eq!(
+            contact_jid("5511999990107@c.us").as_deref(),
+            Some("5511999990107@s.whatsapp.net")
+        );
+        assert!(contact_jid("120363000000000@g.us").is_none());
+        let timed = whatsapp_rust::wacore::time::from_millis(123).expect("a valid timestamp");
+        assert_eq!(contact_update_source(Some(timed), true), FullNameSource::AppState);
+        assert_eq!(contact_action_ts(Some(timed), true), 123);
+        assert_eq!(contact_update_source(None, true), FullNameSource::AppState);
+        assert_eq!(contact_action_ts(None, true), 0);
+        assert_eq!(contact_update_source(None, false), FullNameSource::AppStateLive);
+        assert!(contact_action_ts(None, false) > 0, "only incremental unknown time uses receipt time");
     }
 
     #[test]

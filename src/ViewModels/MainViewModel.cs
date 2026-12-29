@@ -671,7 +671,7 @@ public sealed partial class MainViewModel : Observable
         Raise(nameof(UnreadChats));
     }
 
-    private Chat Upsert(ChatDto dto)
+    internal Chat Upsert(ChatDto dto)
     {
         if (!_byId.TryGetValue(dto.Id, out var chat))
         {

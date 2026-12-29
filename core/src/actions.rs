@@ -335,6 +335,10 @@ pub async fn add_group_members(ctx: &Ctx, client: &Arc<Client>, chat_id: String,
 }
 
 pub async fn save_contact(ctx: &Ctx, client: &Arc<Client>, chat_id: String, first: String, last: String, sync_to_phone: bool) {
+    if first.trim().is_empty() {
+        notice(ctx, false, "toast.contactNeedsName", &[]);
+        return;
+    }
     let full = format!("{} {}", first.trim(), last.trim()).trim().to_string();
     let Some(pn) = ctx.db().phone_jid(&chat_id).and_then(|j| j.parse::<Jid>().ok()) else {
         notice(ctx, false, "toast.contactNumberUnknown", &[]);
@@ -343,10 +347,15 @@ pub async fn save_contact(ctx: &Ctx, client: &Arc<Client>, chat_id: String, firs
     let first = (!first.trim().is_empty()).then(|| first.trim().to_string());
     match client.chat_actions().save_contact(&pn, Some(full.clone()), first, sync_to_phone).await {
         Ok(()) => {
+            let pn = pn.to_non_ad_string();
             {
                 let db = ctx.db();
-                db.set_full_name(&chat_id, &full);
-                db.set_full_name(&pn.to_string(), &full);
+                db.add_alias(&chat_id, &pn);
+                let ts = whatsapp_rust::wacore::time::now_millis();
+                // Write both explicit forms even if a conflict prevented their chats merging;
+                // set_full_name_everywhere also covers every alternate already in either graph.
+                db.set_full_name_everywhere(&chat_id, &full, store::FullNameSource::Local, ts);
+                db.set_full_name_everywhere(&pn, &full, store::FullNameSource::Local, ts);
             }
             send_chat(ctx, &chat_id);
             notice(ctx, true, "toast.savedContact", &[("name", &full)]);

@@ -1966,6 +1966,9 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   <data name="toast.contactCouldNotBeSent" xml:space="preserve">
     <value>Não foi possível enviar o contato.</value>
   </data>
+  <data name="toast.contactNeedsName" xml:space="preserve">
+    <value>Digite um nome para o contato.</value>
+  </data>
   <data name="toast.contactNumberUnknown" xml:space="preserve">
     <value>O número deste contato ainda não é conhecido.</value>
   </data>

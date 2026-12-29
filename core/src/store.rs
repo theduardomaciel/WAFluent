@@ -60,6 +60,122 @@ struct Loaded {
     data: String,
 }
 
+/// Where a self-chosen name came from. The priority breaks equal-time ties; a newer timestamp
+/// always wins, so an old live message cannot beat a newer history row merely by being live.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PushNameSource {
+    History,
+    Live,
+}
+
+impl PushNameSource {
+    fn metadata(self) -> (&'static str, i64) {
+        match self {
+            Self::History => ("history", 1),
+            Self::Live => ("live", 2),
+        }
+    }
+}
+
+/// Where an address-book name came from. A newer timestamp always wins; source priority only
+/// breaks equal-time ties, with an explicit removal above local and incremental app-state writes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FullNameSource {
+    AppState,
+    /// An incremental mutation with no wire timestamp, ordered by its receipt time.
+    AppStateLive,
+    Local,
+    /// An explicit contact removal, authoritative even over a local save at the same instant.
+    Removal,
+}
+
+impl FullNameSource {
+    fn metadata(self) -> (&'static str, i64) {
+        match self {
+            Self::AppState => ("app-state", 1),
+            Self::AppStateLive => ("app-state-live", 2),
+            Self::Local => ("local", 3),
+            Self::Removal => ("removal", 4),
+        }
+    }
+}
+
+/// The contact forms Web normalizes must not become two people here. Device parts and every
+/// other namespace stay untouched: this is an identity boundary, not a message-key parser.
+pub fn normalize_jid(jid: &str) -> String {
+    let Some((user, server)) = jid.split_once('@') else { return jid.to_string() };
+    if server.eq_ignore_ascii_case("c.us") {
+        format!("{user}@s.whatsapp.net")
+    } else {
+        jid.to_string()
+    }
+}
+
+/// One address' name row. Empty values are states too: their source and timestamp make them
+/// tombstones rather than absent data that an older alias or message can resurrect.
+#[derive(Default)]
+struct NameRow {
+    full_name: String,
+    push_name: String,
+    full_name_ts: i64,
+    full_name_source: String,
+    full_name_priority: i64,
+    push_name_ts: i64,
+    push_name_source: String,
+    push_name_priority: i64,
+}
+
+#[derive(Clone, Copy)]
+enum NameKind {
+    Full,
+    Push,
+}
+
+/// Fields are declared in winner order: time, source priority, empty tombstone, value, address.
+/// The address is only the final tie-break; derived ordering keeps replay and alias choice stable.
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
+struct NameState<'a> {
+    ts: i64,
+    priority: i64,
+    tombstone: bool,
+    value: &'a str,
+    address: String,
+}
+
+impl NameRow {
+    fn state<'a>(&'a self, kind: NameKind, address: &str) -> Option<NameState<'a>> {
+        let (value, ts, source, priority) = match kind {
+            NameKind::Full => (
+                self.full_name.as_str(),
+                self.full_name_ts,
+                self.full_name_source.as_str(),
+                self.full_name_priority,
+            ),
+            NameKind::Push => (
+                self.push_name.as_str(),
+                self.push_name_ts,
+                self.push_name_source.as_str(),
+                self.push_name_priority,
+            ),
+        };
+        (!source.is_empty() || ts != 0 || priority != 0 || !value.is_empty()).then(|| NameState {
+            ts,
+            priority,
+            tombstone: value.is_empty(),
+            value,
+            address: address.to_string(),
+        })
+    }
+}
+
+#[derive(Default)]
+struct NamePresentation {
+    full_name: String,
+    push_name: Option<String>,
+    name: String,
+    push_selected: bool,
+}
+
 /// The names, pictures and numbers behind a page of bubbles, read for the whole page at once.
 ///
 /// Each bubble asks who said it, what they look like, their number, and what it replies to. A
@@ -68,8 +184,8 @@ struct Loaded {
 /// mentions are read a few queries at a time, and every bubble after that is a hash lookup.
 #[derive(Default)]
 struct People {
-    /// jid -> (your address-book name, the name they gave themselves)
-    names: HashMap<String, (String, String)>,
+    /// Normalized jid -> both name states and their ordering metadata.
+    names: HashMap<String, NameRow>,
     /// jid -> cached picture path ('' when they have none)
     pictures: HashMap<String, String>,
     /// LID -> phone number, digits only
@@ -97,12 +213,16 @@ fn placeholders(n: usize) -> String {
 }
 
 impl People {
-    /// What a page needs about `jids`: their other addresses, names, pictures and numbers.
+    /// What a page needs about `jids`: their whole identity components, names, pictures and
+    /// numbers. The frontier walk is batched and cycle-safe; a normal LID/PN pair needs one
+    /// alias query, while a legacy chain takes one more query per link instead of being truncated.
     fn load(db: &Connection, jids: &[String]) -> Self {
         let mut people = People::default();
-        let (mut wanted, mut seen): (Vec<&str>, HashSet<&str>) = (Vec::with_capacity(jids.len()), HashSet::new());
+        let mut wanted = Vec::with_capacity(jids.len());
+        let mut seen = HashSet::new();
         for jid in jids {
-            if !jid.is_empty() && seen.insert(jid) {
+            let jid = normalize_jid(jid);
+            if !jid.is_empty() && seen.insert(jid.clone()) {
                 wanted.push(jid);
             }
         }
@@ -110,138 +230,236 @@ impl People {
             return people;
         }
 
-        // Both directions of the aliases at once: the chat an address belongs to, and the
-        // addresses a chat is known by.
-        for chunk in wanted.chunks(ADDRESSES_PER_QUERY) {
-            let list = placeholders(chunk.len());
-            let sql = format!("SELECT alt, chat_id FROM aliases WHERE alt IN ({list}) OR chat_id IN ({list})");
-            let Ok(mut stmt) = db.prepare_cached(&sql) else { continue };
-            let args = chunk.iter().copied().chain(chunk.iter().copied());
-            let rows = stmt
-                .query_map(params_from_iter(args), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-                .map(|rows| rows.flatten().collect::<Vec<_>>())
-                .unwrap_or_default();
-            for (alt, chat_id) in rows {
-                people.canonical.insert(alt.clone(), chat_id.clone());
-                people.alternates.entry(chat_id).or_default().push(alt);
-            }
-        }
-
-        // Everything each of them may be filed under: their own address, the chat it belongs to,
-        // and the other addresses that belong to them.
-        let mut candidates: Vec<&str> = Vec::with_capacity(wanted.len());
-        let mut seen: HashSet<&str> = HashSet::new();
-        for jid in &wanted {
-            let others = people.alternates.get(*jid).into_iter().flatten().map(String::as_str);
-            let own = [Some(*jid), people.canonical.get(*jid).map(String::as_str)].into_iter().flatten();
-            for address in own.chain(others) {
-                if seen.insert(address) {
-                    candidates.push(address);
+        let mut frontier = wanted.clone();
+        let mut links = HashSet::new();
+        while !frontier.is_empty() {
+            let mut next = Vec::new();
+            for chunk in frontier.chunks(ADDRESSES_PER_QUERY) {
+                let list = placeholders(chunk.len());
+                let sql = format!("SELECT alt, chat_id FROM aliases WHERE alt IN ({list}) OR chat_id IN ({list})");
+                let Ok(mut stmt) = db.prepare_cached(&sql) else { continue };
+                let args: Vec<&str> = chunk.iter().map(String::as_str).collect();
+                let rows = stmt
+                    .query_map(
+                        params_from_iter(args.iter().copied().chain(args.iter().copied())),
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                    )
+                    .map(|rows| rows.flatten().collect::<Vec<_>>())
+                    .unwrap_or_default();
+                for (alt, chat_id) in rows {
+                    let alt = normalize_jid(&alt);
+                    let chat_id = normalize_jid(&chat_id);
+                    for address in [&alt, &chat_id] {
+                        if seen.insert(address.clone()) {
+                            next.push(address.clone());
+                        }
+                    }
+                    links.insert((alt, chat_id));
                 }
             }
+            frontier = next;
         }
 
-        for chunk in candidates.chunks(ADDRESSES_PER_QUERY) {
+        let mut addresses: Vec<String> = seen.into_iter().collect();
+        addresses.sort();
+        let mut links: Vec<(String, String)> = links.into_iter().collect();
+        links.sort();
+        let mut directed = HashMap::new();
+        let mut adjacency: HashMap<String, Vec<String>> = HashMap::new();
+        for (alt, chat_id) in links {
+            directed.insert(alt.clone(), chat_id.clone());
+            adjacency.entry(alt.clone()).or_default().push(chat_id.clone());
+            adjacency.entry(chat_id).or_default().push(alt);
+        }
+        for adjacent in adjacency.values_mut() {
+            adjacent.sort();
+            adjacent.dedup();
+        }
+
+        // Every member gets the same sorted component, so fallback never depends on which side
+        // of an alias a row happened to be read from.
+        let mut visited = HashSet::new();
+        for address in &addresses {
+            if !visited.insert(address.clone()) {
+                continue;
+            }
+            let mut component = Vec::new();
+            let mut queue = vec![address.clone()];
+            while let Some(current) = queue.pop() {
+                component.push(current.clone());
+                for next in adjacency.get(&current).into_iter().flatten() {
+                    if visited.insert(next.clone()) {
+                        queue.push(next.clone());
+                    }
+                }
+            }
+            component.sort();
+            component.dedup();
+            for member in &component {
+                people.alternates.insert(
+                    member.clone(),
+                    component.iter().filter(|other| *other != member).cloned().collect(),
+                );
+            }
+        }
+
+        // Keep the directed chat root separately from the undirected identity component. Legacy
+        // cycles use the same smallest-member rule as Store::canonical.
+        for address in &addresses {
+            let mut path: Vec<String> = Vec::new();
+            let mut current = address.clone();
+            let root = loop {
+                if let Some(start) = path.iter().position(|item| item == &current) {
+                    break path[start..].iter().min().expect("the cycle is not empty").clone();
+                }
+                path.push(current.clone());
+                match directed.get(&current) {
+                    Some(next) if next != &current => current = next.clone(),
+                    _ => break current,
+                }
+            };
+            people.canonical.insert(address.clone(), root);
+        }
+
+        for chunk in addresses.chunks(ADDRESSES_PER_QUERY) {
             let list = placeholders(chunk.len());
-            let args = chunk.iter().copied();
-            let names = format!("SELECT jid, full_name, push_name FROM names WHERE jid IN ({list})");
+            let args: Vec<&str> = chunk.iter().map(String::as_str).collect();
+            let names = format!(
+                "SELECT jid, full_name, push_name,
+                        full_name_ts, full_name_source, full_name_priority,
+                        push_name_ts, push_name_source, push_name_priority
+                 FROM names WHERE jid IN ({list})"
+            );
             if let Ok(mut stmt) = db.prepare_cached(&names) {
                 let rows = stmt
-                    .query_map(params_from_iter(args.clone()), |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+                    .query_map(params_from_iter(args.iter().copied()), |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            NameRow {
+                                full_name: r.get(1)?,
+                                push_name: r.get(2)?,
+                                full_name_ts: r.get(3)?,
+                                full_name_source: r.get(4)?,
+                                full_name_priority: r.get(5)?,
+                                push_name_ts: r.get(6)?,
+                                push_name_source: r.get(7)?,
+                                push_name_priority: r.get(8)?,
+                            },
+                        ))
                     })
                     .map(|rows| rows.flatten().collect::<Vec<_>>())
                     .unwrap_or_default();
-                for (jid, full_name, push_name) in rows {
-                    people.names.insert(jid, (full_name, push_name));
+                for (jid, row) in rows {
+                    people.names.insert(normalize_jid(&jid), row);
                 }
             }
             let pictures = format!("SELECT jid, path FROM avatars WHERE jid IN ({list})");
             if let Ok(mut stmt) = db.prepare_cached(&pictures) {
                 let rows = stmt
-                    .query_map(params_from_iter(args.clone()), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    .query_map(params_from_iter(args.iter().copied()), |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })
                     .map(|rows| rows.flatten().collect::<Vec<_>>())
                     .unwrap_or_default();
-                people.pictures.extend(rows);
+                people.pictures.extend(rows.into_iter().map(|(jid, path)| (normalize_jid(&jid), path)));
             }
             let numbers = format!("SELECT lid, number FROM numbers WHERE lid IN ({list})");
             if let Ok(mut stmt) = db.prepare_cached(&numbers) {
                 let rows = stmt
-                    .query_map(params_from_iter(args.clone()), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    .query_map(params_from_iter(args.iter().copied()), |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })
                     .map(|rows| rows.flatten().collect::<Vec<_>>())
                     .unwrap_or_default();
-                people.numbers.extend(rows);
+                people.numbers.extend(rows.into_iter().map(|(jid, number)| (normalize_jid(&jid), number)));
             }
         }
         people
     }
 
-    /// The name row for someone: their own, one of their other addresses', or their chat's, with
-    /// your address-book name winning over the name they gave themselves.
-    fn name_row(&self, jid: &str) -> Option<&(String, String)> {
-        let mut candidates: Vec<&(String, String)> = Vec::with_capacity(3);
-        if let Some(row) = self.names.get(jid) {
-            candidates.push(row);
-        }
-        for alt in self.alternates.get(jid).into_iter().flatten() {
-            if let Some(row) = self.names.get(alt) {
-                candidates.push(row);
+    /// Every address in this identity component, in a stable order.
+    fn addresses(&self, jid: &str) -> Vec<String> {
+        let jid = normalize_jid(jid);
+        let mut addresses = vec![jid.clone()];
+        addresses.extend(self.canonical.get(&jid).cloned());
+        addresses.extend(self.alternates.get(&jid).into_iter().flatten().cloned());
+        addresses.sort();
+        addresses.dedup();
+        addresses
+    }
+
+    /// The winning state for one kind of name. Full and push states are deliberately independent:
+    /// one alias can carry the address-book name while another carries the newest pushname.
+    fn best_state<'a>(&'a self, jid: &str, kind: NameKind) -> Option<NameState<'a>> {
+        self.addresses(jid)
+            .into_iter()
+            .filter_map(|address| self.names.get(&address)?.state(kind, &address))
+            .max()
+    }
+
+    /// The single presentation shared by chat rows, contact rows, bubbles and labels.
+    fn presentation(&self, jid: &str, fallback_push: &str) -> NamePresentation {
+        let jid = normalize_jid(jid);
+        let full = self.best_state(&jid, NameKind::Full);
+        let push = self.best_state(&jid, NameKind::Push);
+        let full_name = full
+            .as_ref()
+            .filter(|state| !state.value.is_empty())
+            .map(|state| state.value.to_string())
+            .unwrap_or_default();
+        let push_name = push
+            .as_ref()
+            .filter(|state| !state.value.is_empty())
+            .map(|state| state.value.to_string());
+        let mut presentation = NamePresentation {
+            full_name: full_name.clone(),
+            push_name,
+            ..Default::default()
+        };
+        if !full_name.is_empty() {
+            presentation.name = full_name;
+        } else if let Some(state) = push {
+            // An explicit empty push state is a tombstone: do not resurrect an older alias value
+            // or the cached pushname on an old message through fallback_push.
+            if !state.value.is_empty() {
+                presentation.name = state.value.to_string();
+                presentation.push_selected = true;
             }
+        } else if !fallback_push.is_empty() {
+            presentation.name = fallback_push.to_string();
+            presentation.push_selected = true;
         }
-        if let Some(row) = self.canonical.get(jid).and_then(|chat| self.names.get(chat)) {
-            candidates.push(row);
+        if presentation.name.is_empty() {
+            presentation.name = match self.phone(&jid) {
+                Some(number) => format_phone(&number),
+                None => pretty_jid(&jid),
+            };
         }
-        // A row with your address-book name wins over one with only the name they chose; of two
-        // like it, the first is kept, as the statement's LIMIT 1 kept it.
-        candidates.into_iter().fold(None, |best: Option<&(String, String)>, row| {
-            let rank = |(full, push): &(String, String)| 2 * u8::from(!full.is_empty()) + u8::from(!push.is_empty());
-            match best {
-                Some(current) if rank(row) <= rank(current) => Some(current),
-                _ => Some(row),
-            }
-        })
+        presentation
     }
 
     /// What to call someone: your address book, then the name they gave themselves, then their
     /// number — and whether the answer is the name they chose, not one of yours.
     fn named(&self, jid: &str, fallback_push: &str) -> (String, bool) {
-        let (full, push) = self.name_row(jid).cloned().unwrap_or_default();
-        if !full.is_empty() {
-            return (full, false);
-        }
-        let push = if push.is_empty() { fallback_push } else { push.as_str() };
-        if !push.is_empty() {
-            return (push.to_string(), true);
-        }
-        let shown = match self.phone(jid) {
-            Some(number) => format_phone(&number),
-            None => pretty_jid(jid),
-        };
-        (shown, false)
+        let presentation = self.presentation(jid, fallback_push);
+        (presentation.name, presentation.push_selected)
     }
 
     /// The name beside what they said: a name they chose is marked "~name", as WhatsApp marks
     /// someone who isn't in your address book.
     fn label(&self, jid: &str, fallback_push: &str) -> String {
-        match self.named(jid, fallback_push) {
-            (name, true) => format!("~{name}"),
-            (name, false) => name,
+        let presentation = self.presentation(jid, fallback_push);
+        if presentation.push_selected {
+            format!("~{}", presentation.name)
+        } else {
+            presentation.name
         }
-    }
-
-    /// Your address-book name for them, empty when you haven't saved them.
-    fn full_name(&self, jid: &str) -> String {
-        self.name_row(jid).map(|(full, _)| full.clone()).unwrap_or_default()
-    }
-
-    /// The name they gave themselves, if we've seen it.
-    fn push_name(&self, jid: &str) -> Option<String> {
-        self.name_row(jid).map(|(_, push)| push.clone()).filter(|push| !push.is_empty())
     }
 
     /// Someone's cached picture, under whichever of their addresses it was stored.
     fn picture(&self, jid: &str) -> Option<String> {
-        [Some(jid.to_string()), self.canonical.get(jid).cloned(), self.other_address(jid)]
+        let jid = normalize_jid(jid);
+        [Some(jid.clone()), self.canonical.get(&jid).cloned(), self.other_address(&jid)]
             .into_iter()
             .flatten()
             .find_map(|address| self.pictures.get(&address).filter(|path| !path.is_empty()).cloned())
@@ -249,27 +467,30 @@ impl People {
 
     /// A 1:1 chat's other address (its LID when it's kept by number, or the reverse), when known.
     fn other_address(&self, chat_id: &str) -> Option<String> {
+        let chat_id = normalize_jid(chat_id);
         let server = chat_id.split_once('@').map(|(_, server)| server);
         self.alternates
-            .get(chat_id)?
+            .get(&chat_id)?
             .iter()
             .find(|alt| {
                 alt.split_once('@').map(|(_, server)| server) != server
                     && (alt.ends_with("@lid") || alt.ends_with("@s.whatsapp.net"))
             })
             .cloned()
+            .map(|alt| normalize_jid(&alt))
     }
 
     /// The phone number behind an address: its own user part, or for a LID the number it maps to.
     fn phone(&self, jid: &str) -> Option<String> {
+        let jid = normalize_jid(jid);
         let number = if jid.ends_with("@s.whatsapp.net") {
-            jid.to_string()
+            jid.clone()
         } else if jid.ends_with("@lid") {
             self.alternates
-                .get(jid)
+                .get(&jid)
                 .and_then(|alts| alts.iter().find(|alt| alt.ends_with("@s.whatsapp.net")).cloned())
-                .or_else(|| self.canonical.get(jid).filter(|chat| chat.ends_with("@s.whatsapp.net")).cloned())
-                .or_else(|| self.numbers.get(jid).map(|number| format!("{number}@s.whatsapp.net")))?
+                .or_else(|| self.canonical.get(&jid).filter(|chat| chat.ends_with("@s.whatsapp.net")).cloned())
+                .or_else(|| self.numbers.get(&jid).map(|number| format!("{number}@s.whatsapp.net")))?
         } else {
             return None;
         };
@@ -351,10 +572,18 @@ CREATE TABLE IF NOT EXISTS messages(
 );
 CREATE INDEX IF NOT EXISTS messages_by_time ON messages(chat_id, ts);
 -- push_name: what the person calls themselves; full_name: your address-book name.
+-- Empty values are timestamped tombstones. Source priority breaks equal-time ties; the value
+-- itself is the final deterministic tie-break before People applies the address as one more.
 CREATE TABLE IF NOT EXISTS names(
-    jid       TEXT PRIMARY KEY,
-    push_name TEXT NOT NULL DEFAULT '',
-    full_name TEXT NOT NULL DEFAULT ''
+    jid                TEXT PRIMARY KEY,
+    push_name          TEXT NOT NULL DEFAULT '',
+    full_name          TEXT NOT NULL DEFAULT '',
+    full_name_ts       INTEGER NOT NULL DEFAULT 0,
+    full_name_source   TEXT NOT NULL DEFAULT '',
+    full_name_priority INTEGER NOT NULL DEFAULT 0,
+    push_name_ts       INTEGER NOT NULL DEFAULT 0,
+    push_name_source   TEXT NOT NULL DEFAULT '',
+    push_name_priority INTEGER NOT NULL DEFAULT 0
 );
 -- Profile pictures cached on disk. path = '' means the chat has no (visible) picture.
 CREATE TABLE IF NOT EXISTS avatars(
@@ -518,11 +747,17 @@ impl Store {
         // messages are being stored beside it, and a refused write here is a contact that stays a
         // number (or a message that never appears) with nothing said about it.
         db.busy_timeout(std::time::Duration::from_secs(10))?;
-        // This app has no deployed users. Version 1 deliberately replaces the old single-ID
-        // pin table once; later opens keep the new table and its events across restarts.
-        let reset_pins = db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 1;
+        // This app has no deployed users. Version 1 replaced the old single-ID pin table;
+        // version 2 deliberately replaces the identity cache rather than migrating unversioned
+        // names and aliases into ordering rules they never carried. Later opens keep both.
+        let version = db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
+        let reset_pins = version < 1;
+        let reset_identities = version < 2;
         if reset_pins {
             db.execute_batch("DROP TABLE IF EXISTS pins;")?;
+        }
+        if reset_identities {
+            db.execute_batch("DROP TABLE IF EXISTS names; DROP TABLE IF EXISTS aliases; DROP TABLE IF EXISTS numbers;")?;
         }
         db.execute_batch(SCHEMA)?;
         // Columns added later; "duplicate column" once they exist is fine.
@@ -569,8 +804,8 @@ impl Store {
         ] {
             let _ = db.execute(sql, []);
         }
-        if reset_pins {
-            db.pragma_update(None, "user_version", 1)?;
+        if reset_identities {
+            db.pragma_update(None, "user_version", 2)?;
         }
         let store = Self {
             db,
@@ -649,6 +884,12 @@ impl Store {
     // ───────────── Writes ─────────────
 
     pub fn add_alias(&self, alt: &str, chat_id: &str) {
+        let alt = normalize_jid(alt);
+        let chat_id = normalize_jid(chat_id);
+        self.add_alias_normalized(&alt, &chat_id);
+    }
+
+    fn add_alias_normalized(&self, alt: &str, chat_id: &str) {
         if alt.is_empty() || alt == chat_id {
             return;
         }
@@ -914,10 +1155,11 @@ impl Store {
 
     /// A chat's id followed by the other ids it is known by (number / LID).
     pub fn chat_jids(&self, chat_id: &str) -> Vec<String> {
-        let mut jids = vec![chat_id.to_string()];
+        let chat_id = normalize_jid(chat_id);
+        let mut jids = vec![chat_id.clone()];
         if let Ok(mut stmt) = self.db.prepare("SELECT alt FROM aliases WHERE chat_id = ?1") {
-            if let Ok(rows) = stmt.query_map([chat_id], |r| r.get::<_, String>(0)) {
-                jids.extend(rows.flatten());
+            if let Ok(rows) = stmt.query_map([&chat_id], |r| r.get::<_, String>(0)) {
+                jids.extend(rows.flatten().map(|alt| normalize_jid(&alt)));
             }
         }
         jids
@@ -929,7 +1171,7 @@ impl Store {
     /// member, so every address in a cycle resolves to the same id from either side.
     pub fn canonical(&self, jid: &str) -> String {
         let mut path: Vec<String> = Vec::new();
-        let mut cur = jid.to_string();
+        let mut cur = normalize_jid(jid);
         loop {
             if let Some(start) = path.iter().position(|p| p == &cur) {
                 return path[start..].iter().min().expect("the cycle is not empty").clone();
@@ -940,7 +1182,8 @@ impl Store {
                 .query_row("SELECT chat_id FROM aliases WHERE alt = ?1", [&cur], |r| r.get::<_, String>(0))
                 .optional()
                 .ok()
-                .flatten();
+                .flatten()
+                .map(|next| normalize_jid(&next));
             match next {
                 Some(next) if next != cur => cur = next,
                 _ => return cur,
@@ -950,17 +1193,20 @@ impl Store {
 
     /// A 1:1 chat's other address (its LID when it's kept by number, or the reverse), when known.
     pub fn other_address(&self, chat_id: &str) -> Option<String> {
+        let chat_id = normalize_jid(chat_id);
         self.db
             .query_row(
                 "SELECT alt FROM aliases WHERE chat_id = ?1
                    AND substr(alt, instr(alt, '@')) != substr(?1, instr(?1, '@'))
-                   AND (alt LIKE '%@lid' OR alt LIKE '%@s.whatsapp.net') LIMIT 1",
-                [chat_id],
-                |r| r.get(0),
+                   AND (alt LIKE '%@lid' OR alt LIKE '%@s.whatsapp.net')
+                   ORDER BY alt LIMIT 1",
+                [&chat_id],
+                |r| r.get::<_, String>(0),
             )
             .optional()
             .ok()
             .flatten()
+            .map(|alt| normalize_jid(&alt))
     }
 
     pub fn upsert_chat(&self, meta: &ChatMeta) {
@@ -1104,15 +1350,33 @@ impl Store {
         stmt.query_map([], |r| r.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
     }
 
-    /// Saved contacts known by phone number (their JIDs), for looking up their LIDs.
+    /// Saved contacts known by phone number (their normalized JIDs), for looking up their LIDs.
     pub fn contact_number_jids(&self) -> Vec<String> {
-        self.db
-            .prepare("SELECT jid FROM names WHERE full_name != '' AND jid LIKE '%@s.whatsapp.net'")
+        let rows: Vec<String> = self
+            .db
+            .prepare("SELECT jid FROM names WHERE (full_name_source != '' OR full_name != '') AND jid NOT LIKE '%@g.us' ORDER BY jid")
             .and_then(|mut s| s.query_map([], |r| r.get(0)).map(|r| r.flatten().collect()))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let people = self.people(&rows);
+        let mut numbers = Vec::new();
+        for jid in rows {
+            if people.best_state(&jid, NameKind::Full).map_or(true, |state| state.value.is_empty()) {
+                continue;
+            }
+            numbers.extend(
+                people
+                    .addresses(&jid)
+                    .into_iter()
+                    .filter(|address| address.ends_with("@s.whatsapp.net")),
+            );
+        }
+        numbers.sort();
+        numbers.dedup();
+        numbers
     }
 
     pub fn set_number(&self, lid: &str, number: &str) {
+        let lid = normalize_jid(lid);
         self.write_recorded(
             "INSERT INTO numbers(lid, number) VALUES(?1, ?2) ON CONFLICT(lid) DO UPDATE SET number = excluded.number",
             params![lid, number],
@@ -1524,24 +1788,31 @@ impl Store {
     }
 
     /// The phone-number JID for a chat (its own id, an alias, or the LID map).
-    /// Saved contacts (names from your address book), one per person, by name.
+    /// Saved contacts (names from your address book), one per identity component, by name.
     pub fn contacts(&self) -> Vec<ContactDto> {
-        let rows: Vec<(String, String)> = self
+        let rows: Vec<String> = self
             .db
-            .prepare("SELECT jid, full_name FROM names WHERE full_name != '' AND jid NOT LIKE '%@g.us'")
-            .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.flatten().collect()))
+            .prepare("SELECT jid FROM names WHERE (full_name_source != '' OR full_name != '') AND jid NOT LIKE '%@g.us' ORDER BY jid")
+            .and_then(|mut s| s.query_map([], |r| r.get(0)).map(|r| r.flatten().collect()))
             .unwrap_or_default();
+        let people = self.people(&rows);
         let blocked_keys = self.blocked_keys();
         let mut seen = std::collections::HashSet::new();
         let mut contacts: Vec<ContactDto> = rows
             .into_iter()
-            .filter_map(|(jid, name)| {
+            .filter_map(|jid| {
+                let jid = normalize_jid(&jid);
                 if self.is_me(&jid) {
                     return None;
                 }
-                let chat_id = self.canonical(&jid);
-                let phone = self.phone_number(&chat_id).or_else(|| self.phone_number(&jid)).unwrap_or_default();
-                // The same person under their number and their LID is one contact.
+                let name = people.presentation(&jid, "").full_name;
+                if name.is_empty() {
+                    return None;   // the component's winning full-name state is a tombstone
+                }
+                let chat_id = people.canonical.get(&jid).cloned().unwrap_or_else(|| self.canonical(&jid));
+                let phone = people.phone(&jid).or_else(|| people.phone(&chat_id)).unwrap_or_default();
+                // The same person under their number and their LID is one contact. Rows are read
+                // by normalized jid, so the survivor and its metadata are deterministic.
                 if !seen.insert(if phone.is_empty() { chat_id.clone() } else { phone.clone() }) {
                     return None;
                 }
@@ -1553,11 +1824,7 @@ impl Store {
                     || blocked_keys.contains(&chat_id)
                     || blocked_keys.contains(&jid)
                     || (!phone.is_empty() && blocked_keys.contains(&phone));
-                let avatar: Option<String> = self
-                    .db
-                    .query_row("SELECT path FROM avatars WHERE jid = ?1", [&chat_id], |r| r.get(0))
-                    .ok()
-                    .filter(|p: &String| !p.is_empty());
+                let avatar = people.picture(&chat_id).or_else(|| people.picture(&jid));
                 Some(ContactDto { chat_id, name, phone, avatar, blocked, has_chat })
             })
             .collect();
@@ -2132,32 +2399,67 @@ impl Store {
             .ok()
     }
 
-    pub fn set_push_name(&self, jid: &str, name: &str) {
-        if name.is_empty() {
-            return;
-        }
+    /// Store one self-chosen name state. The row-value comparison is the same ordering People
+    /// uses across aliases: time, source priority, empty tombstone, then the value itself.
+    pub fn set_push_name(&self, jid: &str, name: &str, source: PushNameSource, ts: i64) {
+        let jid = normalize_jid(jid);
+        let (source_name, priority) = source.metadata();
         if let Err(e) = self.db.execute(
-            "INSERT INTO names(jid, push_name) VALUES(?1, ?2)
-             ON CONFLICT(jid) DO UPDATE SET push_name = excluded.push_name",
-            params![jid, name],
+            "INSERT INTO names(jid, push_name, push_name_ts, push_name_source, push_name_priority)
+             VALUES(?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(jid) DO UPDATE SET
+                push_name = excluded.push_name,
+                push_name_ts = excluded.push_name_ts,
+                push_name_source = excluded.push_name_source,
+                push_name_priority = excluded.push_name_priority
+             WHERE (excluded.push_name_ts, excluded.push_name_priority,
+                    excluded.push_name = '', excluded.push_name)
+                 > (names.push_name_ts, names.push_name_priority,
+                    names.push_name = '', names.push_name)",
+            params![jid, name, ts, source_name, priority],
         ) {
             log::warn!("could not store the name {jid} chose: {e}");
             self.note_error(e);
         }
     }
 
-    pub fn set_full_name(&self, jid: &str, name: &str) {
-        if name.is_empty() {
-            return;
-        }
+    /// Store one address-book name state, including an explicit empty tombstone.
+    pub fn set_full_name(&self, jid: &str, name: &str, source: FullNameSource, ts: i64) {
+        let jid = normalize_jid(jid);
+        let (source_name, priority) = source.metadata();
         if let Err(e) = self.db.execute(
-            "INSERT INTO names(jid, full_name) VALUES(?1, ?2)
-             ON CONFLICT(jid) DO UPDATE SET full_name = excluded.full_name",
-            params![jid, name],
+            "INSERT INTO names(jid, full_name, full_name_ts, full_name_source, full_name_priority)
+             VALUES(?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(jid) DO UPDATE SET
+                full_name = excluded.full_name,
+                full_name_ts = excluded.full_name_ts,
+                full_name_source = excluded.full_name_source,
+                full_name_priority = excluded.full_name_priority
+             WHERE (excluded.full_name_ts, excluded.full_name_priority,
+                    excluded.full_name = '', excluded.full_name)
+                 > (names.full_name_ts, names.full_name_priority,
+                    names.full_name = '', names.full_name)",
+            params![jid, name, ts, source_name, priority],
         ) {
             log::warn!("could not store the contact name for {jid}: {e}");
             self.note_error(e);
         }
+    }
+
+    /// Write one full-name state to every known alternate. Removals use this so no alias can
+    /// keep resurrecting the deleted address-book name; local saves use it for the same reason.
+    pub fn set_full_name_everywhere(&self, jid: &str, name: &str, source: FullNameSource, ts: i64) -> usize {
+        let addresses = self.one(jid).addresses(jid);
+        for address in &addresses {
+            self.set_full_name(address, name, source, ts);
+        }
+        addresses.len()
+    }
+
+    /// Forget the address-book name, not the person's self-chosen pushname. An untimed full
+    /// replay passes zero, which remains older than timed evidence rather than erasing it.
+    pub fn remove_full_name(&self, jid: &str, ts: i64) -> usize {
+        self.set_full_name_everywhere(jid, "", FullNameSource::Removal, ts)
     }
 
     /// Forget everything (after logging out).
@@ -2217,8 +2519,9 @@ impl Store {
     }
 
     pub fn chat(&self, id: &str) -> Option<ChatDto> {
+        let id = normalize_jid(id);
         let sql = format!("{CHAT_SELECT} WHERE c.id = ?1");
-        self.query_chats(&sql, [id]).into_iter().next()
+        self.query_chats(&sql, [&id]).into_iter().next()
     }
 
     fn query_chats<P: rusqlite::Params>(&self, sql: &str, params: P) -> Vec<ChatDto> {
@@ -2267,8 +2570,9 @@ impl Store {
             .map(|(id, name, is_group, unread, pinned, archived, mute_end, last_ts, kind, text, file_name, from_me, status, sender, push_name, avatar, blocked, pinned_msg, ephemeral, marked_unread, extra)| {
                 let kind = kind.unwrap_or_default();
                 let from_me = from_me.unwrap_or(false);
-                let saved = !is_group && !people.full_name(&id).is_empty();
-                let push = if is_group { None } else { people.push_name(&id) };
+                let presentation = people.presentation(&id, "");
+                let saved = !is_group && !presentation.full_name.is_empty();
+                let push = if is_group { None } else { presentation.push_name.clone() };
                 let phone = if is_group { None } else { people.phone(&id).and_then(|n| phone_parts(&n)) };
                 let _ = pinned_msg;
                 let pinned_messages = self.pins(&id);
@@ -2276,23 +2580,15 @@ impl Store {
                     (Some(s), true) => Some(short_name(&people.label(s, push_name.as_deref().unwrap_or("")))),
                     _ => None,
                 };
-                // A group keeps the subject WhatsApp sent. A 1:1 chat is named after the
-                // person: your address-book name, which is the copy that follows a rename on
-                // your phone, then the name they chose or their number.
+                // A group keeps its subject. A 1:1 row uses the same identity projection as every
+                // bubble and contact: a stale chats.name cannot outlive removal or outrank a
+                // pushname. The server's masked number survives only when no identity name exists.
                 let name = if is_group {
                     name
+                } else if is_masked_number(&name) && presentation.name == pretty_jid(&normalize_jid(&id)) {
+                    name
                 } else {
-                    let address = people.full_name(&id);
-                    let known = people.named(&id, "").0;
-                    if !address.is_empty() {
-                        address
-                    } else if name.is_empty() || is_masked_number(&name) {
-                        // A masked number ("+55∙∙∙∙∙∙∙∙18") names nobody: show their own name
-                        // or their number instead, keeping the mask only over a bare id.
-                        if known == pretty_jid(&id) { name } else { known }
-                    } else {
-                        name
-                    }
+                    presentation.name.clone()
                 };
                 // The row says what the last message says, in the app's words when that message is
                 // a notice: the notice travels with the line, since only the app has the words.
@@ -3337,7 +3633,7 @@ impl Store {
 
     /// Your address-book name for them, empty when you haven't saved them.
     fn full_name_of(&self, jid: &str) -> String {
-        self.one(jid).full_name(jid)
+        self.one(jid).presentation(jid, "").full_name
     }
 
     /// The phone number behind a JID: its own user part, or for a LID the phone-number JID it maps to.
@@ -3988,6 +4284,55 @@ mod tests {
     }
 
     #[test]
+    fn identity_schema_reset_happens_once_and_normalized_rows_survive_reopen() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("wafluent-identity-schema-{}-{unique}.db", std::process::id()));
+        let pn = "5511999990106@s.whatsapp.net";
+        let cus = "5511999990106@c.us";
+        let lid = "100000000000106@lid";
+        {
+            let db = rusqlite::Connection::open(&path).expect("the legacy database");
+            db.execute_batch(
+                "CREATE TABLE names(jid TEXT PRIMARY KEY, push_name TEXT NOT NULL DEFAULT '', full_name TEXT NOT NULL DEFAULT '');
+                 INSERT INTO names VALUES('legacy@lid', 'Old', 'Legacy');
+                 CREATE TABLE aliases(alt TEXT PRIMARY KEY, chat_id TEXT NOT NULL);
+                 INSERT INTO aliases VALUES('legacy-pn@c.us', 'legacy@lid');
+                 CREATE TABLE numbers(lid TEXT PRIMARY KEY, number TEXT NOT NULL);
+                 INSERT INTO numbers VALUES('legacy@lid', '123');
+                 PRAGMA user_version = 1;",
+            )
+            .expect("the legacy identity tables");
+        }
+        {
+            let s = Store::open(&path).expect("the reset database");
+            for table in ["names", "aliases", "numbers"] {
+                let rows: i64 = s.db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap();
+                assert_eq!(rows, 0, "the unversioned {table} rows are discarded once");
+            }
+            let version: i64 = s.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+            assert_eq!(version, 2);
+            s.add_alias(cus, lid);
+            s.set_full_name(cus, "New", FullNameSource::AppState, 10);
+            assert_eq!(s.person_name(pn, ""), "New");
+        }
+        {
+            let s = Store::open(&path).expect("the reopened database");
+            let version: i64 = s.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+            assert_eq!(version, 2, "reopening must not reset identity again");
+            assert_eq!(s.person_name(pn, ""), "New");
+            assert_eq!(s.canonical(cus), s.canonical(lid));
+            let rows: i64 = s.db.query_row("SELECT COUNT(*) FROM names", [], |r| r.get(0)).unwrap();
+            assert_eq!(rows, 1, "@c.us did not create a second name row");
+        }
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
     fn the_pin_schema_reset_happens_once_and_new_rows_survive_reopen() {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -4010,17 +4355,17 @@ mod tests {
             let old_rows: i64 = s.db.query_row("SELECT COUNT(*) FROM pins", [], |r| r.get(0)).unwrap();
             assert_eq!(old_rows, 0, "the old single-id rows are discarded once");
             let version: i64 = s.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-            assert_eq!(version, 1);
+            assert_eq!(version, 2);
             s.ensure_chat(chat_id, false);
             s.insert_message(chat_id, &message("P1", chat_id, 123));
             assert!(apply_test_pin(&s, chat_id, "P1", "E1", true, Some(604_800), unix_now() * 1000));
         }
         {
             let s = Store::open(&path).expect("the reopened database");
-            assert_eq!(s.pins(chat_id).len(), 1, "version 1 keeps the new pin table");
+            assert_eq!(s.pins(chat_id).len(), 1, "version 2 keeps the new pin table");
             assert_eq!(pin_row(&s, chat_id, "P1").1, "E1");
             let version: i64 = s.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-            assert_eq!(version, 1, "reopening must not reset the table again");
+            assert_eq!(version, 2, "reopening must not reset the table again");
         }
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
@@ -4192,11 +4537,11 @@ mod tests {
     fn a_name_is_found_through_either_address() {
         let s = store();
         s.add_alias("100000000000001@lid", "5511999990001@s.whatsapp.net");
-        s.set_push_name("100000000000001@lid", "Maya");
+        s.set_push_name("100000000000001@lid", "Maya", PushNameSource::Live, 10);
         assert_eq!(s.person_name("5511999990001@s.whatsapp.net", ""), "Maya");
 
         s.add_alias("5511999990002@s.whatsapp.net", "100000000000002@lid");
-        s.set_push_name("5511999990002@s.whatsapp.net", "Jonas");
+        s.set_push_name("5511999990002@s.whatsapp.net", "Jonas", PushNameSource::Live, 10);
         assert_eq!(s.person_name("100000000000002@lid", ""), "Jonas");
     }
 
@@ -4207,13 +4552,155 @@ mod tests {
         let s = store();
         let jid = "5511999990003@s.whatsapp.net";
         s.upsert_chat(&chat(jid, "", false));
-        s.set_push_name(jid, "maya.xx");
+        s.set_push_name(jid, "maya.xx", PushNameSource::Live, 10);
         assert_eq!(s.person_label(jid, ""), "~maya.xx");
 
-        s.set_full_name(jid, "Maya - Work");
+        s.set_full_name(jid, "Maya - Work", FullNameSource::AppState, 20);
         assert_eq!(s.person_name(jid, ""), "Maya - Work");
         assert_eq!(s.person_label(jid, ""), "Maya - Work");
         assert!(s.is_saved(jid));
+    }
+
+    #[test]
+    fn contact_forms_share_one_normalized_identity() {
+        let s = store();
+        let pn = "5511999990100@s.whatsapp.net";
+        let cus = "5511999990100@c.us";
+        let lid = "100000000000100@lid";
+        s.add_alias(cus, lid);
+        assert_eq!(s.canonical(cus), s.canonical(pn));
+        assert_eq!(s.canonical(lid), s.canonical(pn));
+
+        s.set_full_name(cus, "André", FullNameSource::AppState, 10);
+        assert_eq!(s.person_name(pn, ""), "André");
+        assert_eq!(s.person_name(lid, ""), "André");
+        assert_eq!(s.phone_jid(lid).as_deref(), Some(pn));
+        assert_eq!(s.contact_number_jids(), vec![pn.to_string()]);
+    }
+
+    #[test]
+    fn name_fallback_walks_chains_and_cycles_deterministically() {
+        let s = store();
+        let a = "100000000000101@lid";
+        let b = "100000000000102@lid";
+        let pn = "5511999990101@s.whatsapp.net";
+        s.db
+            .execute(
+                "INSERT INTO aliases(alt, chat_id) VALUES(?1, ?2), (?3, ?4)",
+                params![a, b, b, pn],
+            )
+            .expect("the legacy chain");
+        s.set_push_name(a, "Maya", PushNameSource::Live, 10);
+        assert_eq!(s.person_name(pn, ""), "Maya");
+        assert_eq!(s.person_name(b, ""), "Maya");
+
+        // Equal metadata is resolved by value and then address, not by SQL or HashMap order.
+        s.set_full_name(a, "Zulu", FullNameSource::AppState, 10);
+        s.set_full_name(pn, "Alpha", FullNameSource::AppState, 10);
+        assert_eq!(s.person_name(a, ""), "Zulu");
+        assert_eq!(s.person_name(b, ""), "Zulu");
+        assert_eq!(s.person_name(pn, ""), "Zulu");
+
+        s.db
+            .execute("INSERT INTO aliases(alt, chat_id) VALUES(?1, ?2)", params![pn, a])
+            .expect("the legacy cycle");
+        assert_eq!(s.canonical(a), s.canonical(pn));
+        assert_eq!(s.person_name(a, ""), "Zulu");
+        assert_eq!(s.person_name(pn, ""), "Zulu");
+    }
+
+    #[test]
+    fn chat_and_contact_dtos_follow_component_removal() {
+        let s = store();
+        let lid = "100000000000103@lid";
+        let pn = "5511999990103@s.whatsapp.net";
+        s.ensure_chat(lid, false);
+        s.insert_message(lid, &message("M1", lid, 1));
+        s.add_alias(lid, pn);
+        s.set_full_name(lid, "Saved", FullNameSource::AppState, 10);
+        s.set_full_name(pn, "Older alias", FullNameSource::AppState, 5);
+        s.set_push_name(lid, "Old", PushNameSource::Live, 10);
+        s.set_push_name(pn, "New", PushNameSource::Live, 20);
+
+        // Full and push states are independent: the saved name wins display, while the DTO still
+        // carries the newest pushname from the other address for the UI's contact form.
+        let dto = s.chat(lid).expect("the chat DTO");
+        assert_eq!(dto.name, "Saved");
+        assert!(dto.saved);
+        assert_eq!(dto.push_name.as_deref(), Some("New"));
+        let contacts = s.contacts();
+        assert_eq!(contacts.len(), 1, "two aliases are one contact");
+        assert_eq!(contacts[0].name, "Saved");
+
+        assert_eq!(s.remove_full_name(lid, 30), 2, "both alternates are tombstoned");
+        let dto = s.chat(lid).expect("the removed chat DTO");
+        assert_eq!(dto.name, "New");
+        assert!(!dto.saved);
+        assert_eq!(dto.push_name.as_deref(), Some("New"));
+        assert_eq!(s.person_label(pn, ""), "~New");
+        assert!(s.contacts().is_empty());
+        let remaining: i64 = s.db.query_row("SELECT COUNT(*) FROM names WHERE full_name != ''", [], |r| r.get(0)).unwrap();
+        assert_eq!(remaining, 0, "no alternate keeps the deleted full name");
+
+        s.set_full_name(pn, "Older alias", FullNameSource::AppState, 5);
+        assert!(s.contacts().is_empty(), "an old replay cannot resurrect the removal");
+        assert_eq!(s.chat(lid).expect("the chat DTO").name, "New");
+    }
+
+    #[test]
+    fn old_history_cannot_overwrite_newer_pushname_or_tombstone() {
+        let s = store();
+        let jid = "5511999990104@s.whatsapp.net";
+        s.set_push_name(jid, "New", PushNameSource::Live, 200);
+        s.set_push_name(jid, "Old", PushNameSource::History, 100);
+        s.set_push_name(jid, "Untimed", PushNameSource::History, 0);
+        assert_eq!(s.person_name(jid, ""), "New");
+
+        s.set_push_name(jid, "History", PushNameSource::History, 300);
+        s.set_push_name(jid, "Live", PushNameSource::Live, 300);
+        assert_eq!(s.person_name(jid, ""), "Live", "live wins an equal-time source tie");
+
+        s.set_push_name(jid, "", PushNameSource::Live, 400);
+        assert_eq!(s.person_name(jid, "Cached old name"), format_phone("5511999990104"));
+        s.set_push_name(jid, "Old live", PushNameSource::Live, 350);
+        assert_eq!(s.person_name(jid, "Cached old name"), format_phone("5511999990104"));
+        s.set_push_name(jid, "Latest", PushNameSource::Live, 500);
+        assert_eq!(s.person_name(jid, ""), "Latest");
+    }
+
+    #[test]
+    fn equal_time_full_name_uses_source_then_an_empty_tombstone() {
+        let s = store();
+        let jid = "100000000000105@lid";
+        s.set_full_name(jid, "Phone", FullNameSource::AppState, 100);
+        s.set_full_name(jid, "Local", FullNameSource::Local, 100);
+        assert_eq!(s.person_name(jid, ""), "Local");
+        s.set_full_name(jid, "", FullNameSource::AppState, 100);
+        assert_eq!(s.person_name(jid, ""), "Local", "a lower-priority clear cannot erase local");
+        s.set_full_name(jid, "", FullNameSource::Local, 100);
+        assert!(!s.is_saved(jid), "an equal-time empty state wins as a tombstone");
+        assert_eq!(s.person_name(jid, ""), pretty_jid(jid));
+        s.set_full_name(jid, "Late replay", FullNameSource::AppState, 99);
+        assert!(!s.is_saved(jid));
+        s.set_full_name(jid, "Local", FullNameSource::Local, 200);
+        assert!(s.is_saved(jid));
+        assert_eq!(s.remove_full_name(jid, 200), 1);
+        assert!(!s.is_saved(jid), "removal outranks local at the same timestamp");
+    }
+
+    #[test]
+    fn untimed_full_sync_removal_does_not_erase_a_timed_name() {
+        let s = store();
+        let jid = "5511999990106@s.whatsapp.net";
+        s.set_full_name(jid, "Timed name", FullNameSource::AppStateLive, 100);
+
+        s.remove_full_name(jid, 0);
+        assert!(s.is_saved(jid));
+        assert_eq!(s.person_name(jid, ""), "Timed name");
+
+        s.remove_full_name(jid, 200);
+        assert!(!s.is_saved(jid));
+        assert_ne!(s.person_name(jid, ""), "Timed name");
     }
 
     /// "+55∙∙∙∙∙∙∙∙18" is WhatsApp hiding a number, not a name: the saved name shows instead.
@@ -4227,13 +4714,13 @@ mod tests {
         let jid = "100000000000004@lid";
         s.upsert_chat(&chat(jid, "+55\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}18", false));
         s.insert_message(jid, &message("A", jid, 1));
-        s.set_full_name(jid, "Lucas - IASD");
+        s.set_full_name(jid, "Lucas - IASD", FullNameSource::AppState, 10);
         assert_eq!(s.chats()[0].name, "Lucas - IASD");
 
         // Someone you haven't saved: the name they chose.
         let stranger = "100000000000006@lid";
         s.upsert_chat(&chat(stranger, "+55\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}22", false));
-        s.set_push_name(stranger, "Maya");
+        s.set_push_name(stranger, "Maya", PushNameSource::Live, 10);
         s.insert_message(stranger, &message("B", stranger, 2));
         assert_eq!(s.chat(stranger).map(|c| c.name), Some("Maya".to_string()));
 
@@ -4271,7 +4758,7 @@ mod tests {
         let group = "120363070161649448@g.us";
         s.ensure_chat(group, true);
         s.add_alias("100000000000005@lid", "5511999990005@s.whatsapp.net");
-        s.set_push_name("5511999990005@s.whatsapp.net", "Maya Alves");
+        s.set_push_name("5511999990005@s.whatsapp.net", "Maya Alves", PushNameSource::Live, 10);
         s.insert_message(group, &message("B", "100000000000005@lid", 2));
 
         let chats = s.chats();
@@ -4674,7 +5161,7 @@ mod tests {
         s.db.execute_batch("DROP TABLE names").expect("drop the names table");
         let result: Result<(), String> = s.batch(|s| {
             s.ensure_chat(chat_id, false);
-            s.set_push_name("100000000000054@lid", "Maya");
+            s.set_push_name("100000000000054@lid", "Maya", PushNameSource::Live, 1);
             Ok(())
         });
         assert!(result.is_err(), "the failed name write is reported: {result:?}");

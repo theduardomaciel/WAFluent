@@ -148,6 +148,8 @@ const CHAT_ACTION_KINDS: &[&str] = &[
     "archive",
     "star",
     "contact",
+    "lid_contact",
+    "out_contact",
     "mark_chat_as_read",
     "markChatAsRead",
     "deleteChat",
@@ -156,6 +158,29 @@ const CHAT_ACTION_KINDS: &[&str] = &[
     "userStatusMute",
     "deleteMessageForMe",
 ];
+
+/// LID contact mutations carry the name fields but not the PN/LID alternates. Translate only
+/// the fields present on the wire; the mutation's own JID and timestamp stay on the event.
+fn normalize_lid_contact_action(
+    action: wa::sync_action_value::LidContactAction,
+) -> wa::sync_action_value::ContactAction {
+    let mut normalized = wa::sync_action_value::ContactAction::default();
+    normalized.full_name = action.full_name;
+    normalized.first_name = action.first_name;
+    normalized.username = action.username;
+    normalized
+}
+
+/// Outgoing contact mutations carry only full/first name. Everything else remains absent rather
+/// than being guessed from the mutation index.
+fn normalize_out_contact_action(
+    action: wa::sync_action_value::OutContactAction,
+) -> wa::sync_action_value::ContactAction {
+    let mut normalized = wa::sync_action_value::ContactAction::default();
+    normalized.full_name = action.full_name;
+    normalized.first_name = action.first_name;
+    normalized
+}
 
 /// Dispatch inbound chat mutations, returning the [`AppStateDispatchOutcome`]
 /// for the semantic per-mutation log line. A new WhatsApp command that falls
@@ -190,7 +215,8 @@ pub(crate) fn dispatch_chat_mutation_outcome_with_clock(
     // Recon: a contact mutation's own address, unredacted. The semantic line below keeps the
     // index out of the log, so a contact that is saved on the phone and a bare number here is a
     // question these two words answer and nothing else does.
-    if kind == "contact" {
+    let is_contact_kind = matches!(kind.as_str(), "contact" | "lid_contact" | "out_contact");
+    if is_contact_kind {
         log::debug!(
             target: "Client/AppState",
             "contact mutation jid={} op={:?} index={:?}",
@@ -200,16 +226,15 @@ pub(crate) fn dispatch_chat_mutation_outcome_with_clock(
         );
     }
 
-    // `contact` is the one chat action whose deletion arrives as a syncd
-    // `Remove` (WAWebContactSync branches on `operation === "remove"`); every
-    // other kind here encodes its "off" state inside a `Set` value, so a
+    // Contact, LID-contact and out-contact deletions arrive as a syncd `Remove`;
+    // every other kind here encodes its "off" state inside a `Set` value, so a
     // non-`Set` operation on one of them is not ours to interpret. The
-    // operation gates the claim — not the index length: a `REMOVE contact`
+    // operation gates the claim — not the index length: a contact `REMOVE`
     // with no JID is still a contact removal, and the missing-JID branch
     // below reports it as `Skipped` rather than misrouting it to `Unclaimed`
     // (no other dispatcher owns contact removals).
     let is_contact_remove =
-        m.operation == wa::syncd_mutation::SyncdOperation::REMOVE && kind == "contact";
+        m.operation == wa::syncd_mutation::SyncdOperation::REMOVE && is_contact_kind;
     if m.operation != wa::syncd_mutation::SyncdOperation::SET && !is_contact_remove {
         return AppStateDispatchOutcome::Unclaimed;
     }
@@ -339,7 +364,7 @@ pub(crate) fn dispatch_chat_mutation_outcome_with_clock(
                 AppStateDispatchOutcome::Malformed("StarUpdate")
             }
         }
-        "contact" if is_contact_remove => {
+        "contact" | "lid_contact" | "out_contact" if is_contact_remove => {
             event_bus.dispatch(Event::ContactRemoved(
                 ContactRemoved::builder()
                     .jid(jid)
@@ -363,6 +388,38 @@ pub(crate) fn dispatch_chat_mutation_outcome_with_clock(
                 AppStateDispatchOutcome::Event("ContactUpdate")
             } else {
                 AppStateDispatchOutcome::Malformed("ContactUpdate")
+            }
+        }
+        "lid_contact" => {
+            if let Some(val) = &mut m.action_value
+                && let Some(act) = val.lid_contact_action.take()
+            {
+                let action = normalize_lid_contact_action(act);
+                event_bus.dispatch(chat_event!(
+                    ContactUpdate,
+                    contact,
+                    [jid(jid)],
+                    Box::new(action)
+                ));
+                AppStateDispatchOutcome::Event("ContactUpdate")
+            } else {
+                AppStateDispatchOutcome::Malformed("LidContactUpdate")
+            }
+        }
+        "out_contact" => {
+            if let Some(val) = &mut m.action_value
+                && let Some(act) = val.out_contact_action.take()
+            {
+                let action = normalize_out_contact_action(act);
+                event_bus.dispatch(chat_event!(
+                    ContactUpdate,
+                    contact,
+                    [jid(jid)],
+                    Box::new(action)
+                ));
+                AppStateDispatchOutcome::Event("ContactUpdate")
+            } else {
+                AppStateDispatchOutcome::Malformed("OutContactUpdate")
             }
         }
         "mark_chat_as_read" | "markChatAsRead" => {
@@ -1857,6 +1914,73 @@ mod registry_tests {
     }
 
     #[test]
+    fn lid_and_out_contact_sets_dispatch_their_actual_name_fields() {
+        let jid: Jid = "12025550111@s.whatsapp.net".parse().expect("test JID");
+        for kind in ["lid_contact", "out_contact"] {
+            let mut value = wa::SyncActionValue::default();
+            if kind == "lid_contact" {
+                value.lid_contact_action = waproto::protobuf::MessageField::some({
+                    let mut action = wa::sync_action_value::LidContactAction::default();
+                    action.full_name = Some("Lid Name".into());
+                    action.first_name = Some("Lid".into());
+                    action.username = Some("lid.user".into());
+                    action
+                });
+            } else {
+                value.out_contact_action = waproto::protobuf::MessageField::some({
+                    let mut action = wa::sync_action_value::OutContactAction::default();
+                    action.full_name = Some("Out Name".into());
+                    action.first_name = Some("Out".into());
+                    action
+                });
+            }
+            let m = Mutation {
+                index: vec![kind.into(), jid.to_non_ad_string()],
+                operation: wa::syncd_mutation::SyncdOperation::SET,
+                action_value: Some(value),
+            };
+            let (outcome, events) = dispatch_outcome_into_recorder(&m);
+            assert_eq!(outcome, AppStateDispatchOutcome::Event("ContactUpdate"));
+            assert_eq!(events.len(), 1);
+            match &*events[0] {
+                Event::ContactUpdate(update) => {
+                    assert_eq!(update.jid, jid);
+                    assert_eq!(
+                        update.action.full_name.as_deref(),
+                        Some(if kind == "lid_contact" { "Lid Name" } else { "Out Name" })
+                    );
+                    assert_eq!(
+                        update.action.first_name.as_deref(),
+                        Some(if kind == "lid_contact" { "Lid" } else { "Out" })
+                    );
+                    assert_eq!(
+                        update.action.username.as_deref(),
+                        (kind == "lid_contact").then_some("lid.user")
+                    );
+                    assert_eq!(update.action.pn_jid, None);
+                    assert_eq!(update.action.lid_jid, None);
+                }
+                other => panic!("expected ContactUpdate for {kind}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn lid_and_out_contact_removes_dispatch_contact_removal() {
+        for kind in ["lid_contact", "out_contact"] {
+            let m = Mutation {
+                index: vec![kind.into(), "12025550111@s.whatsapp.net".into()],
+                operation: wa::syncd_mutation::SyncdOperation::REMOVE,
+                action_value: Some(wa::SyncActionValue::default()),
+            };
+            let (outcome, events) = dispatch_outcome_into_recorder(&m);
+            assert_eq!(outcome, AppStateDispatchOutcome::Event("ContactRemoved"));
+            assert_eq!(events.len(), 1);
+            assert!(matches!(&*events[0], Event::ContactRemoved(_)));
+        }
+    }
+
+    #[test]
     fn a_contact_remove_without_jid_is_skipped_not_unclaimed() {
         // `contact` owns the Remove operation regardless of index length:
         // a bare `REMOVE contact` is a malformed contact mutation (the
@@ -1875,7 +1999,7 @@ mod registry_tests {
 
     #[test]
     fn a_remove_on_another_kind_is_not_claimed() {
-        // Only `contact` models deletion as a Remove; a Remove on anything else
+        // Only the contact kinds model deletion as a Remove; a Remove on anything else
         // must fall through untouched rather than be read as its Set.
         for kind in ["mute", "pin", "archive", "star", "lock"] {
             let m = Mutation {
