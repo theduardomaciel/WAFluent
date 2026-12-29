@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use log::{error, info, warn};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, mpsc};
 use whatsapp_rust::prelude::*;
@@ -34,14 +35,157 @@ use store::{ChatMeta, Store, StoredMessage, format_phone};
 type Tx = mpsc::UnboundedSender<Out>;
 type Db = Arc<Mutex<Store>>;
 
-/// An on-demand history request: its anchor, and the request id the answer will carry.
-#[derive(Clone)]
-struct Pending {
-    ts: i64,
+/// The kind of work a history page was requested for. Wire requests and view insertions are
+/// deliberately separate: an answer can update the store without moving any view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HistoryKind {
+    InitialPage,
+    ScrollBack,
+    Around,
+    MediaBackfill,
+    /// Reserved for the incoming group-history bundle path; like an unmatched chunk it is
+    /// store-only and must never acquire a conversation view's insertion policy.
+    #[allow(dead_code)]
+    GroupBundle,
+}
+
+impl HistoryKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::InitialPage => "initialPage",
+            Self::ScrollBack => "scrollBack",
+            Self::Around => "around",
+            Self::MediaBackfill => "mediaBackfill",
+            Self::GroupBundle => "groupBundle",
+        }
+    }
+
+    fn insertion(self) -> Insertion {
+        match self {
+            Self::InitialPage => Insertion::Replace,
+            Self::ScrollBack => Insertion::Prepend,
+            Self::Around => Insertion::Reveal,
+            Self::MediaBackfill | Self::GroupBundle => Insertion::StoreOnly,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Insertion {
+    Replace,
+    Prepend,
+    Reveal,
+    StoreOnly,
+}
+
+impl Insertion {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Replace => "replace",
+            Self::Prepend => "prepend",
+            Self::Reveal => "reveal",
+            Self::StoreOnly => "storeOnly",
+        }
+    }
+}
+
+const DEFAULT_HISTORY_PAGE: u32 = 50;
+const MAX_HISTORY_PAGE: u32 = 500;
+
+fn history_page_count(ab_count: i32, fallback: u32) -> u32 {
+    if ab_count > 0 {
+        (ab_count as u32).min(MAX_HISTORY_PAGE)
+    } else {
+        fallback.clamp(1, MAX_HISTORY_PAGE)
+    }
+}
+
+/// One policy snapshot per connection, shared by the UI, app watchdog and vendor registry.
+#[derive(Clone, Copy, Debug)]
+struct HistoryPolicy {
+    count: u32,
+    timeout: Duration,
+}
+
+impl HistoryPolicy {
+    fn from_ab(count: i32, timeout: Duration) -> Self {
+        let timeout_ms = timeout.as_millis().clamp(1_000, 120_000) as u64;
+        Self {
+            count: history_page_count(count, DEFAULT_HISTORY_PAGE),
+            timeout: Duration::from_millis(timeout_ms),
+        }
+    }
+
+    fn timeout_ms(self) -> u64 {
+        self.timeout.as_millis() as u64
+    }
+}
+
+impl Default for HistoryPolicy {
+    fn default() -> Self {
+        Self { count: DEFAULT_HISTORY_PAGE, timeout: Duration::from_secs(10) }
+    }
+}
+
+/// The full message address a request is anchored to, not just its bare id.
+#[derive(Clone, Debug)]
+struct HistoryAnchor {
+    remote_jid: String,
+    from_me: bool,
     id: String,
-    request: Option<String>,
-    /// The phone had nothing under the chat's address here, and was asked under its other one.
+    participant: String,
+    /// Unix seconds, as stored and displayed by the app.
+    ts: i64,
+}
+
+impl HistoryAnchor {
+    fn empty(chat_id: &str) -> Self {
+        Self {
+            remote_jid: chat_id.to_string(),
+            from_me: false,
+            id: String::new(),
+            participant: String::new(),
+            ts: 0,
+        }
+    }
+}
+
+/// One owned request. `request_id` belongs to the requesting view; `session_id` is the current
+/// phone request and changes on an alternate-address retry. Pending work is keyed by request_id.
+#[derive(Clone, Debug)]
+struct Pending {
+    request_id: String,
+    session_id: Option<String>,
+    chat_id: String,
+    address_generation: String,
+    generation: u64,
+    /// Authenticated connection this owner was registered under; zero is local-only work.
+    connection_generation: u64,
+    anchor: HistoryAnchor,
+    request_address: String,
+    count: u32,
+    timeout: Duration,
+    kind: HistoryKind,
+    insertion: Insertion,
+    view: &'static str,
+    state: &'static str,
     other_tried: bool,
+    dedup_key: Option<(String, String)>,
+}
+
+/// Pending owners and terminal ids share one lock, so registration, cancellation, a response,
+/// and a watchdog cannot all believe they won the same request. Tombstones last for the process
+/// lifetime: evicting them would reopen request-id/session ABA for sufficiently late events.
+#[derive(Default)]
+struct HistoryRegistry {
+    pending: HashMap<String, Pending>,
+    finished: HashSet<String>,
+}
+
+impl HistoryRegistry {
+    fn finish(&mut self, request_id: String) {
+        self.finished.insert(request_id);
+    }
 }
 
 /// The first sync after linking. The phone sends the recent chats, then (asked for a full sync, as
@@ -116,18 +260,23 @@ pub(crate) struct Ctx {
     pub(crate) data_dir: PathBuf,
     /// Pinged whenever the chat list changed in bulk; a debounced task sends one snapshot.
     pub(crate) chats_dirty: Arc<Notify>,
-    /// Chats waiting for an on-demand history reply from the phone -> anchor (ts, message id).
-    pending_history: Arc<Mutex<HashMap<String, Pending>>>,
+    /// Owned history requests by the requesting view's request id, including their current
+    /// phone session, full anchor, address generation and insertion policy.
+    history_requests: Arc<Mutex<HistoryRegistry>>,
+    /// AB policy captured once on Connected and shared by every owned request.
+    history_policy: Arc<Mutex<HistoryPolicy>>,
+    /// Short critical sections for generation-checked connection-state commits after awaits.
+    /// Vendor calls and history decoding stay outside this lock.
+    connection_events: Arc<tokio::sync::Mutex<()>>,
     /// Profile-picture fetch queue (see avatars.rs).
     pub(crate) avatars: mpsc::UnboundedSender<avatars::Request>,
     /// Attachment download queue (see media.rs).
     media: mpsc::UnboundedSender<media::Request>,
-    /// (chat, anchor message) pairs already re-requested from the phone to fill in media details.
-    backfill: Arc<Mutex<HashSet<(String, String)>>>,
+    /// (chat, anchor message) -> owning request for media details. Failed, cancelled, timed-out
+    /// and retired requests release only their own key, so an old outcome cannot free a new owner.
+    backfill: Arc<Mutex<HashMap<(String, String), String>>>,
     /// Spaces those requests out so a long chat doesn't flood the phone.
     backfill_gate: Arc<tokio::sync::Mutex<()>>,
-    /// When a media refill was last asked for, per chat: its answer isn't "nothing older".
-    backfill_sent: Arc<Mutex<HashMap<String, std::time::Instant>>>,
     /// Pinged whenever the call history changed; a debounced task sends the list (call_log.rs).
     pub(crate) calls_dirty: Arc<Notify>,
     /// Pinged whenever the status updates changed; a debounced task sends the list (status.rs).
@@ -165,6 +314,14 @@ impl Ctx {
 
     fn downloads(&self) -> std::sync::MutexGuard<'_, Downloads> {
         self.downloads.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn history_policy(&self) -> HistoryPolicy {
+        *self.history_policy.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn history(&self) -> std::sync::MutexGuard<'_, HistoryRegistry> {
+        self.history_requests.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub(crate) fn db(&self) -> std::sync::MutexGuard<'_, Store> {
@@ -260,12 +417,13 @@ async fn run(dir: PathBuf) {
         db: Arc::new(Mutex::new(store)),
         data_dir: dir.clone(),
         chats_dirty: Arc::new(Notify::new()),
-        pending_history: Arc::default(),
+        history_requests: Arc::default(),
+        history_policy: Arc::default(),
+        connection_events: Arc::default(),
         avatars: avatar_tx,
         media: media_tx,
         backfill: Arc::default(),
         backfill_gate: Arc::default(),
-        backfill_sent: Arc::default(),
         calls: Arc::default(),
         calls_dirty: Arc::new(Notify::new()),
         statuses_dirty: Arc::new(Notify::new()),
@@ -338,6 +496,9 @@ async fn run(dir: PathBuf) {
     let bot = Bot::builder()
         .with_backend(backend)
         .with_device_props(windows)
+        .with_watched_ab_props([
+            whatsapp_rust::wacore::iq::abprops::web::HISTORY_SYNC_ON_DEMAND_MESSAGE_COUNT,
+        ])
         .on_qr_code({
             let ctx = ctx.clone();
             move |code, timeout| {
@@ -372,7 +533,11 @@ async fn run(dir: PathBuf) {
             let ctx = ctx.clone();
             move |event, client| {
                 let ctx = ctx.clone();
-                async move { on_event(&ctx, &client, event).await }
+                // The vendor runs handlers on independent tasks and does not guarantee cross-event
+                // ordering. Capture the generation at dispatch, before the async body can be delayed
+                // by a newer connection, so an old disconnect cannot retire or relabel the new one.
+                let event_generation = client.connection_generation();
+                async move { on_event(&ctx, &client, event, event_generation).await }
             }
         })
         .build()
@@ -442,6 +607,25 @@ fn spawn_snapshot_debouncer(ctx: Ctx) {
     });
 }
 
+/// Clear the older-history strip through one transition. `force` is for a terminal chunk or
+/// connection event; the watchdog and owned-request outcomes use the same 45-second quiet bound.
+fn clear_older_banner(ctx: &Ctx, force: bool) {
+    let (cleared, connected) = {
+        let mut sync = ctx.sync();
+        let quiet = sync.last_chunk.map(|t| t.elapsed());
+        let cleared = !sync.active
+            && sync.banner
+            && (force || quiet.is_none_or(|quiet| quiet > Duration::from_secs(45)));
+        if cleared {
+            sync.banner = false;
+        }
+        (cleared, sync.connected)
+    };
+    if cleared && connected {
+        ctx.status("connected", None, None);
+    }
+}
+
 /// The first sync mustn't hold the loading screen for good: a phone that goes quiet for half a
 /// minute (or never starts) ends it, and what's missing is asked for chat by chat as before.
 /// The same for "Syncing older messages…" when the last of the older history never says it's done.
@@ -449,23 +633,18 @@ fn spawn_first_sync_watch(ctx: Ctx) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
-            let (stalled, banner_over) = {
-                let mut sync = ctx.sync();
+            let stalled = {
+                let sync = ctx.sync();
                 let quiet = sync.last_chunk.map(|t| t.elapsed());
                 let limit = if sync.last_chunk.is_some() { 300 } else { 90 };
-                let stalled = sync.active
+                sync.active
                     && (quiet.is_some_and(|q| q > Duration::from_secs(30))
-                        || sync.started.is_some_and(|t| t.elapsed() > Duration::from_secs(limit)));
-                let banner_over = !sync.active && sync.banner && quiet.is_none_or(|q| q > Duration::from_secs(45));
-                if banner_over {
-                    sync.banner = false;
-                }
-                (stalled, banner_over && sync.connected)
+                        || sync.started.is_some_and(|t| t.elapsed() > Duration::from_secs(limit)))
             };
             if stalled {
                 first_sync_end(&ctx, "the phone went quiet");
-            } else if banner_over {
-                ctx.status("connected", None, None);
+            } else {
+                clear_older_banner(&ctx, false);
             }
         }
     });
@@ -479,6 +658,7 @@ fn first_sync_end(ctx: &Ctx, why: &str) {
             return;
         }
         sync.active = false;
+        sync.banner = false;
         sync.connected
     };
     ctx.db().remove_flag(FIRST_SYNC_FLAG);
@@ -494,7 +674,7 @@ fn history_progress(ctx: &Ctx, kind: i32, progress: Option<u32>) {
     use wa::history_sync::HistorySyncType as Kind;
     let recent = kind == Kind::RECENT as i32;
     let older = kind == Kind::FULL as i32;
-    let (first, done, connected) = {
+    let (first, done) = {
         let mut sync = ctx.sync();
         sync.last_chunk = Some(std::time::Instant::now());
         let first = sync.active;
@@ -504,7 +684,7 @@ fn history_progress(ctx: &Ctx, kind: i32, progress: Option<u32>) {
             sync.progress = sync.progress.max(3);
         }
         let done = first && ((recent && progress.is_some_and(|p| p >= 100)) || older);
-        (first, done, sync.connected)
+        (first, done)
     };
     if done {
         first_sync_end(ctx, "the recent chats are in");
@@ -520,12 +700,19 @@ fn history_progress(ctx: &Ctx, kind: i32, progress: Option<u32>) {
             ctx.sync().banner = true;
             ctx.status("syncing", Some("text.syncingOlderMessagesPercent"), Some(p.to_string()));
         }
-        _ => {
-            ctx.sync().banner = false;
-            if connected {
-                ctx.status("connected", None, None);
-            }
-        }
+        _ => clear_older_banner(ctx, true),
+    }
+}
+
+/// A chunk that could not be decoded is terminal too: it must not leave the first-sync screen or
+/// an older-history percentage up as though more of the same chunk were still coming.
+fn history_chunk_failed(ctx: &Ctx, kind: i32, reason: &str) {
+    use wa::history_sync::HistorySyncType as Kind;
+    let first = ctx.sync().active;
+    if first {
+        first_sync_end(ctx, &format!("history chunk failed: {reason}"));
+    } else if kind == Kind::FULL as i32 {
+        clear_older_banner(ctx, true);
     }
 }
 
@@ -666,9 +853,9 @@ async fn on_command(ctx: &Ctx, client: &Arc<Client>, cmd: Command) {
         Command::RejectCall { call_id } => calls::reject(ctx, client, call_id).await,
         Command::EndCall => calls::end(ctx, client, "ended").await,
         Command::MuteCall { muted } => calls::mute(ctx, muted),
-        Command::LoadMessages { chat_id, limit } => {
-            let messages = ctx.db().messages(&chat_id, limit.unwrap_or(300));
+        Command::LoadMessages { chat_id, limit, request_id, generation } => {
             if channels::is_channel(&chat_id) {
+                let messages = ctx.db().messages(&chat_id, limit.unwrap_or(300));
                 // What's kept at once (when there is any), then the channel's newest posts from WhatsApp.
                 if !messages.is_empty() {
                     queue_sender_pictures(ctx, &chat_id, &messages);
@@ -677,18 +864,35 @@ async fn on_command(ctx: &Ctx, client: &Arc<Client>, cmd: Command) {
                 channels::posts(ctx, client, chat_id, false);
                 return;
             }
-            queue_sender_pictures(ctx, &chat_id, &messages);
-            ctx.send(Out::Messages { chat_id, messages });
+            load_initial_page(ctx, chat_id, limit.unwrap_or(300), request_id, generation);
         }
-        Command::LoadOlderUntil { chat_id, before_ts, before_id, until_ts } => {
-            let messages = {
-                let db = ctx.db();
-                let count = db.count_between(&chat_id, before_ts, &before_id, until_ts);
-                db.messages_before(&chat_id, before_ts, &before_id, (count + 15).min(5000))
-            };
-            queue_sender_pictures(ctx, &chat_id, &messages);
-            ctx.send(Out::OlderMessages { chat_id, messages, complete: false });
-        }
+        Command::LoadOlderUntil {
+            chat_id,
+            before_ts,
+            before_id,
+            before_from_me,
+            before_participant,
+            until_ts,
+            target_id,
+            target_from_me,
+            target_participant,
+            request_id,
+            generation,
+        } => load_around(
+            ctx,
+            chat_id,
+            before_ts,
+            before_id,
+            before_from_me,
+            before_participant,
+            until_ts,
+            target_id,
+            target_from_me,
+            target_participant,
+            request_id,
+            generation,
+        ),
+        Command::CancelHistory { request_id } => cancel_history(ctx, &request_id),
         Command::MessageInfo { chat_id, message_id } => {
             let receipts = ctx.db().receipts(&chat_id, &message_id);
             ctx.send(Out::MessageInfo { chat_id, message_id, receipts });
@@ -709,8 +913,28 @@ async fn on_command(ctx: &Ctx, client: &Arc<Client>, cmd: Command) {
             });
         }
         Command::LoadOlder { chat_id, .. } if channels::is_channel(&chat_id) => channels::posts(ctx, client, chat_id, true),
-        Command::LoadOlder { chat_id, before_ts, before_id, limit } => {
-            load_older(ctx, client, chat_id, before_ts, before_id, limit.unwrap_or(100)).await;
+        Command::LoadOlder {
+            chat_id,
+            before_ts,
+            before_id,
+            before_from_me,
+            before_participant,
+            limit,
+            request_id,
+            generation,
+        } => {
+            load_older(
+                ctx,
+                Some(client),
+                chat_id,
+                before_ts,
+                before_id,
+                before_from_me,
+                before_participant,
+                limit.unwrap_or(100),
+                request_id,
+                generation,
+            );
         }
         Command::VotePoll { chat_id, message_id, options } => {
             let (ctx, client) = (ctx.clone(), Arc::clone(client));
@@ -804,30 +1028,8 @@ async fn on_command(ctx: &Ctx, client: &Arc<Client>, cmd: Command) {
             info!("downloads: photos {photos:?}, videos {videos:?}, audio {audio:?}, documents {documents:?}, metered {metered}");
         }
         Command::DeleteMedia { chat_id, message_id } => delete_media(&ctx, &chat_id, message_id.as_deref()),
-        Command::BackfillMedia { chat_id, before_id } => {
-            let anchor = {
-                let db = ctx.db();
-                match before_id {
-                    Some(id) => db.message(&chat_id, &id).map(|m| (m.id, m.from_me, m.ts)),
-                    None => db.newest(&chat_id),
-                }
-            };
-            let (Some((id, from_me, ts)), Ok(jid)) = (anchor, chat_id.parse::<Jid>()) else { return };
-            let key = (chat_id.clone(), id.clone());
-            if !ctx.backfill.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone()) {
-                return; // already asked this session
-            }
-            // One request at a time, 1.5 s apart; keep reading commands meanwhile.
-            let (ctx, client) = (ctx.clone(), Arc::clone(client));
-            tokio::spawn(async move {
-                let _turn = ctx.backfill_gate.lock().await;
-                ctx.backfill_sent.lock().unwrap_or_else(|p| p.into_inner()).insert(chat_id.clone(), std::time::Instant::now());
-                if let Err(e) = client.fetch_message_history(&jid, &id, from_me, ts * 1000, 50).await {
-                    warn!("media backfill request failed for {chat_id}: {e}");
-                    ctx.backfill.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
-                }
-                tokio::time::sleep(Duration::from_millis(1500)).await;
-            });
+        Command::BackfillMedia { chat_id, before_id, request_id, generation } => {
+            backfill_media(ctx, Some(client), chat_id, before_id, request_id, generation);
         }
         Command::GroupMembers { chat_id } => {
             let (ctx, client) = (ctx.clone(), Arc::clone(client));
@@ -1274,7 +1476,7 @@ async fn update_blocklist(ctx: &Ctx, client: &Arc<Client>) {
                         Err(e) => warn!("looking up contacts' LIDs failed: {e}"),
                     }
                 }
-                ctx.db().set_flag(&flag);
+                let _ = ctx.db().set_flag(&flag);
                 info!("contact LIDs learned: {learned} of {}", contacts.len());
             }
         }
@@ -1372,7 +1574,7 @@ fn resync_chat_settings_once(ctx: &Ctx, client: &Arc<Client>) {
             let _ = backend.clear_mutation_macs(name.as_str()).await;
             client.process_sync_task(MajorSyncTask::AppStateSync { name, full_sync: true }).await;
         }
-        ctx.db().set_flag(FLAG);
+        let _ = ctx.db().set_flag(FLAG);
         info!("chat settings resynced: {} pinned", ctx.db().pinned_count());
         ctx.chats_dirty.notify_one();
     });
@@ -1556,7 +1758,7 @@ fn resync_stickers_once(ctx: &Ctx, client: &Arc<Client>) {
         // After the chat settings resync, which touches two of these.
         tokio::time::sleep(Duration::from_secs(20)).await;
         resync_sticker_collections(&client).await;
-        ctx.db().set_flag(FLAG);
+        let _ = ctx.db().set_flag(FLAG);
         info!("favourite stickers synced: {}", ctx.db().favorites().len());
         // The same replay is the only way the app-state contacts come back, and it has been seen
         // to start past the beginning of a collection, leaving the first stretch of it unapplied
@@ -1704,6 +1906,10 @@ fn auto_download(ctx: &Ctx, chat_id: &str, message_id: &str) {
 }
 
 fn forget_everything(ctx: &Ctx) {
+    retire_history(ctx, "the WhatsApp session was logged out");
+    // Unlike a connection-scoped retirement, a full account reset also forgets completed media
+    // windows. New work is already being torn down with the logged-out session.
+    ctx.backfill.lock().unwrap_or_else(|p| p.into_inner()).clear();
     ctx.db().clear();
     ctx.db().remove_flag(FIRST_SYNC_FLAG);
     ctx.db().forget_setting_times();
@@ -1716,9 +1922,21 @@ fn forget_everything(ctx: &Ctx) {
     ctx.quit.notify_one();
 }
 
-async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
+async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>, event_generation: u64) {
     match &*event {
         Event::Connected(_) => {
+            if event_generation != client.connection_generation() {
+                return;   // a delayed Connected must not relabel a newer connection
+            }
+            let (ab_count, timeout) = client.history_sync_on_demand_config().await;
+            let _commit = ctx.connection_events.lock().await;
+            if event_generation != client.connection_generation() {
+                return;   // re-check after the await: an older Connected writes nothing
+            }
+            retire_connection_history(ctx, event_generation, false, "a newer connection replaced it");
+            let policy = HistoryPolicy::from_ab(ab_count, timeout);
+            *ctx.history_policy.lock().unwrap_or_else(|p| p.into_inner()) = policy;
+            ctx.send(Out::HistoryConfig { count: policy.count, timeout_ms: policy.timeout_ms() });
             let own = client.persistence_manager().get_device_snapshot();
             ctx.db().set_me([&own.pn, &own.lid].into_iter().flatten().map(|j| j.to_non_ad_string()).collect());
             // A new link (each has its own device number): the one-time jobs below were marked done
@@ -1729,7 +1947,7 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
                 let new_link = !ctx.db().flag(&link);
                 if new_link {
                     ctx.db().reset_flags(FIRST_SYNC_FLAG);
-                    ctx.db().set_flag(&link);
+                    let _ = ctx.db().set_flag(&link);
                     info!("a new link: its one-time syncs run again");
                 }
             }
@@ -1760,13 +1978,20 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
             avatars::queue_stale(ctx);
         }
         Event::PairSuccess(_) => {
-            ctx.db().set_flag(FIRST_SYNC_FLAG);
+            let _ = ctx.db().set_flag(FIRST_SYNC_FLAG);
             *ctx.sync() = FirstSync { active: true, started: Some(std::time::Instant::now()), ..Default::default() };
             ctx.status("syncing", Some("text.linkedLoadingYourChats"), None);
         }
         Event::Disconnected(_) => {
-            ctx.sync().connected = false;
-            ctx.status("connecting", None, None);
+            let _commit = ctx.connection_events.lock().await;
+            retire_connection_history(ctx, event_generation, true, "the connection was lost");
+            if event_generation == client.connection_generation() {
+                let mut sync = ctx.sync();
+                sync.connected = false;
+                sync.banner = false;
+                drop(sync);
+                ctx.status("connecting", None, None);
+            }
         }
         Event::IncomingCall(call) => calls::signal(ctx, client, call).await,
         Event::MissedCall(missed) => calls::missed(ctx, client, &missed.from, &missed.call_id, missed.timestamp.as_secs()).await,
@@ -1831,11 +2056,18 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
             }
             let kind = lazy.sync_type();
             let result = tokio::task::spawn_blocking(move || ingest_history(&lazy, &db)).await;
+            let _commit = ctx.connection_events.lock().await;
+            if event_generation != client.connection_generation() {
+                // The bytes are already decoded into the store, but a stale connection gets no
+                // owned page, media update, progress, banner, or status side effect.
+                return;
+            }
+            let mut decode_error = None;
             match result {
-                Ok(Ok(Ingested { chats, upgraded, calls })) => {
+                Ok(Ok(Ingested { response, upgraded, calls })) => {
                     info!(
                         "history chunk: {} conversations, {} messages gained media details, {} calls listed ({} new) (progress {progress:?}, on-demand {on_demand}, kind {})",
-                        chats.len(),
+                        response.conversations.len(),
                         upgraded.len(),
                         calls.0,
                         calls.1,
@@ -1845,17 +2077,31 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
                         send_message_update(ctx, chat_id, message_id);
                     }
                     if on_demand {
-                        answer_pending_history(ctx, client, &chats, session.as_deref());
+                        answer_history_requests(ctx, Some(client), &response, session.as_deref());
                     } else {
                         avatars::queue_stale(ctx);   // new chats from the sync
                         ctx.calls_dirty.notify_one();   // and its calls
                     }
                 }
-                Ok(Err(e)) => error!("history sync decode failed: {e}"),
-                Err(e) => error!("history sync task failed: {e}"),
+                Ok(Err(e)) => {
+                    error!("history sync decode failed: {e}");
+                    let reason = format!("history decode failed: {e}");
+                    fail_history_session(ctx, Some(client), session.as_deref(), reason.clone());
+                    decode_error = Some(reason);
+                }
+                Err(e) => {
+                    error!("history sync task failed: {e}");
+                    let reason = format!("history decode task failed: {e}");
+                    fail_history_session(ctx, Some(client), session.as_deref(), reason.clone());
+                    decode_error = Some(reason);
+                }
             }
             if !on_demand {
-                history_progress(ctx, kind, progress);
+                if let Some(reason) = decode_error {
+                    history_chunk_failed(ctx, kind, &reason);
+                } else {
+                    history_progress(ctx, kind, progress);
+                }
             }
             ctx.chats_dirty.notify_one();
         }
@@ -2031,8 +2277,22 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
         }
         Event::ClientOutdated(_) => ctx.status("error", Some("text.clientVersionOutdated"), None),
         Event::TemporaryBan(ban) => ctx.status("error", Some("text.temporarilyBanned"), Some(format!("{ban:?}"))),
-        Event::ConnectFailure(fail) => ctx.status("error", Some("text.connectionFailed"), Some(format!("{fail:?}"))),
-        Event::StreamReplaced(_) => ctx.status("error", Some("text.loggedInSomewhereElse"), None),
+        Event::ConnectFailure(fail) => {
+            let _commit = ctx.connection_events.lock().await;
+            retire_connection_history(ctx, event_generation, true, "the connection attempt failed");
+            if event_generation == client.connection_generation() {
+                ctx.sync().banner = false;
+                ctx.status("error", Some("text.connectionFailed"), Some(format!("{fail:?}")));
+            }
+        }
+        Event::StreamReplaced(_) => {
+            let _commit = ctx.connection_events.lock().await;
+            retire_connection_history(ctx, event_generation, true, "the session was replaced by another connection");
+            if event_generation == client.connection_generation() {
+                ctx.sync().banner = false;
+                ctx.status("error", Some("text.loggedInSomewhereElse"), None);
+            }
+        }
         _ => {}
     }
 }
@@ -2240,163 +2500,1218 @@ fn queue_sender_pictures(ctx: &Ctx, chat_id: &str, messages: &[crate::protocol::
     avatars::queue_senders(ctx, chat_id, messages.iter().filter(|m| !m.from_me).map(|m| m.sender.clone()));
 }
 
-/// Serves older messages from the store, or asks the phone for them when the
-/// store has nothing older (the reply arrives later as an ON_DEMAND history sync).
-async fn load_older(ctx: &Ctx, client: &Arc<Client>, chat_id: String, before_ts: i64, before_id: String, limit: u32) {
-    let local = ctx.db().messages_before(&chat_id, before_ts, &before_id, limit);
-    if !local.is_empty() {
-        queue_sender_pictures(ctx, &chat_id, &local);
-        ctx.send(Out::OlderMessages { chat_id, messages: local, complete: false });
-        return;
+/// A request id is generated by the view before it sends a command. The fallback is only for
+/// callers outside the Windows view (tests and diagnostics); it has the same 32-hex shape.
+fn request_id_or_new(request_id: String) -> String {
+    if !request_id.is_empty() {
+        return request_id;
     }
+    format!("{:08x}{:08x}{:08x}{:08x}", rand_u32(), rand_u32(), rand_u32(), rand_u32())
+}
 
-    // History is still arriving by itself: the phone isn't asked for this chat's on top of it
-    // (the app asks again shortly, and by then it's usually here).
-    if ctx.sync().last_chunk.is_some_and(|t| t.elapsed() < Duration::from_secs(20)) {
-        ctx.send(Out::OlderMessages { chat_id, messages: Vec::new(), complete: false });
-        return;
+/// The address family a request was made under. An alias learned later must not make an old
+/// response, or an old end-of-history mark, valid for a new view.
+fn address_generation(db: &Store, chat_id: &str) -> String {
+    let canonical = db.canonical(chat_id);
+    let mut addresses = db.chat_jids(&canonical);
+    addresses.push(canonical.clone());
+    addresses.sort();
+    addresses.dedup();
+    format!("{canonical}|{}", addresses.join(","))
+}
+
+fn anchor_from_stored(chat_id: &str, message: &StoredMessage) -> HistoryAnchor {
+    HistoryAnchor {
+        remote_jid: chat_id.to_string(),
+        from_me: message.from_me,
+        id: message.id.clone(),
+        participant: if chat_id.ends_with("@g.us") && !message.from_me { message.sender.clone() } else { String::new() },
+        ts: message.ts,
     }
+}
 
-    // The phone already said this is where the chat begins.
-    let oldest = ctx.db().oldest(&chat_id);
-    let start_known = ctx.db().flag(&start_flag(&chat_id, oldest.as_ref().map_or("", |o| o.0.as_str())));
-    let (Some((oldest_id, from_me, ts)), Ok(jid), false) = (oldest, chat_id.parse::<Jid>(), start_known) else {
-        ctx.send(Out::OlderMessages { chat_id, messages: Vec::new(), complete: true });
-        return;
+/// Build the complete anchor from the stored row the view named and compare every supplied key
+/// field. Substituting caller metadata for a missing row or collapsing JID namespaces is forbidden.
+fn command_anchor(
+    db: &Store,
+    chat_id: &str,
+    id: &str,
+    ts: i64,
+    from_me: Option<bool>,
+    participant: Option<&str>,
+) -> Option<HistoryAnchor> {
+    if id.is_empty() {
+        return None;
+    }
+    let Some(message) = db.message(chat_id, id) else {
+        return None;
     };
-    // The chat begins with a notice written here (a group you just made): that's its start,
-    // and the phone couldn't answer for a message it has never seen.
-    if oldest_id.starts_with("notice-") {
-        ctx.send(Out::OlderMessages { chat_id, messages: Vec::new(), complete: true });
-        return;
+    if ts != message.ts || from_me.is_some_and(|value| value != message.from_me) {
+        return None;
     }
+    if chat_id.ends_with("@g.us") && !message.from_me && !id.starts_with("notice-") {
+        let participant = participant.filter(|value| !value.is_empty())?;
+        if db.canonical(participant) != db.canonical(&message.sender) {
+            return None;
+        }
+    }
+    Some(anchor_from_stored(chat_id, &message))
+}
 
-    let pending = Pending { ts, id: oldest_id.clone(), request: None, other_tried: false };
-    ctx.pending_history.lock().unwrap_or_else(|p| p.into_inner()).insert(chat_id.clone(), pending);
-    match client.fetch_message_history(&jid, &oldest_id, from_me, ts * 1000, 50).await {
-        Ok(request) => {
-            info!("older messages for {chat_id}: asked the phone (request {request}, before a message of {ts})");
-            if let Some(p) = ctx.pending_history.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&chat_id) {
-                p.request = Some(request);
-            }
-            // A phone that never answers (offline, or it doesn't know the message) mustn't
-            // leave "Loading older messages…" up for good: after 25 s the wait is over.
-            let (ctx, waiting, asked_for) = (ctx.clone(), chat_id.clone(), oldest_id.clone());
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(25)).await;
-                let still = {
-                    let mut pending = ctx.pending_history.lock().unwrap_or_else(|p| p.into_inner());
-                    let same = pending.get(&waiting).is_some_and(|p| p.id == asked_for);
-                    if same {
-                        pending.remove(&waiting);
-                    }
-                    same
-                };
-                if still {
-                    warn!("older messages for {waiting}: the phone didn't answer in 25 s");
-                    ctx.send(Out::OlderMessages { chat_id: waiting, messages: Vec::new(), complete: false });
-                }
-            });
-        }
-        Err(e) => {
-            warn!("on-demand history request failed for {chat_id}: {e}");
-            ctx.pending_history.lock().unwrap_or_else(|p| p.into_inner()).remove(&chat_id);
-            // Not `complete`: the phone may just be offline; the UI can retry later.
-            ctx.send(Out::OlderMessages { chat_id, messages: Vec::new(), complete: false });
-        }
+fn same_anchor(db: &Store, left: &HistoryAnchor, right: &HistoryAnchor) -> bool {
+    left.id == right.id
+        && left.from_me == right.from_me
+        && left.ts == right.ts
+        && db.canonical(&left.remote_jid) == db.canonical(&right.remote_jid)
+        && db.canonical(&left.participant) == db.canonical(&right.participant)
+}
+
+fn local_pending(
+    ctx: &Ctx,
+    chat_id: String,
+    request_id: String,
+    generation: u64,
+    kind: HistoryKind,
+    anchor: HistoryAnchor,
+    count: u32,
+) -> Pending {
+    let address_generation = address_generation(&ctx.db(), &chat_id);
+    Pending {
+        request_id,
+        session_id: None,
+        chat_id: chat_id.clone(),
+        address_generation,
+        generation,
+        connection_generation: 0,
+        anchor,
+        request_address: chat_id,
+        count,
+        timeout: Duration::from_secs(10),
+        kind,
+        insertion: kind.insertion(),
+        view: match kind {
+            HistoryKind::MediaBackfill => "media",
+            HistoryKind::GroupBundle => "group",
+            _ => "conversation",
+        },
+        state: "pending",
+        other_tried: false,
+        dedup_key: None,
     }
 }
 
-/// Set once the phone has nothing older than this message: the chat starts here.
-/// (`history_start:` flags were set after asking under one address only; they're not read any more.)
-fn start_flag(chat_id: &str, oldest_id: &str) -> String {
-    format!("history_begins:{chat_id}:{oldest_id}")
+fn emit_history_page(
+    ctx: &Ctx,
+    pending: &Pending,
+    messages: Vec<crate::protocol::MessageDto>,
+    complete: bool,
+    target_found: bool,
+    state: &'static str,
+    reason: Option<String>,
+) {
+    ctx.send(Out::HistoryPage {
+        chat_id: pending.chat_id.clone(),
+        request_id: pending.request_id.clone(),
+        generation: pending.generation,
+        kind: pending.kind.as_str(),
+        insertion: pending.insertion.as_str(),
+        view: pending.view,
+        messages,
+        complete,
+        target_found,
+        state,
+        reason,
+    });
 }
 
-/// The phone keeps a 1:1 chat under the person's number or their LID, and answers a request
-/// made under the other with nothing. Before taking "nothing older" as the chat's start, the
-/// same request goes out once more under the chat's other address. True when it was sent.
-fn ask_under_other_address(ctx: &Ctx, client: &Arc<Client>, chat_id: &str, p: &Pending) -> bool {
-    if p.other_tried {
+fn failed_history_page(
+    ctx: &Ctx,
+    chat_id: String,
+    request_id: String,
+    generation: u64,
+    kind: HistoryKind,
+    reason: String,
+) {
+    let pending = local_pending(
+        ctx,
+        chat_id.clone(),
+        request_id,
+        generation,
+        kind,
+        HistoryAnchor::empty(&chat_id),
+        0,
+    );
+    finish_local(ctx, pending, Vec::new(), false, false, "failed", Some(reason));
+}
+
+fn register_pending(ctx: &Ctx, pending: Pending) -> bool {
+    let mut registry = ctx.history();
+    if registry.pending.contains_key(&pending.request_id) {
+        // The same id names the same logical request. Attach idempotently and let the original
+        // owner produce the only outcome; emitting failure here would complete the UI's owner.
+        warn!("history request {} was already active; the duplicate attached to its owner", pending.request_id);
         return false;
     }
-    let (other, from_me) = {
-        let db = ctx.db();
-        (db.other_address(chat_id), db.message(chat_id, &p.id).map(|m| m.from_me))
-    };
-    let (Some(other), Some(from_me)) = (other, from_me) else { return false };
-    let Ok(jid) = other.parse::<Jid>() else { return false };
-    if let Some(waiting) = ctx.pending_history.lock().unwrap_or_else(|p| p.into_inner()).get_mut(chat_id) {
-        waiting.other_tried = true;
-        waiting.request = None;
+    let duplicate_session = pending.session_id.is_some()
+        && registry.pending.values().any(|current| current.session_id == pending.session_id);
+    if registry.finished.contains(&pending.request_id) || duplicate_session {
+        let pending = pending.clone();
+        drop(registry);
+        warn!("history request {} was finished or reused an active phone session; the duplicate was rejected", pending.request_id);
+        emit_history_page(
+            ctx,
+            &pending,
+            Vec::new(),
+            false,
+            false,
+            "failed",
+            Some("the history request id is finished or its phone session is owned by another request; retry with a fresh id".into()),
+        );
+        return false;
     }
-    let (ctx, client, chat_id, p) = (ctx.clone(), Arc::clone(client), chat_id.to_string(), p.clone());
-    tokio::spawn(async move {
-        match client.fetch_message_history(&jid, &p.id, from_me, p.ts * 1000, 50).await {
-            Ok(request) => {
-                info!("older messages for {chat_id}: nothing under that address; asked under its other one (request {request})");
-                if let Some(waiting) = ctx.pending_history.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&chat_id) {
-                    waiting.request = Some(request);
-                }
-            }
-            Err(e) => {
-                warn!("on-demand history request (other address) failed for {chat_id}: {e}");
-                ctx.pending_history.lock().unwrap_or_else(|p| p.into_inner()).remove(&chat_id);
-                ctx.send(Out::OlderMessages { chat_id, messages: Vec::new(), complete: false });
-            }
-        }
-    });
+    registry.pending.insert(pending.request_id.clone(), pending);
     true
 }
 
-/// An ON_DEMAND chunk arrived: hand each waiting chat whatever is now older than its anchor.
-///
-/// The answer to a "load older" request carries that request's id; nothing older in it
-/// means the chat starts there (remembered, so it isn't asked again). A chunk without a
-/// matching id may answer a media backfill for the same chat instead, so it only passes on
-/// what it brought.
-fn answer_pending_history(ctx: &Ctx, client: &Arc<Client>, chats_in_chunk: &HashMap<String, usize>, session: Option<&str>) {
-    let waiting: Vec<(String, Pending, bool)> = {
-        let pending = ctx.pending_history.lock().unwrap_or_else(|p| p.into_inner());
-        pending
-            .iter()
-            .filter_map(|(chat, p)| {
-                let answers = session.is_some() && p.request.as_deref() == session;
-                (answers || chats_in_chunk.contains_key(chat)).then(|| (chat.clone(), p.clone(), answers))
-            })
-            .collect()
-    };
-    for (chat_id, p, answers) in waiting {
-        let messages = ctx.db().messages_before(&chat_id, p.ts, &p.id, 200);
-        let refilling = ctx.backfill_sent.lock().unwrap_or_else(|p| p.into_inner()).get(&chat_id).is_some_and(|t| t.elapsed() < Duration::from_secs(20));
-        let complete = messages.is_empty() && (answers || chats_in_chunk.get(&chat_id) == Some(&0) || !refilling);
-        info!(
-            "older messages for {chat_id}: {} found ({:?} in the chunk), request {:?}, answers it: {answers}, refill in flight: {refilling} -> complete: {complete}",
-            messages.len(),
-            chats_in_chunk.get(&chat_id),
-            p.request
+/// Atomically take the one owner allowed to produce a terminal outcome. The connection check is
+/// inside the same critical section as removal: a generation bump before the check retires the
+/// owner, while a bump after it loses to an already-claimed response. The tombstone is written in
+/// that same section, so a duplicate command cannot slip between removal and emission.
+fn take_pending(
+    ctx: &Ctx,
+    client: Option<&Client>,
+    request_id: &str,
+    expected_session: Option<&str>,
+) -> Option<Pending> {
+    let mut registry = ctx.history();
+    let matches = registry.pending.get(request_id).is_some_and(|pending| match expected_session {
+        Some(session) => pending.session_id.as_deref() == Some(session),
+        None => pending.session_id.is_none(),
+    });
+    if !matches {
+        return None;
+    }
+    let pending = registry.pending.remove(request_id)?;
+    let stale = pending.connection_generation != 0
+        && client.is_none_or(|client| client.connection_generation() != pending.connection_generation);
+    registry.finish(request_id.to_string());
+    drop(registry);
+    if stale {
+        finish_taken(
+            ctx,
+            &pending,
+            Vec::new(),
+            false,
+            false,
+            "retired",
+            Some("the connection generation changed before the outcome claimed the request".into()),
         );
-        if messages.is_empty() && !complete {
-            continue;
-        }
-        if complete && answers && ask_under_other_address(ctx, client, &chat_id, &p) {
-            continue;
-        }
-        if complete {
-            ctx.db().set_flag(&start_flag(&chat_id, &p.id));
-        }
-        ctx.pending_history.lock().unwrap_or_else(|p| p.into_inner()).remove(&chat_id);
-        ctx.send(Out::OlderMessages { chat_id, messages, complete });
+        return None;
+    }
+    Some(pending)
+}
+
+fn release_backfill(ctx: &Ctx, key: &(String, String), request_id: &str) {
+    let mut backfill = ctx.backfill.lock().unwrap_or_else(|p| p.into_inner());
+    if backfill.get(key).is_some_and(|owner| owner == request_id) {
+        backfill.remove(key);
     }
 }
 
+/// Emit for an owner already taken by `take_pending`. No ownership check belongs here: the caller
+/// may perform the outcome's side effects after winning the take and before this emission.
+fn finish_taken(
+    ctx: &Ctx,
+    pending: &Pending,
+    messages: Vec<crate::protocol::MessageDto>,
+    complete: bool,
+    target_found: bool,
+    state: &'static str,
+    reason: Option<String>,
+) {
+    if let Some(key) = &pending.dedup_key
+        && state != "succeeded"
+    {
+        release_backfill(ctx, key, &pending.request_id);
+    }
+    emit_history_page(ctx, pending, messages, complete, target_found, state, reason);
+}
+
+/// Remove and finish exactly one owned request. A timer or a late response carrying an older
+/// session cannot finish the alternate-address retry that replaced it.
+fn finish_pending(
+    ctx: &Ctx,
+    client: Option<&Client>,
+    request_id: &str,
+    expected_session: Option<&str>,
+    messages: Vec<crate::protocol::MessageDto>,
+    complete: bool,
+    target_found: bool,
+    state: &'static str,
+    reason: Option<String>,
+) -> bool {
+    let Some(pending) = take_pending(ctx, client, request_id, expected_session) else { return false };
+    finish_taken(ctx, &pending, messages, complete, target_found, state, reason);
+    true
+}
+
+fn finish_local(
+    ctx: &Ctx,
+    pending: Pending,
+    messages: Vec<crate::protocol::MessageDto>,
+    complete: bool,
+    target_found: bool,
+    state: &'static str,
+    reason: Option<String>,
+) -> bool {
+    if !register_pending(ctx, pending.clone()) {
+        return false;
+    }
+    finish_pending(ctx, None, &pending.request_id, None, messages, complete, target_found, state, reason)
+}
+
+fn spawn_history_watchdog(ctx: &Ctx, client: Option<&Arc<Client>>, pending: &Pending) {
+    let Some(session_id) = pending.session_id.clone() else { return };
+    let (ctx, client, request_id, timeout) = (ctx.clone(), client.cloned(), pending.request_id.clone(), pending.timeout);
+    tokio::spawn(async move {
+        tokio::time::sleep(timeout).await;
+        if finish_pending(
+            &ctx,
+            client.as_deref(),
+            &request_id,
+            Some(&session_id),
+            Vec::new(),
+            false,
+            false,
+            "timedOut",
+            Some(format!("the phone did not answer within {} ms", timeout.as_millis())),
+        ) {
+            warn!("history request {request_id} timed out after {} ms", timeout.as_millis());
+        }
+    });
+}
+
+fn pending_is_current(ctx: &Ctx, client: &Client, pending: &Pending) -> bool {
+    let registry = ctx.history();
+    registry.pending.get(&pending.request_id).is_some_and(|current| {
+        current.session_id == pending.session_id
+            && (current.connection_generation == 0 || client.connection_generation() == current.connection_generation)
+    })
+}
+
+/// Send an already-registered request. Registration happens before this function's first await,
+/// so even an answer that arrives while the send is in flight has an owner. The send future is
+/// bounded and detached from the command loop; timeout drops it instead of leaving a send stuck.
+async fn send_owned_history(ctx: &Ctx, client: &Arc<Client>, pending: Pending) {
+    let Some(session_id) = pending.session_id.clone() else {
+        finish_pending(ctx, Some(client.as_ref()), &pending.request_id, None, Vec::new(), false, false, "failed", Some("no phone session was assigned".into()));
+        return;
+    };
+    if !pending_is_current(ctx, client, &pending) {
+        finish_pending(
+            ctx,
+            Some(client.as_ref()),
+            &pending.request_id,
+            Some(&session_id),
+            Vec::new(),
+            false,
+            false,
+            "retired",
+            Some("the owner or connection generation changed before the send started".into()),
+        );
+        return;
+    }
+    let Ok(jid) = pending.request_address.parse::<Jid>() else {
+        finish_pending(ctx, Some(client.as_ref()), &pending.request_id, Some(&session_id), Vec::new(), false, false, "failed", Some("invalid chat address".into()));
+        return;
+    };
+    let Ok(message_id) = whatsapp_rust::MessageId::new(session_id.as_str()) else {
+        finish_pending(ctx, Some(client.as_ref()), &pending.request_id, Some(&session_id), Vec::new(), false, false, "failed", Some("invalid history session id".into()));
+        return;
+    };
+    let result = tokio::time::timeout(
+        pending.timeout,
+        client.fetch_message_history_with_id_and_timeout(
+            &jid,
+            &pending.anchor.id,
+            pending.anchor.from_me,
+            pending.anchor.ts.saturating_mul(1000),
+            pending.count.min(i32::MAX as u32) as i32,
+            &message_id,
+            pending.timeout,
+        ),
+    )
+    .await;
+    match result {
+        Ok(Ok(())) => info!(
+            "history request {} for {}: sent session {} at {} (count {}, kind {})",
+            pending.request_id,
+            pending.chat_id,
+            session_id,
+            pending.anchor.id,
+            pending.count,
+            pending.kind.as_str()
+        ),
+        Ok(Err(error)) => {
+            warn!("history request {} for {} failed: {error}", pending.request_id, pending.chat_id);
+            let state = if client.connection_generation() == pending.connection_generation { "failed" } else { "retired" };
+            finish_pending(
+                ctx,
+                Some(client.as_ref()),
+                &pending.request_id,
+                Some(&session_id),
+                Vec::new(),
+                false,
+                false,
+                state,
+                Some(error.to_string()),
+            );
+        }
+        Err(_) => {
+            finish_pending(
+                ctx,
+                Some(client.as_ref()),
+                &pending.request_id,
+                Some(&session_id),
+                Vec::new(),
+                false,
+                false,
+                "timedOut",
+                Some(format!("the phone send did not finish within {} ms", pending.timeout.as_millis())),
+            );
+        }
+    }
+}
+
+/// The first page is a local snapshot owned by the view that asked for it. It never uses the
+/// unowned `messages` event, which remains for channel snapshots and explicit chat clearing.
+fn load_initial_page(ctx: &Ctx, chat_id: String, limit: u32, request_id: String, generation: u64) {
+    let request_id = request_id_or_new(request_id);
+    let chat_id = ctx.db().canonical(&chat_id);
+    let messages = ctx.db().messages(&chat_id, limit);
+    let pending = local_pending(
+        ctx,
+        chat_id.clone(),
+        request_id,
+        generation,
+        HistoryKind::InitialPage,
+        HistoryAnchor::empty(&chat_id),
+        limit,
+    );
+    queue_sender_pictures(ctx, &chat_id, &messages);
+    let state = if messages.is_empty() { "empty" } else { "succeeded" };
+    finish_local(ctx, pending, messages, false, false, state, None);
+}
+
+/// Reveal is intentionally a local, owned around-window in this slice. Web's around collection
+/// uses a different getContext path; turning an empty reveal into an ODHS scroll-back would
+/// request the wrong thing. Reading on both sides of the target also covers a hole inside the
+/// visible time span, which prepending rows older than the current oldest row cannot fix.
+#[allow(clippy::too_many_arguments)]
+fn load_around(
+    ctx: &Ctx,
+    chat_id: String,
+    before_ts: i64,
+    before_id: String,
+    before_from_me: Option<bool>,
+    before_participant: Option<String>,
+    until_ts: i64,
+    target_id: String,
+    target_from_me: Option<bool>,
+    target_participant: Option<String>,
+    request_id: String,
+    generation: u64,
+) {
+    const RADIUS: u32 = 40;
+    let request_id = request_id_or_new(request_id);
+    let chat_id = ctx.db().canonical(&chat_id);
+    let (before, target) = {
+        let db = ctx.db();
+        (
+            command_anchor(&db, &chat_id, &before_id, before_ts, before_from_me, before_participant.as_deref()),
+            command_anchor(&db, &chat_id, &target_id, until_ts, target_from_me, target_participant.as_deref()),
+        )
+    };
+    let (Some(before), Some(target)) = (before, target) else {
+        failed_history_page(
+            ctx,
+            chat_id,
+            request_id,
+            generation,
+            HistoryKind::Around,
+            "the reveal anchor or target is missing its full message key".into(),
+        );
+        return;
+    };
+    let (messages, target_found) = {
+        let db = ctx.db();
+        if let Some(stored) = db.message(&chat_id, &target.id) {
+            let older = db.messages_before(&chat_id, target.ts, &target.id, RADIUS);
+            let newer = db.messages_after(&chat_id, target.ts, &target.id, RADIUS);
+            let mut messages = older;
+            messages.push(db.to_dto(&chat_id, stored));
+            messages.extend(newer);
+            (messages, true)
+        } else {
+            (Vec::new(), false)
+        }
+    };
+    let count = messages.len() as u32;
+    let pending = local_pending(
+        ctx,
+        chat_id.clone(),
+        request_id,
+        generation,
+        HistoryKind::Around,
+        before,
+        count,
+    );
+    queue_sender_pictures(ctx, &chat_id, &messages);
+    let state = if target_found { "succeeded" } else { "empty" };
+    finish_local(
+        ctx,
+        pending,
+        messages,
+        false,
+        target_found,
+        state,
+        (!target_found).then(|| "the target is not in this PC's local history".into()),
+    );
+}
+
+/// Serve older messages from the store, or ask the phone at the exact anchor supplied by the
+/// view. The response is correlated by request id, current phone session, chat/address generation
+/// and the full local anchor; same-chat presence alone is never enough.
+#[allow(clippy::too_many_arguments)]
+fn load_older(
+    ctx: &Ctx,
+    client: Option<&Arc<Client>>,
+    chat_id: String,
+    before_ts: i64,
+    before_id: String,
+    before_from_me: Option<bool>,
+    before_participant: Option<String>,
+    limit: u32,
+    request_id: String,
+    generation: u64,
+) {
+    let request_id = request_id_or_new(request_id);
+    let chat_id = ctx.db().canonical(&chat_id);
+    let anchor = command_anchor(
+        &ctx.db(),
+        &chat_id,
+        &before_id,
+        before_ts,
+        before_from_me,
+        before_participant.as_deref(),
+    );
+    let Some(anchor) = anchor else {
+        failed_history_page(
+            ctx,
+            chat_id,
+            request_id,
+            generation,
+            HistoryKind::ScrollBack,
+            "the scroll anchor is missing its full message key".into(),
+        );
+        return;
+    };
+    if anchor.id.starts_with("notice-") {
+        failed_history_page(
+            ctx,
+            chat_id,
+            request_id,
+            generation,
+            HistoryKind::ScrollBack,
+            "a local notice is not a phone history anchor; ask from the oldest real message".into(),
+        );
+        return;
+    }
+
+    let local = ctx.db().messages_before(&chat_id, anchor.ts, &anchor.id, limit);
+    if !local.is_empty() {
+        let pending = local_pending(
+            ctx,
+            chat_id.clone(),
+            request_id,
+            generation,
+            HistoryKind::ScrollBack,
+            anchor,
+            limit,
+        );
+        queue_sender_pictures(ctx, &chat_id, &local);
+        finish_local(ctx, pending, local, false, false, "succeeded", None);
+        return;
+    }
+
+    let generation_fingerprint = address_generation(&ctx.db(), &chat_id);
+    if ctx.db().flag(&start_flag(&chat_id, &generation_fingerprint, &anchor)) {
+        let pending = local_pending(
+            ctx,
+            chat_id.clone(),
+            request_id,
+            generation,
+            HistoryKind::ScrollBack,
+            anchor,
+            limit,
+        );
+        finish_local(ctx, pending, Vec::new(), true, false, "empty", None);
+        return;
+    }
+    // A full sync already in flight may bring the page without another phone request. This is an
+    // explicit retryable outcome, not an empty page that completes somebody else's request.
+    if ctx.sync().last_chunk.is_some_and(|t| t.elapsed() < Duration::from_secs(20)) {
+        failed_history_page(
+            ctx,
+            chat_id,
+            request_id,
+            generation,
+            HistoryKind::ScrollBack,
+            "a full history sync is already arriving; retry after it settles".into(),
+        );
+        return;
+    }
+
+    let Some(client) = client else {
+        failed_history_page(ctx, chat_id, request_id, generation, HistoryKind::ScrollBack, "no connected client is available for the phone request".into());
+        return;
+    };
+    let Ok(jid) = chat_id.parse::<Jid>() else {
+        failed_history_page(ctx, chat_id, request_id, generation, HistoryKind::ScrollBack, "invalid chat address".into());
+        return;
+    };
+    let policy = ctx.history_policy();
+    let pending = Pending {
+        session_id: Some(request_id.clone()),
+        request_id,
+        chat_id: chat_id.clone(),
+        address_generation: generation_fingerprint,
+        generation,
+        connection_generation: client.connection_generation(),
+        anchor,
+        request_address: jid.to_non_ad_string(),
+        count: policy.count,
+        timeout: policy.timeout,
+        kind: HistoryKind::ScrollBack,
+        insertion: Insertion::Prepend,
+        view: "conversation",
+        state: "pending",
+        other_tried: false,
+        dedup_key: None,
+    };
+    // The view's request id is the first phone session id, so logs can trace one owner end to end.
+    if !register_pending(ctx, pending.clone()) {
+        return;
+    }
+    spawn_history_watchdog(ctx, Some(client), &pending);
+    let (ctx, client) = (ctx.clone(), Arc::clone(client));
+    tokio::spawn(async move { send_owned_history(&ctx, &client, pending).await });
+}
+
+/// Media details are filled in place. The request still has an owner and a terminal state, but
+/// its insertion is storeOnly: it cannot prepend, replace, reveal, or move a conversation view.
+fn backfill_media(
+    ctx: &Ctx,
+    client: Option<&Arc<Client>>,
+    chat_id: String,
+    before_id: Option<String>,
+    request_id: String,
+    generation: u64,
+) {
+    let request_id = request_id_or_new(request_id);
+    let chat_id = ctx.db().canonical(&chat_id);
+    let anchor = {
+        let db = ctx.db();
+        let id = before_id.or_else(|| db.newest(&chat_id).map(|newest| newest.0));
+        id.and_then(|id| db.message(&chat_id, &id).map(|message| anchor_from_stored(&chat_id, &message)))
+    };
+    let Some(anchor) = anchor else {
+        failed_history_page(ctx, chat_id, request_id, generation, HistoryKind::MediaBackfill, "no full media anchor is stored".into());
+        return;
+    };
+    if anchor.id.starts_with("notice-") {
+        failed_history_page(ctx, chat_id, request_id, generation, HistoryKind::MediaBackfill, "a local notice is not a media history anchor".into());
+        return;
+    }
+    let key = (chat_id.clone(), anchor.id.clone());
+    let already_owned = {
+        let mut backfill = ctx.backfill.lock().unwrap_or_else(|p| p.into_inner());
+        if backfill.contains_key(&key) {
+            true
+        } else {
+            backfill.insert(key.clone(), request_id.clone());
+            false
+        }
+    };
+    if already_owned {
+        let pending = local_pending(ctx, chat_id, request_id, generation, HistoryKind::MediaBackfill, anchor, 0);
+        finish_local(ctx, pending, Vec::new(), false, false, "empty", Some("this media window is already owned by another request".into()));
+        return;
+    }
+    let Some(client) = client else {
+        release_backfill(ctx, &key, &request_id);
+        failed_history_page(ctx, chat_id, request_id, generation, HistoryKind::MediaBackfill, "no connected client is available for media backfill".into());
+        return;
+    };
+    let Ok(jid) = chat_id.parse::<Jid>() else {
+        release_backfill(ctx, &key, &request_id);
+        failed_history_page(ctx, chat_id, request_id, generation, HistoryKind::MediaBackfill, "invalid chat address".into());
+        return;
+    };
+    let policy = ctx.history_policy();
+    let pending = Pending {
+        request_id: request_id.clone(),
+        session_id: Some(request_id),
+        chat_id: chat_id.clone(),
+        address_generation: address_generation(&ctx.db(), &chat_id),
+        generation,
+        connection_generation: client.connection_generation(),
+        anchor,
+        request_address: jid.to_non_ad_string(),
+        count: policy.count,
+        timeout: policy.timeout,
+        kind: HistoryKind::MediaBackfill,
+        insertion: Insertion::StoreOnly,
+        view: "media",
+        state: "pending",
+        other_tried: false,
+        dedup_key: Some(key),
+    };
+    if !register_pending(ctx, pending.clone()) {
+        if let Some(key) = &pending.dedup_key {
+            release_backfill(ctx, key, &pending.request_id);
+        }
+        return;
+    }
+    spawn_history_watchdog(ctx, Some(client), &pending);
+    let (ctx, client) = (ctx.clone(), Arc::clone(client));
+    tokio::spawn(async move {
+        // One media request at a time, 1.5 s apart; the command loop remains responsive.
+        let _turn = ctx.backfill_gate.lock().await;
+        send_owned_history(&ctx, &client, pending).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    });
+}
+
+/// Set once the phone has nothing older than this message: the chat starts here. Hash the complete
+/// anchor and address generation so equal ids with different senders, participants or timestamps
+/// cannot share a marker, and an alias flip cannot reuse an earlier chat's marker.
+fn start_flag(chat_id: &str, generation: &str, anchor: &HistoryAnchor) -> String {
+    let mut hash = Sha256::new();
+    for part in [chat_id, generation, &anchor.remote_jid, &anchor.id, &anchor.participant] {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part.as_bytes());
+    }
+    hash.update([anchor.from_me as u8]);
+    hash.update(anchor.ts.to_le_bytes());
+    let digest = hash.finalize();
+    let hex = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    format!("history_begins:{hex}")
+}
+
+/// Trust boundary: the app issued a unique vendor session id for an exact wire anchor and the
+/// phone echoes that id, but vendor completion matches only connection scope and request id — not
+/// chat, cursor, count, timestamp, or a second full anchor. Here we independently validate the
+/// stored local key, canonical chat, and every response key's range/conflict before accepting it.
+fn response_anchor_valid(
+    db: &Store,
+    pending: &Pending,
+    anchors: &HashMap<String, Vec<HistoryAnchor>>,
+) -> bool {
+    let Some(stored) = db.message(&pending.chat_id, &pending.anchor.id) else { return false };
+    if !same_anchor(db, &pending.anchor, &anchor_from_stored(&pending.chat_id, &stored)) {
+        return false;
+    }
+    let Some(anchor_order) = db.message_order(&pending.chat_id, &pending.anchor.id) else { return false };
+    if anchors.keys().any(|chat| db.canonical(chat) != db.canonical(&pending.chat_id)) {
+        return false;
+    }
+    let Some(rows) = anchors.get(&pending.chat_id).filter(|rows| !rows.is_empty()) else { return false };
+    rows.iter().all(|row| {
+        if row.id.is_empty()
+            || row.ts <= 0
+            || db.canonical(&row.remote_jid) != db.canonical(&pending.chat_id)
+            || (pending.chat_id.ends_with("@g.us") && !row.from_me && row.participant.is_empty())
+        {
+            return false;
+        }
+        let Some(stored) = db.message(&pending.chat_id, &row.id) else { return false };
+        if !same_anchor(db, row, &anchor_from_stored(&pending.chat_id, &stored)) {
+            return false;
+        }
+        let Some(order) = db.message_order(&pending.chat_id, &row.id) else { return false };
+        if row.id == pending.anchor.id {
+            same_anchor(db, row, &pending.anchor) && order == anchor_order
+        } else {
+            // The page query uses (ts, rowid), not timestamp alone. A same-second row is accepted
+            // only when its stored position proves it is older than the requested anchor.
+            order < anchor_order
+        }
+    })
+}
+
+fn begin_alternate_retry(
+    ctx: &Ctx,
+    client: Option<&Client>,
+    pending: &Pending,
+    other: String,
+    fresh_session: String,
+) -> Option<Pending> {
+    let previous_session = pending.session_id.clone()?;
+    let mut registry = ctx.history();
+    let stale = {
+        let current = registry.pending.get(&pending.request_id)?;
+        if current.session_id.as_deref() != Some(previous_session.as_str()) {
+            return None;
+        }
+        current.connection_generation != 0
+            && client.is_none_or(|client| client.connection_generation() != current.connection_generation)
+    };
+    if stale {
+        let pending = registry.pending.remove(&pending.request_id)?;
+        registry.finish(pending.request_id.clone());
+        drop(registry);
+        finish_taken(
+            ctx,
+            &pending,
+            Vec::new(),
+            false,
+            false,
+            "retired",
+            Some("the connection generation changed before the alternate retry started".into()),
+        );
+        return None;
+    }
+    let current = registry.pending.get_mut(&pending.request_id)?;
+    current.session_id = Some(fresh_session);
+    current.request_address = other;
+    current.state = "retrying";
+    current.other_tried = true;
+    let updated = current.clone();
+    // The transition and its only retrying event are atomic with respect to cancellation,
+    // retirement, the old watchdog, and a second response trying to claim the same owner.
+    emit_history_page(
+        ctx,
+        &updated,
+        Vec::new(),
+        false,
+        false,
+        "retrying",
+        Some("the first chat address had no older messages; trying its alias".into()),
+    );
+    Some(updated)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AlternateRetry {
+    Started,
+    /// No other known address remains, so an anchor-proven answer can be authoritative.
+    NoAlternate,
+    /// An alias is known but cannot be requested; that is not evidence that history ends.
+    Unavailable,
+    /// Cancellation, retirement, a watchdog, or another response won the ownership race.
+    Lost,
+}
+
+/// Retry an empty answer once under the chat's other address. The view request id stays stable,
+/// but the phone session id is fresh, so the old answer and old watchdog become harmless late
+/// events rather than completing the retry.
+fn ask_under_other_address(ctx: &Ctx, db: &Store, client: &Arc<Client>, pending: &Pending) -> AlternateRetry {
+    if pending.other_tried || !matches!(pending.kind, HistoryKind::ScrollBack | HistoryKind::MediaBackfill) {
+        return AlternateRetry::NoAlternate;
+    }
+    let other = db.other_address(&pending.chat_id);
+    let Some(other) = other.filter(|other| other != &pending.request_address) else {
+        return AlternateRetry::NoAlternate;
+    };
+    if other.parse::<Jid>().is_err() {
+        return AlternateRetry::Unavailable;
+    }
+    let fresh_session = request_id_or_new(String::new());
+    let Some(updated) = begin_alternate_retry(ctx, Some(client.as_ref()), pending, other, fresh_session) else {
+        return AlternateRetry::Lost;
+    };
+    info!(
+        "history request {} for {}: empty under the first address; retrying under {} with a fresh session",
+        updated.request_id, updated.chat_id, updated.request_address
+    );
+    spawn_history_watchdog(ctx, Some(client), &updated);
+    let (ctx, client) = (ctx.clone(), Arc::clone(client));
+    tokio::spawn(async move {
+        if updated.kind == HistoryKind::MediaBackfill {
+            let _turn = ctx.backfill_gate.lock().await;
+            send_owned_history(&ctx, &client, updated).await;
+        } else {
+            send_owned_history(&ctx, &client, updated).await;
+        }
+    });
+    AlternateRetry::Started
+}
+
+fn fail_history_session(ctx: &Ctx, client: Option<&Arc<Client>>, session: Option<&str>, reason: String) {
+    let Some(session) = session else { return };
+    let request_ids: Vec<String> = {
+        let registry = ctx.history();
+        registry.pending.values()
+            .filter(|pending| pending.session_id.as_deref() == Some(session))
+            .map(|pending| pending.request_id.clone())
+            .collect()
+    };
+    for request_id in request_ids {
+        finish_pending(ctx, client.map(|client| client.as_ref()), &request_id, Some(session), Vec::new(), false, false, "failed", Some(reason.clone()));
+    }
+}
+
+/// Apply only the response whose current vendor session owns a pending request. Unmatched
+/// chunks have already been ingested into the store; they never complete a request, set a start
+/// flag, or emit a page for a view. Only one visible, valid conversation with positive anchor
+/// proof can own a view page. Each request keeps one DB snapshot from validation through claim.
+fn answer_history_requests(
+    ctx: &Ctx,
+    client: Option<&Arc<Client>>,
+    response: &HistoryResponse,
+    session: Option<&str>,
+) {
+    let Some(session) = session else { return };
+    let connection = client.map(|client| client.as_ref());
+    let waiting: Vec<Pending> = {
+        let registry = ctx.history();
+        registry.pending.values()
+            .filter(|pending| pending.session_id.as_deref() == Some(session))
+            .cloned()
+            .collect()
+    };
+    for pending in waiting {
+        let db = ctx.db();
+        if address_generation(&db, &pending.chat_id) != pending.address_generation {
+            drop(db);
+            finish_pending(ctx, connection, &pending.request_id, Some(session), Vec::new(), false, false, "failed", Some("the chat address generation changed while the answer was ingested".into()));
+            continue;
+        }
+        let conversation = match response.conversations.as_slice() {
+            [] => {
+                drop(db);
+                finish_pending(ctx, connection, &pending.request_id, Some(session), Vec::new(), false, false, "failed", Some("the answer contained no conversations".into()));
+                continue;
+            }
+            [one] => one,
+            _ => {
+                drop(db);
+                finish_pending(ctx, connection, &pending.request_id, Some(session), Vec::new(), false, false, "failed", Some("the answer contained multiple conversations; it was stored without applying a page".into()));
+                continue;
+            }
+        };
+        if conversation.hidden || !conversation.valid {
+            drop(db);
+            finish_pending(ctx, connection, &pending.request_id, Some(session), Vec::new(), false, false, "failed", Some("the answer's conversation was hidden or failed key validation".into()));
+            continue;
+        }
+        if conversation.chat_id != pending.chat_id {
+            drop(db);
+            finish_pending(ctx, connection, &pending.request_id, Some(session), Vec::new(), false, false, "failed", Some(format!("the answer session named {} instead of {}", conversation.wire_id, pending.chat_id)));
+            continue;
+        }
+        if conversation.message_count == 0 {
+            // An empty envelope proves no cursor, key, or range. It is retryable, never history end.
+            drop(db);
+            finish_pending(ctx, connection, &pending.request_id, Some(session), Vec::new(), false, false, "empty", Some("the empty answer carried no message-anchor proof; retry later".into()));
+            continue;
+        }
+        if !response_anchor_valid(&db, &pending, &response.anchors) {
+            drop(db);
+            finish_pending(ctx, connection, &pending.request_id, Some(session), Vec::new(), false, false, "failed", Some("the answer did not preserve the request's full anchor and row order".into()));
+            continue;
+        }
+        let rows = &response.anchors[&pending.chat_id];
+        let messages = if pending.insertion == Insertion::StoreOnly {
+            Vec::new()
+        } else {
+            db.messages_before(&pending.chat_id, pending.anchor.ts, &pending.anchor.id, pending.count)
+        };
+        // Only an answer carrying the exact anchor and no older bubble proves the boundary. An
+        // empty envelope took the explicit incomplete path above and can never set this flag.
+        let no_older = messages.is_empty() && rows.iter().all(|row| row.id == pending.anchor.id);
+        let mut complete = false;
+        if no_older && matches!(pending.kind, HistoryKind::ScrollBack | HistoryKind::MediaBackfill) {
+            match client.map_or(AlternateRetry::NoAlternate, |client| ask_under_other_address(ctx, &db, client, &pending)) {
+                AlternateRetry::Started | AlternateRetry::Lost => {
+                    drop(db);
+                    continue;
+                }
+                AlternateRetry::Unavailable => {
+                    drop(db);
+                    finish_pending(ctx, connection, &pending.request_id, Some(session), Vec::new(), false, false, "empty", Some("the other chat address is known but could not be asked; retry later".into()));
+                    continue;
+                }
+                AlternateRetry::NoAlternate => complete = pending.kind == HistoryKind::ScrollBack,
+            }
+        }
+        let state = if messages.is_empty() && pending.insertion != Insertion::StoreOnly { "empty" } else { "succeeded" };
+        // The DB snapshot is still held while ownership and connection generation are claimed,
+        // so no alias merge can move the anchor between validation and the start-flag write.
+        let Some(claimed) = take_pending(ctx, connection, &pending.request_id, Some(session)) else {
+            drop(db);
+            continue;
+        };
+        if complete {
+            let flag = start_flag(&claimed.chat_id, &claimed.address_generation, &claimed.anchor);
+            if let Err(error) = db.set_flag(&flag) {
+                drop(db);
+                finish_taken(ctx, &claimed, Vec::new(), false, false, "failed", Some(format!("could not record the history boundary: {error}")));
+                continue;
+            }
+        }
+        info!(
+            "history request {} for {}: session matched, chunk messages {}, page messages {}, complete {}",
+            claimed.request_id,
+            claimed.chat_id,
+            conversation.message_count,
+            messages.len(),
+            complete
+        );
+        drop(db);
+        finish_taken(ctx, &claimed, messages, complete, false, state, None);
+    }
+}
+
+/// Stop waiting for one view request. The phone answer, if it later arrives, is still ingested
+/// store-only because no pending entry with that session remains.
+fn cancel_history(ctx: &Ctx, request_id: &str) {
+    let pending = {
+        let mut registry = ctx.history();
+        let Some(pending) = registry.pending.remove(request_id) else { return };
+        registry.finish(request_id.to_string());
+        pending
+    };
+    finish_taken(ctx, &pending, Vec::new(), false, false, "cancelled", Some("the requesting view cancelled it".into()));
+}
+
+fn retire_history_where(ctx: &Ctx, reason: &str, matches: impl Fn(&Pending) -> bool) {
+    let pending: Vec<Pending> = {
+        let mut registry = ctx.history();
+        let ids: Vec<String> = registry.pending.values()
+            .filter(|pending| matches(pending))
+            .map(|pending| pending.request_id.clone())
+            .collect();
+        let mut retired = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(pending) = registry.pending.remove(&id) {
+                registry.finish(pending.request_id.clone());
+                retired.push(pending);
+            }
+        }
+        retired
+    };
+    for pending in pending {
+        finish_taken(ctx, &pending, Vec::new(), false, false, "retired", Some(reason.to_string()));
+    }
+}
+
+/// Logout and tests retire every owner, including local pages. Connection events use the scoped
+/// variant below so a delayed old callback cannot drain a newer generation or local initial page.
+fn retire_history(ctx: &Ctx, reason: &str) {
+    retire_history_where(ctx, reason, |_| true);
+    ctx.sync().banner = false;   // full logout/reset only; scoped retirement leaves newer banners alone
+}
+
+fn retire_connection_history(ctx: &Ctx, generation: u64, inclusive: bool, reason: &str) {
+    retire_history_where(ctx, reason, |pending| {
+        pending.connection_generation != 0
+            && if inclusive {
+                pending.connection_generation <= generation
+            } else {
+                pending.connection_generation < generation
+            }
+    });
+}
+
+#[derive(Clone, Debug)]
+struct ConversationReceipt {
+    /// The unfiltered identity on the wire, before aliases or hidden-chat filtering.
+    wire_id: String,
+    chat_id: String,
+    hidden: bool,
+    valid: bool,
+    message_count: usize,
+}
+
+#[derive(Default)]
+struct HistoryResponse {
+    conversations: Vec<ConversationReceipt>,
+    /// Full keys carried by real bubble payloads, keyed by their validated canonical chat.
+    anchors: HashMap<String, Vec<HistoryAnchor>>,
+}
+
 struct Ingested {
-    /// Chat id -> messages the chunk carried for it.
-    chats: HashMap<String, usize>,
+    response: HistoryResponse,
     /// Messages already stored without download details that now have them.
     upgraded: Vec<(String, String)>,
     /// Calls the chunk listed (the phone's call history), and how many of them were new here.
     calls: (usize, usize),
+}
+
+struct ConversationValidation {
+    /// Aligned with `conv.messages`; invalid rows are never written.
+    rows: Vec<bool>,
+    anchors: Vec<HistoryAnchor>,
+    valid: bool,
+}
+
+struct IngestedConversation {
+    chat_id: String,
+    validation: ConversationValidation,
+}
+
+#[allow(clippy::type_complexity)]
+fn validated_history_key(
+    s: &Store,
+    chat_id: &str,
+    key: &wa::MessageKey,
+    participant_fallback: Option<&str>,
+) -> Result<(String, String, bool, String), String> {
+    let remote_jid = key.remote_jid.as_deref().filter(|id| !id.is_empty()).ok_or("history key has no remote JID")?;
+    remote_jid.parse::<Jid>().map_err(|_| format!("history key has invalid remote JID {remote_jid}"))?;
+    if s.canonical(remote_jid) != s.canonical(chat_id) {
+        return Err(format!("history key remote JID {remote_jid} does not belong to {chat_id}"));
+    }
+    let id = key.id.as_deref().filter(|id| !id.is_empty()).ok_or("history key has no message id")?;
+    let from_me = key.from_me.unwrap_or(false);
+    let participant = if chat_id.ends_with("@g.us") && !from_me {
+        key.participant.clone().or_else(|| participant_fallback.map(str::to_string)).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    if !participant.is_empty() {
+        participant.parse::<Jid>().map_err(|_| format!("history key has invalid participant {participant}"))?;
+    }
+    Ok((remote_jid.to_string(), id.to_string(), from_me, participant))
+}
+
+fn validate_nested_history_keys(
+    s: &Store,
+    chat_id: &str,
+    wmi: &wa::WebMessageInfo,
+    from_me: bool,
+) -> Result<(), String> {
+    let is_group = chat_id.ends_with("@g.us");
+    for reaction in &wmi.reactions {
+        let key = reaction.key.as_option().ok_or("history reaction has no key")?;
+        let (_, id, reactor_from_me, participant) = validated_history_key(s, chat_id, key, None)?;
+        if is_group && !reactor_from_me && participant.is_empty() {
+            return Err(format!("history reaction {id} has no group reactor"));
+        }
+    }
+    if let Some(pin) = wmi.pin_in_chat.as_option() {
+        let key = pin.key.as_option().ok_or("history pin add-on has no event key")?;
+        validated_history_key(s, chat_id, key, None)?;
+    }
+    if let Some(pin) = wmi.message.as_option().and_then(|message| message.pin_in_chat_message.as_option()) {
+        let key = pin.key.as_option().ok_or("history pin control has no parent key")?;
+        let (_, id, parent_from_me, participant) = validated_history_key(s, chat_id, key, None)?;
+        if is_group && !parent_from_me && participant.is_empty() {
+            return Err(format!("history pin parent {id} has no group author"));
+        }
+    }
+    if from_me {
+        for receipt in &wmi.user_receipt {
+            if receipt.user_jid.is_empty() {
+                return Err("history receipt has no user JID".into());
+            }
+            receipt.user_jid.parse::<Jid>().map_err(|_| format!("history receipt has invalid user JID {}", receipt.user_jid))?;
+        }
+    }
+    for update in &wmi.poll_updates {
+        let key = update.poll_update_message_key.as_option().ok_or("history poll update has no key")?;
+        let (_, id, voter_from_me, participant) = validated_history_key(s, chat_id, key, None)?;
+        if is_group && !voter_from_me && participant.is_empty() {
+            return Err(format!("history poll update {id} has no group voter"));
+        }
+    }
+    Ok(())
+}
+
+/// Validate the actual wire key before any row write. Control/add-on rows need a matching chat
+/// and id but not a bubble timestamp/author; visible bubbles and system notices need both.
+fn history_row_anchor(s: &Store, chat_id: &str, wmi: &wa::WebMessageInfo) -> Result<Option<HistoryAnchor>, String> {
+    let key = wmi.key.as_option().ok_or("history row has no message key")?;
+    let (remote_jid, id, from_me, participant) = validated_history_key(s, chat_id, key, wmi.participant.as_deref())?;
+    validate_nested_history_keys(s, chat_id, wmi, from_me)?;
+    let is_group = chat_id.ends_with("@g.us");
+    let ts = wmi.message_timestamp.unwrap_or(0) as i64;
+    let message = wmi.message.as_option();
+    let content = message.and_then(extract::content);
+    let sender = if from_me {
+        ""
+    } else if is_group {
+        participant.as_str()
+    } else {
+        chat_id
+    };
+    // Pin/reaction/add-on operations are not visible bubbles and may carry an operation time.
+    // Actual content and visible system notices must have a complete display key and timestamp.
+    let visible_system = content.is_none() && system_notice(s, wmi, from_me, sender).is_some();
+    if content.is_none() && !visible_system {
+        return Ok(None);
+    }
+    if ts <= 0 {
+        return Err(format!("visible history row {id} has no timestamp"));
+    }
+    if is_group && !from_me && participant.is_empty() {
+        return Err(format!("visible history group row {id} has no participant"));
+    }
+    Ok(Some(HistoryAnchor {
+        remote_jid,
+        from_me,
+        id,
+        participant,
+        ts,
+    }))
+}
+
+fn validate_conversation(s: &Store, chat_id: &str, conv: &wa::Conversation) -> ConversationValidation {
+    let mut validation = ConversationValidation { rows: Vec::with_capacity(conv.messages.len()), anchors: Vec::new(), valid: true };
+    let mut seen: HashMap<String, (usize, HistoryAnchor)> = HashMap::new();
+    let mut conflicted = HashSet::new();
+    for (index, row) in conv.messages.iter().enumerate() {
+        let Some(wmi) = row.message.as_option() else {
+            validation.rows.push(true);
+            continue;
+        };
+        match history_row_anchor(s, chat_id, wmi) {
+            Ok(Some(anchor)) => {
+                if conflicted.contains(&anchor.id) {
+                    validation.rows.push(false);
+                    validation.valid = false;
+                    continue;
+                }
+                let stored_conflict = s.message(chat_id, &anchor.id)
+                    .is_some_and(|stored| !same_anchor(s, &anchor, &anchor_from_stored(chat_id, &stored)));
+                let previous_conflict = seen.get(&anchor.id)
+                    .filter(|(_, previous)| !same_anchor(s, &anchor, previous))
+                    .map(|(previous_index, _)| *previous_index);
+                if stored_conflict || previous_conflict.is_some() {
+                    if let Some(previous_index) = previous_conflict {
+                        validation.rows[previous_index] = false;
+                    }
+                    conflicted.insert(anchor.id.clone());
+                    validation.rows.push(false);
+                    validation.valid = false;
+                    warn!("rejecting conflicting history message id {} in {chat_id}", anchor.id);
+                    continue;
+                }
+                seen.insert(anchor.id.clone(), (index, anchor.clone()));
+                validation.rows.push(true);
+                validation.anchors.push(anchor);
+            }
+            Ok(None) => validation.rows.push(true),
+            Err(reason) => {
+                warn!("rejecting invalid history row in {chat_id}: {reason}");
+                validation.rows.push(false);
+                validation.valid = false;
+            }
+        }
+    }
+    validation
 }
 
 /// Decodes one history-sync chunk into the store.
@@ -2407,11 +3722,32 @@ fn ingest_history(
     let mut stream = lazy.stream();
     let mut store = db.lock().unwrap_or_else(|p| p.into_inner());
     store.batch(|s| {
-        let mut chats = HashMap::new();
+        let mut response = HistoryResponse::default();
         let mut upgraded = Vec::new();
         while let Some(conv) = stream.next_conversation().map_err(|e| e.to_string())? {
-            if let Some(chat_id) = ingest_conversation(s, &conv, &mut upgraded) {
-                chats.insert(chat_id, conv.messages.len());
+            let wire_id = conv.id.clone();
+            let message_count = conv.messages.len();
+            match ingest_conversation(s, &conv, &mut upgraded)? {
+                Some(ingested) => {
+                    let chat_id = ingested.chat_id;
+                    response.conversations.push(ConversationReceipt {
+                        wire_id,
+                        chat_id: chat_id.clone(),
+                        hidden: false,
+                        valid: ingested.validation.valid,
+                        message_count,
+                    });
+                    if !ingested.validation.anchors.is_empty() {
+                        response.anchors.entry(chat_id).or_insert_with(Vec::new).extend(ingested.validation.anchors);
+                    }
+                }
+                None => response.conversations.push(ConversationReceipt {
+                    chat_id: wire_id.clone(),
+                    wire_id,
+                    hidden: true,
+                    valid: false,
+                    message_count,
+                }),
             }
         }
         let rest = stream.remainder().map_err(|e| e.to_string())?;
@@ -2423,23 +3759,72 @@ fn ingest_history(
         }
         for m in &rest.phone_number_to_lid_mappings {
             if let (Some(pn), Some(lid)) = (&m.pn_jid, &m.lid_jid) {
-                // Point whichever form has no chat of its own at the one that does.
+                if pn.parse::<Jid>().is_err()
+                    || lid.parse::<Jid>().is_err()
+                    || !pn.ends_with("@s.whatsapp.net")
+                    || !lid.ends_with("@lid")
+                    || pn == lid
+                {
+                    return Err(format!("invalid phone-number/LID mapping {pn} <-> {lid}"));
+                }
+                // This remainder is independent mapping evidence, unlike a lone conversation
+                // alias field. Point whichever form has no chat at the one that does.
                 if s.chat(lid).is_some() { s.add_alias(pn, lid) } else { s.add_alias(lid, pn) }
             }
         }
-        Ok(Ingested { chats, upgraded, calls })
+        Ok(Ingested { response, upgraded, calls })
     })
 }
 
-fn ingest_conversation(s: &Store, conv: &wa::Conversation, upgraded: &mut Vec<(String, String)>) -> Option<String> {
+fn ingest_conversation(
+    s: &Store,
+    conv: &wa::Conversation,
+    upgraded: &mut Vec<(String, String)>,
+) -> Result<Option<IngestedConversation>, String> {
     if is_hidden_chat(&conv.id) {
-        return None;
+        return Ok(None);
     }
-    let is_group = conv.id.ends_with("@g.us");
-    let chat_id = s.canonical(&conv.id);
+    if conv.id.parse::<Jid>().is_err() {
+        return Err(format!("history conversation has invalid id {}", conv.id));
+    }
+    for (alt, namespace) in [(&conv.pn_jid, "@s.whatsapp.net"), (&conv.lid_jid, "@lid")] {
+        if let Some(alt) = alt {
+            if alt.parse::<Jid>().is_err() || !alt.ends_with(namespace) {
+                return Err(format!("history conversation has invalid alias {alt}"));
+            }
+        }
+    }
+    if !conv.id.ends_with("@g.us")
+        && let (Some(pn), Some(lid)) = (&conv.pn_jid, &conv.lid_jid)
+        && conv.id != pn.as_str()
+        && conv.id != lid.as_str()
+    {
+        let canonical = s.canonical(&conv.id);
+        if canonical != s.canonical(pn) && canonical != s.canonical(lid) {
+            return Err(format!("history conversation {} does not match its PN/LID envelope", conv.id));
+        }
+    }
+    let complete_pair = !conv.id.ends_with("@g.us") && conv.pn_jid.is_some() && conv.lid_jid.is_some();
+    let mut chat_id = s.canonical(&conv.id);
     for alt in [&conv.pn_jid, &conv.lid_jid].into_iter().flatten() {
+        let alt_canonical = s.canonical(alt);
+        let distinct = chat_id != alt_canonical;
+        let same_namespace = ["@s.whatsapp.net", "@lid", "@g.us"]
+            .into_iter()
+            .any(|namespace| conv.id.ends_with(namespace) && alt.ends_with(namespace));
+        if distinct && same_namespace && alt != &conv.id {
+            return Err(format!("history conversation {} has same-namespace alias {alt}", conv.id));
+        }
+        if distinct && !complete_pair && s.chat(&chat_id).is_some() && s.chat(&alt_canonical).is_some() {
+            return Err(format!("history conversation {} has an unverified alias {alt} that would merge two chats", conv.id));
+        }
         s.add_alias(alt, &chat_id);
+        // Each insertion can choose a different existing survivor; never pass a stale target to
+        // the next alias or validate rows against the pre-alias envelope.
+        chat_id = s.canonical(&conv.id);
     }
+    let is_group = chat_id.ends_with("@g.us");
+    let validation = validate_conversation(s, &chat_id, conv);
 
     let name = conv.name.as_deref().or(conv.display_name.as_deref()).unwrap_or("");
     let unread = conv.unread_count.unwrap_or(0);
@@ -2463,7 +3848,10 @@ fn ingest_conversation(s: &Store, conv: &wa::Conversation, upgraded: &mut Vec<(S
         s.set_ephemeral(&chat_id, seconds);
     }
 
-    for hm in &conv.messages {
+    for (index, hm) in conv.messages.iter().enumerate() {
+        if !validation.rows[index] {
+            continue;
+        }
         let Some(wmi) = hm.message.as_option() else { continue };
         let Some(key) = wmi.key.as_option() else { continue };
         for r in &wmi.reactions {
@@ -2598,7 +3986,7 @@ fn ingest_conversation(s: &Store, conv: &wa::Conversation, upgraded: &mut Vec<(S
             upgraded.push((chat_id.clone(), id));
         }
     }
-    Some(chat_id)
+    Ok(Some(IngestedConversation { chat_id, validation }))
 }
 
 /// History carries WhatsApp's own notices as stubs: missed calls, group changes... The app has the
@@ -2974,6 +4362,35 @@ mod tests {
         conversation
     }
 
+    fn history_text(envelope_id: &str, key_remote_id: &str, id: &str, ts: i64) -> wa::Conversation {
+        let mut wmi = wa::WebMessageInfo::default();
+        wmi.key = MessageField::some(test_key(key_remote_id, id, false));
+        wmi.message_timestamp = Some(ts.max(0) as u64);
+        let mut message = wa::Message::default();
+        message.conversation = Some("hello".into());
+        wmi.message = MessageField::some(message);
+        let mut history = wa::HistorySyncMsg::default();
+        history.message = MessageField::some(wmi);
+        let mut conversation = wa::Conversation::default();
+        conversation.id = envelope_id.to_string();
+        conversation.messages = vec![history];
+        conversation
+    }
+
+    fn history_system_notice(chat_id: &str, id: &str, ts: i64) -> wa::Conversation {
+        let mut wmi = wa::WebMessageInfo::default();
+        wmi.key = MessageField::some(test_key(chat_id, id, false));
+        wmi.message_timestamp = Some(ts.max(0) as u64);
+        wmi.message_stub_type = Some(wa::web_message_info::StubType::GROUP_CHANGE_SUBJECT);
+        wmi.message_stub_parameters = vec!["New name".into()];
+        let mut history = wa::HistorySyncMsg::default();
+        history.message = MessageField::some(wmi);
+        let mut conversation = wa::Conversation::default();
+        conversation.id = chat_id.to_string();
+        conversation.messages = vec![history];
+        conversation
+    }
+
     #[test]
     fn history_pin_resolves_the_outer_parent_not_the_nested_event() {
         let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
@@ -2996,11 +4413,11 @@ mod tests {
             },
         );
         let mut upgraded = Vec::new();
-        ingest_conversation(
+        let _ = ingest_conversation(
             &db,
             &history_pin(chat_id, parent_id, event_id, store::unix_now() * 1000),
             &mut upgraded,
-        );
+        ).expect("valid history conversation");
 
         let pins = db.pins(chat_id);
         assert_eq!(pins.len(), 1);
@@ -3056,11 +4473,11 @@ mod tests {
         db.ensure_chat(chat_id, false);
         db.insert_message(chat_id, &parent_message("PARENT_MESSAGE", chat_id, 123));
         let mut upgraded = Vec::new();
-        ingest_conversation(
+        let _ = ingest_conversation(
             &db,
             &history_live_pin(chat_id, "PARENT_MESSAGE", "PIN_EVENT", store::unix_now() * 1000),
             &mut upgraded,
-        );
+        ).expect("valid history conversation");
         let pins = db.pins(chat_id);
         assert_eq!(pins.len(), 1);
         assert_eq!(pins[0].id, "PARENT_MESSAGE");
@@ -3080,7 +4497,7 @@ mod tests {
             .expect("the history row")
             .message = MessageField::some(live_pin_message(chat_id, "OTHER_PARENT", Some(store::unix_now() * 1000)));
         let mut upgraded = Vec::new();
-        ingest_conversation(&db, &conversation, &mut upgraded);
+        let _ = ingest_conversation(&db, &conversation, &mut upgraded).expect("valid history conversation");
         let pins = db.pins(chat_id);
         assert_eq!(pins.len(), 1, "the live-shaped field must not add a second parent");
         assert_eq!(pins[0].id, "PARENT_MESSAGE");
@@ -3100,7 +4517,7 @@ mod tests {
             .expect("the history row")
             .participant = Some(author.to_string());
         let mut upgraded = Vec::new();
-        ingest_conversation(&db, &conversation, &mut upgraded);
+        let _ = ingest_conversation(&db, &conversation, &mut upgraded).expect("valid history conversation");
         let pins = db.pins(group);
         assert_eq!(pins.len(), 1);
         assert_eq!(pins[0].id, "PARENT_MESSAGE");
@@ -3126,9 +4543,931 @@ mod tests {
                 .message_add_on_duration_in_secs = Some(1);
         }
         let mut upgraded = Vec::new();
-        ingest_conversation(&db, &conversation, &mut upgraded);
+        let _ = ingest_conversation(&db, &conversation, &mut upgraded).expect("valid history conversation");
 
         assert!(db.pins(chat_id).is_empty(), "the row time must make this one-second pin expire");
         assert!(db.expire_pins(now).contains(&chat_id.to_string()));
+    }
+
+    fn history_context() -> (Ctx, mpsc::UnboundedReceiver<Out>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (avatar_tx, _avatar_rx) = mpsc::unbounded_channel();
+        let (media_tx, _media_rx) = mpsc::unbounded_channel();
+        let store = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        (
+            Ctx {
+                tx,
+                db: Arc::new(Mutex::new(store)),
+                data_dir: PathBuf::from("."),
+                chats_dirty: Arc::new(Notify::new()),
+                history_requests: Arc::default(),
+                history_policy: Arc::default(),
+        connection_events: Arc::default(),
+                avatars: avatar_tx,
+                media: media_tx,
+                backfill: Arc::default(),
+                backfill_gate: Arc::default(),
+                calls: Arc::default(),
+                calls_dirty: Arc::new(Notify::new()),
+                statuses_dirty: Arc::new(Notify::new()),
+                sync: Arc::new(Mutex::new(FirstSync::default())),
+                downloads: Arc::default(),
+                quit: Arc::new(Notify::new()),
+            },
+            rx,
+        )
+    }
+
+    fn owned_request(
+        ctx: &Ctx,
+        request_id: &str,
+        session_id: &str,
+        chat_id: &str,
+        anchor_id: &str,
+        ts: i64,
+        kind: HistoryKind,
+    ) -> Pending {
+        let is_group = chat_id.ends_with("@g.us");
+        ctx.db().ensure_chat(chat_id, is_group);
+        let sender = if is_group { "100000000000009@lid" } else { chat_id };
+        ctx.db().insert_message(chat_id, &parent_message(anchor_id, sender, ts));
+        let anchor = anchor_from_stored(chat_id, &ctx.db().message(chat_id, anchor_id).expect("the anchor"));
+        let mut pending = local_pending(
+            ctx,
+            chat_id.to_string(),
+            request_id.to_string(),
+            7,
+            kind,
+            anchor,
+            50,
+        );
+        pending.session_id = Some(session_id.to_string());
+        pending.timeout = Duration::from_secs(60);
+        pending
+    }
+
+    fn conversation(chat_id: &str, message_count: usize) -> ConversationReceipt {
+        ConversationReceipt {
+            wire_id: chat_id.to_string(),
+            chat_id: chat_id.to_string(),
+            hidden: false,
+            valid: true,
+            message_count,
+        }
+    }
+
+    fn response(chat_id: &str, message_count: usize) -> HistoryResponse {
+        HistoryResponse { conversations: vec![conversation(chat_id, message_count)], anchors: HashMap::new() }
+    }
+
+    fn anchor_response(pending: &Pending, message_count: usize) -> HistoryResponse {
+        let mut response = response(&pending.chat_id, message_count);
+        response.anchors.insert(pending.chat_id.clone(), vec![pending.anchor.clone()]);
+        response
+    }
+
+    fn next_page(rx: &mut mpsc::UnboundedReceiver<Out>) -> Out {
+        rx.try_recv().expect("one owned history page")
+    }
+
+    fn flag_for(pending: &Pending) -> String {
+        start_flag(&pending.chat_id, &pending.address_generation, &pending.anchor)
+    }
+
+    #[test]
+    fn unrelated_same_chat_chunk_does_not_complete_or_set_start() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990010@s.whatsapp.net";
+        let pending = owned_request(&ctx, "request-a", "session-a", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        assert!(register_pending(&ctx, pending.clone()));
+
+        answer_history_requests(&ctx, None, &response(chat, 1), Some("another-session"));
+
+        assert!(ctx.history().pending.contains_key("request-a"));
+        assert!(rx.try_recv().is_err(), "an unrelated chunk emitted no owned page");
+        assert!(!ctx.db().flag(&flag_for(&pending)));
+    }
+
+    #[test]
+    fn matching_session_with_wrong_chat_fails_without_setting_start() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990011@s.whatsapp.net";
+        let pending = owned_request(&ctx, "request-b", "session-b", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        assert!(register_pending(&ctx, pending.clone()));
+
+        answer_history_requests(&ctx, None, &response("5511999990099@s.whatsapp.net", 1), Some("session-b"));
+
+        let Out::HistoryPage { request_id, state, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!(request_id, "request-b");
+        assert_eq!(state, "failed");
+        assert!(!ctx.history().pending.contains_key("request-b"));
+        assert!(!ctx.db().flag(&flag_for(&pending)));
+    }
+
+    #[test]
+    fn alias_learned_during_ingest_invalidates_the_old_address_generation() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990012@s.whatsapp.net";
+        let pending = owned_request(&ctx, "request-c", "session-c", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        assert!(register_pending(&ctx, pending.clone()));
+        ctx.db().add_alias("100000000000012@lid", chat);
+
+        answer_history_requests(&ctx, None, &response(chat, 1), Some("session-c"));
+
+        let Out::HistoryPage { state, reason, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!(state, "failed");
+        assert!(reason.is_some_and(|reason| reason.contains("generation")));
+        assert!(!ctx.db().flag(&flag_for(&pending)));
+    }
+
+    #[test]
+    fn conflicting_response_anchor_fails_closed() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990013@s.whatsapp.net";
+        let pending = owned_request(&ctx, "request-d", "session-d", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        assert!(register_pending(&ctx, pending.clone()));
+        let mut answer = response(chat, 1);
+        answer.anchors.insert(chat.to_string(), vec![HistoryAnchor {
+            remote_jid: chat.to_string(),
+            from_me: false,
+            id: "NEWER-ANCHOR".into(),
+            participant: String::new(),
+            ts: 101,
+        }]);
+
+        answer_history_requests(&ctx, None, &answer, Some("session-d"));
+
+        let Out::HistoryPage { state, reason, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!(state, "failed");
+        assert!(reason.is_some_and(|reason| reason.contains("anchor")));
+        assert!(!ctx.db().flag(&flag_for(&pending)));
+    }
+
+    #[test]
+    fn request_ids_do_not_overwrite_each_other() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990014@s.whatsapp.net";
+        let first = owned_request(&ctx, "request-e1", "session-e1", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        let second = owned_request(&ctx, "request-e2", "session-e2", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        assert!(register_pending(&ctx, first.clone()));
+        assert!(register_pending(&ctx, second));
+
+        answer_history_requests(&ctx, None, &anchor_response(&first, 1), Some("session-e1"));
+
+        let Out::HistoryPage { request_id, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!(request_id, "request-e1");
+        let registry = ctx.history();
+        assert!(!registry.pending.contains_key("request-e1"));
+        assert!(registry.pending.contains_key("request-e2"), "the other view's request remains owned");
+    }
+
+    #[test]
+    fn media_answer_is_store_only() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990015@s.whatsapp.net";
+        let pending = owned_request(&ctx, "request-f", "session-f", chat, "ANCHOR", 100, HistoryKind::MediaBackfill);
+        assert!(register_pending(&ctx, pending.clone()));
+
+        answer_history_requests(&ctx, None, &anchor_response(&pending, 1), Some("session-f"));
+
+        let Out::HistoryPage { insertion, messages, state, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!(insertion, "storeOnly");
+        assert!(messages.is_empty());
+        assert_eq!(state, "succeeded");
+    }
+
+    #[test]
+    fn empty_bundle_is_retryable_and_never_sets_start() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990021@s.whatsapp.net";
+        let pending = owned_request(&ctx, "request-empty", "session-empty", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        assert!(register_pending(&ctx, pending.clone()));
+
+        answer_history_requests(&ctx, None, &HistoryResponse::default(), Some("session-empty"));
+
+        let Out::HistoryPage { state, complete, messages, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!(state, "failed");
+        assert!(!complete);
+        assert!(messages.is_empty());
+        assert!(!ctx.db().flag(&flag_for(&pending)));
+    }
+
+    #[test]
+    fn multi_chat_bundle_is_store_only_even_when_it_contains_the_requested_chat() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990022@s.whatsapp.net";
+        let pending = owned_request(&ctx, "request-bundle", "session-bundle", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        assert!(register_pending(&ctx, pending.clone()));
+        let answer = HistoryResponse {
+            conversations: vec![conversation(chat, 1), conversation("5511999990099@s.whatsapp.net", 1)],
+            anchors: HashMap::new(),
+        };
+
+        answer_history_requests(&ctx, None, &answer, Some("session-bundle"));
+
+        let Out::HistoryPage { state, complete, messages, reason, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!(state, "failed");
+        assert!(!complete);
+        assert!(messages.is_empty());
+        assert!(reason.is_some_and(|reason| reason.contains("multiple conversations")));
+        assert!(!ctx.db().flag(&flag_for(&pending)));
+    }
+
+    #[test]
+    fn hidden_or_invalid_single_conversation_fails_closed() {
+        for (request_id, hidden) in [("request-hidden", true), ("request-invalid", false)] {
+            let (ctx, mut rx) = history_context();
+            let chat = "5511999990023@s.whatsapp.net";
+            let pending = owned_request(&ctx, request_id, "session-shared", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+            assert!(register_pending(&ctx, pending.clone()));
+            let mut received = conversation(chat, 1);
+            received.hidden = hidden;
+            received.valid = false;
+            let answer = HistoryResponse { conversations: vec![received], anchors: HashMap::new() };
+
+            answer_history_requests(&ctx, None, &answer, Some("session-shared"));
+
+            let Out::HistoryPage { state, complete, .. } = next_page(&mut rx) else { panic!("a history page") };
+            assert_eq!(state, "failed");
+            assert!(!complete);
+            assert!(!ctx.db().flag(&flag_for(&pending)));
+        }
+    }
+
+    #[test]
+    fn anchor_only_answer_completes_only_its_full_anchor() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990024@s.whatsapp.net";
+        let pending = owned_request(&ctx, "request-valid-empty", "session-valid-empty", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        assert!(register_pending(&ctx, pending.clone()));
+
+        answer_history_requests(&ctx, None, &anchor_response(&pending, 1), Some("session-valid-empty"));
+
+        let Out::HistoryPage { state, complete, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!(state, "empty");
+        assert!(complete);
+        assert!(ctx.db().flag(&flag_for(&pending)));
+        assert!(!finish_pending(&ctx, None, "request-valid-empty", Some("session-valid-empty"), Vec::new(), false, false, "empty", None));
+        assert!(rx.try_recv().is_err(), "a late duplicate cannot emit a second terminal page");
+    }
+
+    #[test]
+    fn failed_boundary_write_is_not_reported_as_completion() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990049@s.whatsapp.net";
+        let pending = owned_request(&ctx, "request-flag-failure", "session-flag-failure", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        assert!(register_pending(&ctx, pending.clone()));
+        ctx.db().make_flags_read_only_for_test();
+
+        answer_history_requests(&ctx, None, &anchor_response(&pending, 1), Some("session-flag-failure"));
+
+        let Out::HistoryPage { state, complete, reason, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!(state, "failed");
+        assert!(!complete);
+        assert!(reason.is_some_and(|reason| reason.contains("could not record the history boundary")));
+        assert!(!ctx.db().flag(&flag_for(&pending)));
+    }
+
+    #[test]
+    fn zero_message_answer_is_incomplete_without_anchor_proof() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990032@s.whatsapp.net";
+        let pending = owned_request(&ctx, "request-no-proof", "session-no-proof", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        assert!(register_pending(&ctx, pending.clone()));
+
+        answer_history_requests(&ctx, None, &response(chat, 0), Some("session-no-proof"));
+
+        let Out::HistoryPage { state, complete, reason, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!(state, "empty");
+        assert!(!complete);
+        assert!(reason.is_some_and(|reason| reason.contains("no message-anchor proof")));
+        assert!(!ctx.db().flag(&flag_for(&pending)));
+    }
+
+    #[test]
+    fn stale_connection_claim_retires_without_setting_start() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990033@s.whatsapp.net";
+        let mut pending = owned_request(&ctx, "request-stale", "session-stale", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        pending.connection_generation = 99;
+        assert!(register_pending(&ctx, pending.clone()));
+
+        answer_history_requests(&ctx, None, &anchor_response(&pending, 1), Some("session-stale"));
+
+        let Out::HistoryPage { state, complete, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!(state, "retired");
+        assert!(!complete);
+        assert!(!ctx.db().flag(&flag_for(&pending)));
+        assert!(!ctx.history().pending.contains_key("request-stale"));
+    }
+
+    #[test]
+    fn same_second_response_rows_use_stored_rowid_order() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990034@s.whatsapp.net";
+        ctx.db().ensure_chat(chat, false);
+        ctx.db().insert_message(chat, &parent_message("OLD", chat, 100));
+        ctx.db().insert_message(chat, &parent_message("ANCHOR", chat, 100));
+        let pending = owned_request(&ctx, "request-rowid-old", "session-rowid-old", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        assert!(register_pending(&ctx, pending.clone()));
+        let mut answer = anchor_response(&pending, 2);
+        answer.anchors.get_mut(chat).unwrap().push(HistoryAnchor {
+            remote_jid: chat.to_string(),
+            from_me: false,
+            id: "OLD".into(),
+            participant: String::new(),
+            ts: 100,
+        });
+        answer_history_requests(&ctx, None, &answer, Some("session-rowid-old"));
+        let Out::HistoryPage { state, messages, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!(state, "succeeded");
+        assert_eq!(messages.iter().map(|message| message.id.as_str()).collect::<Vec<_>>(), ["OLD"]);
+
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990035@s.whatsapp.net";
+        let pending = owned_request(&ctx, "request-rowid-new", "session-rowid-new", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        ctx.db().insert_message(chat, &parent_message("LATER", chat, 100));
+        assert!(register_pending(&ctx, pending.clone()));
+        let mut answer = anchor_response(&pending, 2);
+        answer.anchors.get_mut(chat).unwrap().push(HistoryAnchor {
+            remote_jid: chat.to_string(),
+            from_me: false,
+            id: "LATER".into(),
+            participant: String::new(),
+            ts: 100,
+        });
+        answer_history_requests(&ctx, None, &answer, Some("session-rowid-new"));
+        let Out::HistoryPage { state, complete, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!(state, "failed");
+        assert!(!complete);
+        assert!(!ctx.db().flag(&flag_for(&pending)));
+    }
+
+    #[test]
+    fn active_duplicate_attaches_and_the_original_emits_only_one_outcome() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990036@s.whatsapp.net";
+        let pending = owned_request(&ctx, "request-duplicate", "session-duplicate", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        assert!(register_pending(&ctx, pending.clone()));
+
+        assert!(!register_pending(&ctx, pending.clone()));
+        assert!(rx.try_recv().is_err(), "an active duplicate is idempotent, not terminal");
+        assert!(ctx.history().pending.contains_key("request-duplicate"));
+
+        assert!(finish_pending(&ctx, None, "request-duplicate", Some("session-duplicate"), Vec::new(), false, false, "succeeded", None));
+        let Out::HistoryPage { state, .. } = next_page(&mut rx) else { panic!("the original outcome") };
+        assert_eq!(state, "succeeded");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn stored_local_notice_cannot_complete_phone_history() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990037@s.whatsapp.net";
+        ctx.db().ensure_chat(chat, false);
+        ctx.db().insert_message(chat, &parent_message("REAL-OLDER", chat, 50));
+        ctx.db().insert_message(chat, &StoredMessage {
+            id: "notice-100-local".into(),
+            from_me: false,
+            sender: String::new(),
+            push_name: String::new(),
+            ts: 100,
+            kind: "system".into(),
+            text: String::new(),
+            file_name: String::new(),
+            status: 0,
+        });
+
+        load_older(&ctx, None, chat.to_string(), 100, "notice-100-local".into(), Some(false), None, 50, "request-notice".into(), 1);
+
+        let Out::HistoryPage { state, complete, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!(state, "failed");
+        assert!(!complete);
+    }
+
+    #[test]
+    fn start_marker_hashes_the_complete_anchor() {
+        let (ctx, _) = history_context();
+        let chat = "5511999990025@s.whatsapp.net";
+        let pending = owned_request(&ctx, "request-hash", "session-hash", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        let original = flag_for(&pending);
+        let mut changed = pending.anchor.clone();
+        changed.from_me = true;
+        assert_ne!(original, start_flag(chat, &pending.address_generation, &changed));
+        changed = pending.anchor.clone();
+        changed.ts += 1;
+        assert_ne!(original, start_flag(chat, &pending.address_generation, &changed));
+        changed = pending.anchor.clone();
+        changed.participant = "100000000000025@lid".into();
+        assert_ne!(original, start_flag(chat, &pending.address_generation, &changed));
+    }
+
+    #[test]
+    fn alternate_retry_rejects_the_old_session() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990016@s.whatsapp.net";
+        let pending = owned_request(&ctx, "request-g", "session-old", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        assert!(register_pending(&ctx, pending.clone()));
+        let retry = begin_alternate_retry(&ctx, None, &pending, "100000000000010@lid".into(), "session-new".into())
+            .expect("the alternate retry");
+        assert_eq!(retry.request_id, "request-g");
+        assert_eq!(retry.session_id.as_deref(), Some("session-new"));
+        assert!(retry.other_tried);
+        let Out::HistoryPage { state, .. } = next_page(&mut rx) else { panic!("the retrying page") };
+        assert_eq!(state, "retrying");
+
+        assert!(!finish_pending(&ctx, None, "request-g", Some("session-old"), Vec::new(), false, false, "empty", None));
+        assert!(rx.try_recv().is_err(), "the old session cannot emit a terminal page");
+        assert!(finish_pending(&ctx, None, "request-g", Some("session-new"), Vec::new(), true, false, "empty", None));
+        let Out::HistoryPage { request_id, state, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!(request_id, "request-g");
+        assert_eq!(state, "empty");
+    }
+
+    #[test]
+    fn cancellation_wins_the_race_and_a_finished_id_cannot_be_registered_again() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990026@s.whatsapp.net";
+        let pending = owned_request(&ctx, "request-cancel-race", "session-cancel-race", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        assert!(register_pending(&ctx, pending.clone()));
+        cancel_history(&ctx, "request-cancel-race");
+        let Out::HistoryPage { state, .. } = next_page(&mut rx) else { panic!("the cancellation") };
+        assert_eq!(state, "cancelled");
+
+        answer_history_requests(&ctx, None, &response(chat, 0), Some("session-cancel-race"));
+
+        assert!(rx.try_recv().is_err(), "the late answer has no owner and emits nothing");
+        assert!(!ctx.db().flag(&flag_for(&pending)));
+        assert!(!register_pending(&ctx, pending), "a terminal request id is rejected as a duplicate");
+        let Out::HistoryPage { state, .. } = next_page(&mut rx) else { panic!("the duplicate rejection") };
+        assert_eq!(state, "failed");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn connection_retirement_keeps_newer_generations_and_local_pages() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990043@s.whatsapp.net";
+        let mut old = owned_request(&ctx, "request-old", "session-old", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        old.connection_generation = 1;
+        let mut new = owned_request(&ctx, "request-new", "session-new", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        new.connection_generation = 2;
+        let mut local = owned_request(&ctx, "request-local", "", chat, "ANCHOR", 100, HistoryKind::InitialPage);
+        local.session_id = None;
+        assert!(register_pending(&ctx, old.clone()));
+        assert!(register_pending(&ctx, new.clone()));
+        assert!(register_pending(&ctx, local.clone()));
+        ctx.sync().banner = true;
+
+        retire_connection_history(&ctx, 2, false, "new connection");
+        let Out::HistoryPage { request_id, state, .. } = next_page(&mut rx) else { panic!("the old outcome") };
+        assert_eq!((request_id.as_str(), state), ("request-old", "retired"));
+        assert!(ctx.history().pending.contains_key("request-new"));
+        assert!(ctx.history().pending.contains_key("request-local"));
+        assert!(ctx.sync().banner, "scoped retirement cannot clear a newer banner");
+
+        retire_connection_history(&ctx, 2, true, "disconnect");
+        let Out::HistoryPage { request_id, state, .. } = next_page(&mut rx) else { panic!("the new outcome") };
+        assert_eq!((request_id.as_str(), state), ("request-new", "retired"));
+        assert!(ctx.history().pending.contains_key("request-local"));
+        assert!(ctx.sync().banner);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn an_old_media_outcome_cannot_release_a_new_owner() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990044@s.whatsapp.net";
+        let key = (chat.to_string(), "ANCHOR".to_string());
+        let mut old = local_pending(&ctx, chat.to_string(), "media-old".into(), 1, HistoryKind::MediaBackfill, HistoryAnchor::empty(chat), 0);
+        old.dedup_key = Some(key.clone());
+        ctx.backfill.lock().unwrap().insert(key.clone(), "media-new".to_string());
+        ctx.sync().banner = true;
+
+        finish_taken(&ctx, &old, Vec::new(), false, false, "retired", Some("old connection".into()));
+
+        assert_eq!(ctx.backfill.lock().unwrap().get(&key).map(String::as_str), Some("media-new"));
+        assert!(ctx.sync().banner, "an old outcome cannot clear a newer banner");
+        let Out::HistoryPage { request_id, state, .. } = next_page(&mut rx) else { panic!("the old outcome") };
+        assert_eq!((request_id.as_str(), state), ("media-old", "retired"));
+    }
+
+    #[test]
+    fn newest_local_notice_is_not_a_media_anchor() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990045@s.whatsapp.net";
+        ctx.db().ensure_chat(chat, false);
+        ctx.db().insert_message(chat, &StoredMessage {
+            id: "notice-100-newest".into(),
+            from_me: false,
+            sender: String::new(),
+            push_name: String::new(),
+            ts: 100,
+            kind: "system".into(),
+            text: String::new(),
+            file_name: String::new(),
+            status: 0,
+        });
+
+        backfill_media(&ctx, None, chat.to_string(), None, "request-media-notice".into(), 1);
+
+        let Out::HistoryPage { state, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!(state, "failed");
+        assert!(ctx.backfill.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn one_alias_field_cannot_merge_two_existing_chats() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let pn = "5511999990046@s.whatsapp.net";
+        let other_pn = "5511999990047@s.whatsapp.net";
+        let lid = "100000000000046@lid";
+        for chat in [pn, other_pn, lid] {
+            db.ensure_chat(chat, false);
+        }
+        let mut same_namespace = history_text(pn, other_pn, "SAME", 100);
+        same_namespace.pn_jid = Some(other_pn.to_string());
+        let mut upgraded = Vec::new();
+        assert!(ingest_conversation(&db, &same_namespace, &mut upgraded).is_err());
+
+        let mut unverified_pair = history_text(pn, lid, "CROSS", 100);
+        unverified_pair.lid_jid = Some(lid.to_string());
+        assert!(ingest_conversation(&db, &unverified_pair, &mut upgraded).is_err());
+
+        assert_eq!(db.canonical(pn), pn);
+        assert_eq!(db.canonical(other_pn), other_pn);
+        assert_eq!(db.canonical(lid), lid);
+        assert!(db.message(pn, "SAME").is_none());
+        assert!(db.message(pn, "CROSS").is_none());
+        assert!(db.message(lid, "CROSS").is_none());
+    }
+
+    #[test]
+    fn a_conflicting_phone_session_fails_only_the_new_request() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990048@s.whatsapp.net";
+        let first = owned_request(&ctx, "request-first", "session-shared", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        let second = owned_request(&ctx, "request-second", "session-shared", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        assert!(register_pending(&ctx, first));
+
+        assert!(!register_pending(&ctx, second));
+
+        let Out::HistoryPage { request_id, state, .. } = next_page(&mut rx) else { panic!("the conflicting outcome") };
+        assert_eq!((request_id.as_str(), state), ("request-second", "failed"));
+        assert!(ctx.history().pending.contains_key("request-first"));
+        assert!(!ctx.history().pending.contains_key("request-second"));
+    }
+
+    #[test]
+    fn command_anchor_requires_the_stored_full_key() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let chat = "5511999990027@s.whatsapp.net";
+        db.ensure_chat(chat, false);
+        db.insert_message(chat, &parent_message("ANCHOR", chat, 100));
+
+        assert!(command_anchor(&db, chat, "ANCHOR", 100, Some(false), None).is_some());
+        assert!(command_anchor(&db, chat, "ANCHOR", 101, Some(false), None).is_none(), "the supplied timestamp must match");
+        assert!(command_anchor(&db, chat, "ANCHOR", 100, Some(true), None).is_none(), "the supplied sender must match");
+        assert!(command_anchor(&db, chat, "MISSING", 100, Some(false), None).is_none(), "metadata cannot substitute for a missing row");
+        assert!(command_anchor(&db, chat, "notice-missing", 100, Some(false), None).is_none(), "a local notice prefix cannot synthesize an anchor");
+    }
+
+    #[test]
+    fn command_anchor_does_not_collapse_jid_namespaces() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let group = "120363000000000027@g.us";
+        let author = "100000000000027@lid";
+        db.ensure_chat(group, true);
+        db.insert_message(group, &parent_message("ANCHOR", author, 100));
+
+        assert!(command_anchor(&db, group, "ANCHOR", 100, Some(false), Some(author)).is_some());
+        assert!(command_anchor(&db, group, "ANCHOR", 100, Some(false), None).is_none());
+        assert!(command_anchor(&db, group, "ANCHOR", 100, Some(false), Some("100000000000027@s.whatsapp.net")).is_none());
+    }
+
+    #[test]
+    fn invalid_history_keys_are_not_written_and_valid_rows_survive() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let chat = "5511999990028@s.whatsapp.net";
+        db.ensure_chat(chat, false);
+        let mut conversation = history_text(chat, chat, "GOOD", 100);
+        conversation.messages.extend(history_text(chat, "5511999990099@s.whatsapp.net", "CROSS-CHAT", 101).messages);
+        let mut upgraded = Vec::new();
+
+        let ingested = ingest_conversation(&db, &conversation, &mut upgraded)
+            .expect("row validation is explicit")
+            .expect("a visible conversation");
+
+        assert!(!ingested.validation.valid);
+        assert_eq!(ingested.validation.rows, [true, false]);
+        assert!(db.message(chat, "GOOD").is_some());
+        assert!(db.message(chat, "CROSS-CHAT").is_none());
+    }
+
+    #[test]
+    fn real_history_bubbles_require_timestamp_and_group_author() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let chat = "5511999990029@s.whatsapp.net";
+        let group = "120363000000000029@g.us";
+        db.ensure_chat(chat, false);
+        db.ensure_chat(group, true);
+        let mut upgraded = Vec::new();
+
+        let no_time = ingest_conversation(&db, &history_text(chat, chat, "NO-TIME", 0), &mut upgraded)
+            .expect("row validation is explicit").expect("a visible conversation");
+        let no_author = ingest_conversation(&db, &history_text(group, group, "NO-AUTHOR", 100), &mut upgraded)
+            .expect("row validation is explicit").expect("a visible conversation");
+
+        assert!(!no_time.validation.valid);
+        assert!(!no_author.validation.valid);
+        assert!(db.message(chat, "NO-TIME").is_none());
+        assert!(db.message(group, "NO-AUTHOR").is_none());
+    }
+
+    #[test]
+    fn visible_system_notices_require_timestamp_and_group_author() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let chat = "5511999990038@s.whatsapp.net";
+        let group = "120363000000000038@g.us";
+        let author = "100000000000038@lid";
+        db.ensure_chat(chat, false);
+        db.ensure_chat(group, true);
+        let mut upgraded = Vec::new();
+
+        let no_time = ingest_conversation(&db, &history_system_notice(chat, "NO-TIME", 0), &mut upgraded)
+            .expect("row validation is explicit").expect("a visible conversation");
+        let no_author = ingest_conversation(&db, &history_system_notice(group, "NO-AUTHOR", 100), &mut upgraded)
+            .expect("row validation is explicit").expect("a visible conversation");
+        assert!(!no_time.validation.valid);
+        assert!(!no_author.validation.valid);
+        assert!(db.message(chat, "NO-TIME").is_none());
+        assert!(db.message(group, "NO-AUTHOR").is_none());
+
+        let mut valid = history_system_notice(group, "NOTICE", 100);
+        {
+            let wmi = valid.messages[0].message.as_option_mut().expect("the notice");
+            wmi.key.as_option_mut().expect("the key").participant = Some(author.to_string());
+            wmi.participant = Some(author.to_string());
+        }
+        let valid = ingest_conversation(&db, &valid, &mut upgraded)
+            .expect("row validation is explicit").expect("a visible conversation");
+        assert!(valid.validation.valid);
+        assert_eq!(db.message(group, "NOTICE").map(|message| message.sender), Some(author.to_string()));
+    }
+
+    #[test]
+    fn nested_cross_chat_reaction_prevents_the_whole_row_write() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let chat = "5511999990039@s.whatsapp.net";
+        db.ensure_chat(chat, false);
+        let mut conversation = history_text(chat, chat, "REACTION", 100);
+        let mut reaction = wa::Reaction::default();
+        reaction.key = MessageField::some(test_key("5511999990099@s.whatsapp.net", "REACTION", false));
+        reaction.text = Some("x".into());
+        conversation.messages[0].message.as_option_mut().expect("the row").reactions.push(reaction);
+        let mut upgraded = Vec::new();
+
+        let ingested = ingest_conversation(&db, &conversation, &mut upgraded)
+            .expect("row validation is explicit").expect("a visible conversation");
+
+        assert!(!ingested.validation.valid);
+        assert!(db.message(chat, "REACTION").is_none());
+        assert!(db.reactions(chat, "REACTION").0.is_empty());
+    }
+
+    #[test]
+    fn conflicting_duplicate_ids_never_apply_side_effects() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let chat = "5511999990040@s.whatsapp.net";
+        db.ensure_chat(chat, false);
+        let mut conversation = history_text(chat, chat, "DUP", 100);
+        conversation.messages.extend(history_text(chat, chat, "DUP", 101).messages);
+        let mut upgraded = Vec::new();
+
+        let ingested = ingest_conversation(&db, &conversation, &mut upgraded)
+            .expect("row validation is explicit").expect("a visible conversation");
+        assert!(!ingested.validation.valid);
+        assert_eq!(ingested.validation.rows, [false, false]);
+        assert!(db.message(chat, "DUP").is_none());
+
+        db.insert_message(chat, &parent_message("STORED", chat, 100));
+        let ingested = ingest_conversation(&db, &history_text(chat, chat, "STORED", 101), &mut upgraded)
+            .expect("row validation is explicit").expect("a visible conversation");
+        assert!(!ingested.validation.valid);
+        assert_eq!(db.message(chat, "STORED").map(|message| message.ts), Some(100));
+    }
+
+    #[test]
+    fn identical_duplicate_key_remains_valid_for_a_resend() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let chat = "5511999990042@s.whatsapp.net";
+        db.ensure_chat(chat, false);
+        let mut conversation = history_text(chat, chat, "SAME", 100);
+        conversation.messages.extend(history_text(chat, chat, "SAME", 100).messages);
+        let mut upgraded = Vec::new();
+
+        let ingested = ingest_conversation(&db, &conversation, &mut upgraded)
+            .expect("row validation is explicit").expect("a visible conversation");
+
+        assert!(ingested.validation.valid);
+        assert_eq!(ingested.validation.rows, [true, true]);
+        assert!(db.message(chat, "SAME").is_some());
+    }
+
+    #[test]
+    fn malformed_envelope_is_rejected_before_alias_write() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let alias = "100000000000041@lid";
+        let mut conversation = history_text("not-a-jid", "5511999990041@s.whatsapp.net", "BAD", 100);
+        conversation.lid_jid = Some(alias.to_string());
+        let mut upgraded = Vec::new();
+
+        assert!(ingest_conversation(&db, &conversation, &mut upgraded).is_err());
+        assert_eq!(db.canonical(alias), alias, "the rejected envelope wrote no alias");
+    }
+
+    #[test]
+    fn history_anchor_preserves_a_verified_wire_alias() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let chat = "5511999990030@s.whatsapp.net";
+        let alias = "100000000000030@lid";
+        db.ensure_chat(chat, false);
+        db.add_alias(alias, chat);
+        let mut upgraded = Vec::new();
+
+        let ingested = ingest_conversation(&db, &history_text(chat, alias, "ALIASED", 100), &mut upgraded)
+            .expect("row validation is explicit").expect("a visible conversation");
+
+        assert!(ingested.validation.valid);
+        assert_eq!(ingested.validation.anchors.len(), 1);
+        assert_eq!(ingested.validation.anchors[0].remote_jid, alias);
+        assert!(db.message(chat, "ALIASED").is_some());
+    }
+
+    #[test]
+    fn alias_ingested_before_upsert_uses_the_existing_chat_as_survivor() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let pn = "5511999990031@s.whatsapp.net";
+        let lid = "100000000000031@lid";
+        db.ensure_chat(lid, false);
+        let mut conversation = history_text(pn, pn, "NEW", 100);
+        conversation.lid_jid = Some(lid.to_string());
+        let mut upgraded = Vec::new();
+
+        let ingested = ingest_conversation(&db, &conversation, &mut upgraded)
+            .expect("row validation is explicit").expect("a visible conversation");
+
+        assert_eq!(ingested.chat_id, lid);
+        assert_eq!(db.canonical(pn), lid);
+        assert!(db.chat(pn).is_none(), "the alias must not leave a second chat under the envelope id");
+        assert!(db.message(lid, "NEW").is_some());
+    }
+
+    #[tokio::test]
+    async fn watchdog_has_an_explicit_terminal_state() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990017@s.whatsapp.net";
+        let mut pending = owned_request(&ctx, "request-h", "session-h", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        pending.timeout = Duration::from_millis(5);
+        assert!(register_pending(&ctx, pending.clone()));
+        spawn_history_watchdog(&ctx, None, &pending);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let Out::HistoryPage { request_id, state, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!(request_id, "request-h");
+        assert_eq!(state, "timedOut");
+        assert!(!ctx.history().pending.contains_key("request-h"));
+    }
+
+    #[test]
+    fn cancellation_and_retirement_are_terminal_and_owned() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990018@s.whatsapp.net";
+        let first = owned_request(&ctx, "request-i1", "session-i1", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        let second = owned_request(&ctx, "request-i2", "session-i2", chat, "ANCHOR", 100, HistoryKind::ScrollBack);
+        assert!(register_pending(&ctx, first));
+        assert!(register_pending(&ctx, second));
+
+        cancel_history(&ctx, "request-i1");
+        let Out::HistoryPage { request_id, state, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!((request_id.as_str(), state), ("request-i1", "cancelled"));
+        ctx.sync().banner = true;
+        retire_history(&ctx, "test connection retired");
+        let Out::HistoryPage { request_id, state, .. } = next_page(&mut rx) else { panic!("a history page") };
+        assert_eq!((request_id.as_str(), state), ("request-i2", "retired"));
+        assert!(ctx.history().pending.is_empty());
+        assert!(!ctx.sync().banner);
+    }
+
+    #[test]
+    fn failed_full_chunk_clears_the_old_percentage() {
+        let (ctx, mut rx) = history_context();
+        {
+            let mut sync = ctx.sync();
+            sync.banner = true;
+            sync.connected = true;
+            sync.last_chunk = Some(std::time::Instant::now());
+        }
+
+        history_chunk_failed(&ctx, wa::history_sync::HistorySyncType::FULL as i32, "bad fixture chunk");
+
+        assert!(!ctx.sync().banner);
+        let Out::Status { state, .. } = next_page(&mut rx) else { panic!("a status event") };
+        assert_eq!(state, "connected");
+    }
+
+    #[test]
+    fn failed_chunk_also_ends_the_first_sync() {
+        let (ctx, mut rx) = history_context();
+        let _ = ctx.db().set_flag(FIRST_SYNC_FLAG);
+        {
+            let mut sync = ctx.sync();
+            sync.active = true;
+            sync.started = Some(std::time::Instant::now());
+            sync.banner = true;
+        }
+
+        history_chunk_failed(&ctx, wa::history_sync::HistorySyncType::RECENT as i32, "bad fixture chunk");
+
+        assert!(!ctx.sync().active);
+        assert!(!ctx.sync().banner);
+        assert!(!ctx.db().flag(FIRST_SYNC_FLAG));
+        let Out::Status { state, .. } = next_page(&mut rx) else { panic!("a status event") };
+        assert_eq!(state, "connecting");
+    }
+
+    #[test]
+    fn around_window_contains_a_target_inside_the_visible_time_span() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990019@s.whatsapp.net";
+        ctx.db().ensure_chat(chat, false);
+        for (id, ts) in [("A", 100), ("B", 200), ("C", 300)] {
+            ctx.db().insert_message(chat, &parent_message(id, chat, ts));
+        }
+
+        load_around(
+            &ctx,
+            chat.to_string(),
+            300,
+            "C".into(),
+            Some(false),
+            Some(chat.to_string()),
+            200,
+            "B".into(),
+            Some(false),
+            Some(chat.to_string()),
+            "request-around".into(),
+            9,
+        );
+
+        let Out::HistoryPage { kind, insertion, messages, target_found, state, .. } = next_page(&mut rx)
+        else {
+            panic!("a history page")
+        };
+        assert_eq!(kind, "around");
+        assert_eq!(insertion, "reveal");
+        assert!(target_found);
+        assert_eq!(state, "succeeded");
+        assert_eq!(messages.iter().map(|message| message.id.as_str()).collect::<Vec<_>>(), ["A", "B", "C"]);
+    }
+
+    #[test]
+    fn missing_around_target_is_an_explicit_failed_result() {
+        let (ctx, mut rx) = history_context();
+        let chat = "5511999990020@s.whatsapp.net";
+        ctx.db().ensure_chat(chat, false);
+        ctx.db().insert_message(chat, &parent_message("C", chat, 300));
+
+        load_around(
+            &ctx,
+            chat.to_string(),
+            300,
+            "C".into(),
+            Some(false),
+            Some(chat.to_string()),
+            200,
+            "MISSING".into(),
+            Some(false),
+            Some(chat.to_string()),
+            "request-missing-around".into(),
+            9,
+        );
+
+        let Out::HistoryPage { messages, target_found, state, reason, .. } = next_page(&mut rx)
+        else {
+            panic!("a history page")
+        };
+        assert!(messages.is_empty());
+        assert!(!target_found);
+        assert_eq!(state, "failed");
+        assert!(reason.is_some());
+    }
+
+    #[test]
+    fn ab_page_count_has_a_bounded_fallback() {
+        assert_eq!(history_page_count(50, 100), 50);
+        assert_eq!(history_page_count(0, 100), 100);
+        assert_eq!(history_page_count(-1, 0), 1);
+        assert_eq!(history_page_count(i32::MAX, DEFAULT_HISTORY_PAGE), MAX_HISTORY_PAGE);
     }
 }

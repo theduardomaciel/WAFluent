@@ -63,6 +63,13 @@ impl OwnedBoundConnection {
 }
 
 impl Client {
+    /// The authenticated connection generation detached work was admitted under.
+    /// Public for consumers that register owned work before awaiting a send and must
+    /// reject that work if the connection changes before the send starts.
+    pub fn connection_generation(&self) -> u64 {
+        self.connection_generation.load(Ordering::SeqCst)
+    }
+
     pub(crate) fn capture_connection_scope(&self) -> Result<BoundConnection<'_>, ClientError> {
         if !self.can_reach_server() {
             return Err(ClientError::NotConnected);

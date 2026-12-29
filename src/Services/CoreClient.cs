@@ -66,6 +66,11 @@ public sealed record MessagesEvent(string ChatId, List<MessageDto>? Messages);
 /// <summary>Messages older than the ones shown, and whether the phone has nothing older (`Out::OlderMessages`).</summary>
 public sealed record OlderMessagesEvent(string ChatId, List<MessageDto>? Messages, bool Complete);
 
+/// <summary>One history response owned by a requesting view (`Out::HistoryPage`).</summary>
+public sealed record HistoryPageEvent(
+    string ChatId, string RequestId, ulong Generation, string Kind, string Insertion, string View,
+    List<MessageDto>? Messages, bool Complete, bool TargetFound, string State, string? Reason);
+
 /// <summary>The chat list, read in one pass (protocol.rs, `Out::Chats`).</summary>
 public sealed record ChatsEvent(ChatDto[]? Chats);
 
@@ -121,6 +126,7 @@ public sealed class CoreClient : IDisposable
     private bool _disposed;
 
     public event Action<string, string?, string?>? StatusChanged;     // state, detail's key, what it names
+    public event Action<uint, ulong>? HistoryConfigReceived;          // bounded AB page count, answer timeout ms
     /// <summary>Just linked, and the recent chats are still arriving from the phone (as of the last status).</summary>
     public bool FirstSync { get; private set; }
     /// <summary>How far that first sync is, 0-100; null when it isn't running.</summary>
@@ -130,7 +136,8 @@ public sealed class CoreClient : IDisposable
     public event Action<ChatDto>? ChatReceived;                      // one chat changed
     public event Action<string, IReadOnlyList<MessageDto>>? MessagesReceived;
     public event Action<string, MessageDto>? MessageReceived;
-    public event Action<string, IReadOnlyList<MessageDto>, bool>? OlderMessagesReceived;   // chat, messages, complete
+    public event Action<string, IReadOnlyList<MessageDto>, bool>? OlderMessagesReceived;   // channel pages, messages, complete
+    public event Action<HistoryPageEvent>? HistoryPageReceived;                            // one owned normal-chat response
     public event Action<string, string, IReadOnlyList<MessageDto>, long?>? SearchResults;  // chat, query, results, oldest time
     public event Action<string, string?, long>? FoundMessage;
     public event Action<string, string, IReadOnlyList<ReceiptDto>>? MessageInfoReceived;
@@ -215,15 +222,22 @@ public sealed class CoreClient : IDisposable
 
     // ───────────── Commands ─────────────
 
-    public void LoadMessages(string chatId, int limit = 300) => Send(new { cmd = "loadMessages", chatId, limit });
+    public void LoadMessages(string chatId, int limit, string requestId, ulong generation) =>
+        Send(new { cmd = "loadMessages", chatId, limit, requestId, generation });
 
-    /// <summary>Messages before the given one: from the local store, else requested from the phone.</summary>
-    public void LoadOlder(string chatId, long beforeTs, string beforeId, int limit = 100) =>
-        Send(new { cmd = "loadOlder", chatId, beforeTs, beforeId, limit });
+    /// <summary>Messages before the given full anchor: from the local store, else requested from the phone.</summary>
+    public void LoadOlder(string chatId, long beforeTs, string beforeId, bool beforeFromMe, string? beforeParticipant,
+                          int limit, string requestId, ulong generation) =>
+        Send(new { cmd = "loadOlder", chatId, beforeTs, beforeId, beforeFromMe, beforeParticipant, limit, requestId, generation });
 
-    /// <summary>Everything older than the given message back to <paramref name="untilTs"/> (answered by OlderMessagesReceived).</summary>
-    public void LoadOlderUntil(string chatId, long beforeTs, string beforeId, long untilTs) =>
-        Send(new { cmd = "loadOlderUntil", chatId, beforeTs, beforeId, untilTs });
+    /// <summary>A local around-window owned by one reveal request; it never becomes an automatic scroll-back.</summary>
+    public void LoadOlderUntil(string chatId, long beforeTs, string beforeId, bool beforeFromMe, string? beforeParticipant,
+                               long untilTs, string targetId, string requestId, ulong generation,
+                               bool? targetFromMe = null, string? targetParticipant = null) =>
+        Send(new { cmd = "loadOlderUntil", chatId, beforeTs, beforeId, beforeFromMe, beforeParticipant,
+                   untilTs, targetId, targetFromMe, targetParticipant, requestId, generation });
+
+    public void CancelHistory(string requestId) => Send(new { cmd = "cancelHistory", requestId });
 
     /// <summary>Messages in a chat containing the text, newest first (answered by SearchResults).</summary>
     public void SearchMessages(string chatId, string query) => Send(new { cmd = "searchMessages", chatId, query });
@@ -303,9 +317,10 @@ public sealed class CoreClient : IDisposable
 
     /// <summary>
     /// Fill in media details for messages stored before media support existed: the phone
-    /// resends the 50 messages before <paramref name="beforeId"/> (default: the newest).
+    /// resends the AB-configured window before <paramref name="beforeId"/> (default: the newest).
     /// </summary>
-    public void BackfillMedia(string chatId, string? beforeId) => Send(new { cmd = "backfillMedia", chatId, beforeId });
+    public void BackfillMedia(string chatId, string? beforeId, string requestId, ulong generation) =>
+        Send(new { cmd = "backfillMedia", chatId, beforeId, requestId, generation });
 
     /// <summary>Sends text, quoting <paramref name="replyTo"/> when set. Answered by Sent / SendFailed with <paramref name="tempId"/>.</summary>
     public void SendText(string chatId, string text, string? replyTo, string tempId, IReadOnlyList<string>? mentions = null, LinkPreviews.Card? link = null,
@@ -511,6 +526,7 @@ public sealed class CoreClient : IDisposable
     /// <summary>The tag and kind serde writes first on the line for the events worth skipping the document for.</summary>
     private const string MessagesTag = "{\"type\":\"messages\",";
     private const string OlderMessagesTag = "{\"type\":\"olderMessages\",";
+    private const string HistoryPageTag = "{\"type\":\"historyPage\",";
     private const string ChatsTag = "{\"type\":\"chats\",";
 
     private void Dispatch(string line)
@@ -518,7 +534,7 @@ public sealed class CoreClient : IDisposable
         // A page of a chat is a few hundred KB, and reading it twice — parse the line into a
         // document, then deserialize the bubbles back out of it — costs as much again as the page
         // is worth. Serde writes the tag first (`#[serde(tag = "type")]`, protocol.rs), so the kind
-        // of event is the first thing on the line and these three are read straight into their DTOs.
+        // of event is the first thing on the line and these four are read straight into their DTOs.
         if (line.StartsWith(MessagesTag, StringComparison.Ordinal)
             && JsonSerializer.Deserialize<MessagesEvent>(line, Json) is { } page)
         {
@@ -531,6 +547,12 @@ public sealed class CoreClient : IDisposable
             Post(() => OlderMessagesReceived?.Invoke(olderPage.ChatId, olderPage.Messages ?? [], olderPage.Complete));
             return;
         }
+        if (line.StartsWith(HistoryPageTag, StringComparison.Ordinal)
+            && JsonSerializer.Deserialize<HistoryPageEvent>(line, Json) is { } historyPage)
+        {
+            Post(() => HistoryPageReceived?.Invoke(historyPage));
+            return;
+        }
         if (line.StartsWith(ChatsTag, StringComparison.Ordinal)
             && JsonSerializer.Deserialize<ChatsEvent>(line, Json) is { } chatList)
         {
@@ -541,6 +563,11 @@ public sealed class CoreClient : IDisposable
         var root = doc.RootElement;
         switch (root.GetProperty("type").GetString())
         {
+            case "historyConfig":
+                var historyCount = root.GetProperty("count").GetUInt32();
+                var historyTimeout = root.GetProperty("timeoutMs").GetUInt64();
+                Post(() => HistoryConfigReceived?.Invoke(historyCount, historyTimeout));
+                break;
             case "status":
                 var state = root.GetProperty("state").GetString() ?? "";
                 var detail = root.TryGetProperty("detail", out var d) ? d.GetString() : null;
@@ -605,6 +632,10 @@ public sealed class CoreClient : IDisposable
                 var foundId = root.TryGetProperty("messageId", out var f) && f.ValueKind == JsonValueKind.String ? f.GetString() : null;
                 var foundTs = root.GetProperty("ts").GetInt64();
                 Post(() => FoundMessage?.Invoke(foundChat, foundId, foundTs));
+                break;
+            case "historyPage":
+                if (root.Deserialize<HistoryPageEvent>(Json) is { } ownedPage)
+                    Post(() => HistoryPageReceived?.Invoke(ownedPage));
                 break;
             case "olderMessages":
                 var olderChat = root.GetProperty("chatId").GetString() ?? "";

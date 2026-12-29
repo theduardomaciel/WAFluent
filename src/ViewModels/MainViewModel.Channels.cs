@@ -49,7 +49,7 @@ public sealed partial class MainViewModel
         };
         core.ChannelChanged += id =>
         {
-            if (_selectedChat?.Id == id) core.LoadMessages(id);
+            if (_selectedChat?.Id == id && _byId.TryGetValue(id, out var channel)) ReloadChannel(channel);
             core.LoadChannels();
         };
     }
@@ -139,6 +139,13 @@ public sealed partial class MainViewModel
         if (_core is null) Toast?.Invoke(true, Helpers.Loc.T(action switch { "follow" => "toast.following", "unfollow" => "toast.unfollowed", "mute" => "toast.channelMuted", _ => "toast.channelUnmuted" }));
     }
 
+    /// <summary>Reloads an already-open channel without clearing its live, loaded collection first.</summary>
+    private void ReloadChannel(Chat chat)
+    {
+        NextHistoryGeneration(chat);
+        _core?.LoadMessages(chat.Id, 300, NewRequestId(), chat.HistoryGeneration);
+    }
+
     /// <summary>Shows a channel's posts in the conversation pane.</summary>
     public void OpenChannel(ChannelDto channel)
     {
@@ -148,7 +155,13 @@ public sealed partial class MainViewModel
             chat = new Chat { Id = channel.Id, IsChannel = true, Name = channel.Name, AvatarPath = channel.Avatar, Status = FollowersText(channel.Followers) };
             _byId[channel.Id] = chat;
         }
-        if (_core is not null) chat.MessagesLoaded = false;   // read again each time: posts and their reaction counts move
+        if (_core is not null)
+        {
+            // Read again each time: posts and reaction counts move. Re-clicking the open channel
+            // must reload explicitly because SelectedChat's equality guard will not call Open().
+            if (ReferenceEquals(chat, _selectedChat)) ReloadChannel(chat);
+            else chat.MessagesLoaded = false;
+        }
         else if (chat.Messages.Count == 0)
         {
             string[] posts =

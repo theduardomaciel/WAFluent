@@ -39,6 +39,9 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         progress: Option<u32>,
     },
+    /// Bounded on-demand history policy read from WhatsApp's AB props on each connection.
+    /// The app uses the count to batch media windows and the timeout to bound its fallback timer.
+    HistoryConfig { count: u32, timeout_ms: u64 },
     /// Pairing QR payload; render it as a QR code. Replaced every ~20 s until scanned.
     Qr { code: String, timeout_secs: u64 },
     /// Full chat list snapshot (sent on connect and after each history-sync chunk).
@@ -52,6 +55,29 @@ pub enum Event {
     /// Reply to `loadOlder`: messages older than the anchor, oldest first.
     /// `complete` = the phone has nothing older; stop asking.
     OlderMessages { chat_id: String, messages: Vec<MessageDto>, complete: bool },
+    /// One owned history response. Unlike the older page events, this carries the identity of
+    /// the request and the insertion its requesting view authorized. Channel pages and chat
+    /// clearing intentionally stay on `messages`/`olderMessages`.
+    HistoryPage {
+        chat_id: String,
+        request_id: String,
+        generation: u64,
+        /// initialPage | scrollBack | around | mediaBackfill | groupBundle
+        kind: &'static str,
+        /// replace | prepend | reveal | storeOnly
+        insertion: &'static str,
+        /// The collection that authorized this insertion (conversation | media | group).
+        view: &'static str,
+        messages: Vec<MessageDto>,
+        /// Scroll-back: the phone established the chat's start. Around: reserved for history end.
+        complete: bool,
+        /// Around only: the requested target is in this page or already in the store.
+        target_found: bool,
+        /// pending | succeeded | empty | failed | cancelled | timedOut | retired | retrying
+        state: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     /// Search results; `oldest_ts`: the oldest message this PC has for the chat (older ones
     /// are only on the phone).
     SearchResults { chat_id: String, query: String, results: Vec<MessageDto>, oldest_ts: Option<i64> },
@@ -471,13 +497,54 @@ pub enum DownloadWhen {
 #[derive(Deserialize, Debug)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Command {
-    LoadMessages { chat_id: String, limit: Option<u32> },
+    LoadMessages {
+        chat_id: String,
+        limit: Option<u32>,
+        #[serde(default)]
+        request_id: String,
+        #[serde(default)]
+        generation: u64,
+    },
     /// Messages before (`before_ts`, `before_id`): served from the local store,
     /// or requested from the phone (history sync on demand) when the store has none.
-    LoadOlder { chat_id: String, before_ts: i64, before_id: String, limit: Option<u32> },
-    /// Everything older than (before_ts, before_id) back to `until_ts`, plus a little before
-    /// it: to show a search result or a date that isn't loaded yet. Answered by `olderMessages`.
-    LoadOlderUntil { chat_id: String, before_ts: i64, before_id: String, until_ts: i64 },
+    LoadOlder {
+        chat_id: String,
+        before_ts: i64,
+        before_id: String,
+        #[serde(default)]
+        before_from_me: Option<bool>,
+        #[serde(default)]
+        before_participant: Option<String>,
+        limit: Option<u32>,
+        #[serde(default)]
+        request_id: String,
+        #[serde(default)]
+        generation: u64,
+    },
+    /// A reveal's local window back to its target. This is deliberately not an ODHS
+    /// reverse-history request: Web uses a separate around-context collection for that.
+    LoadOlderUntil {
+        chat_id: String,
+        before_ts: i64,
+        before_id: String,
+        #[serde(default)]
+        before_from_me: Option<bool>,
+        #[serde(default)]
+        before_participant: Option<String>,
+        until_ts: i64,
+        #[serde(default)]
+        target_id: String,
+        #[serde(default)]
+        target_from_me: Option<bool>,
+        #[serde(default)]
+        target_participant: Option<String>,
+        #[serde(default)]
+        request_id: String,
+        #[serde(default)]
+        generation: u64,
+    },
+    /// Stop waiting for an owned history request. A late answer is still ingested store-only.
+    CancelHistory { request_id: String },
     /// Change the text of one of your messages (WhatsApp allows 15 minutes after sending).
     EditMessage { chat_id: String, message_id: String, text: String },
     /// Who got and read one of your messages; answered by `messageInfo`.
@@ -494,10 +561,17 @@ pub enum Command {
         #[serde(default)]
         force: bool,
     },
-    /// Messages stored before media support have no download details: re-request the 50
-    /// messages before `before_id` (default: the newest) from the phone. Each message that
-    /// gains its details comes back as `messageUpdated`.
-    BackfillMedia { chat_id: String, before_id: Option<String> },
+    /// Messages stored before media support have no download details: re-request a bounded
+    /// window before `before_id` (default: the newest) from the phone. Each message that
+    /// gains its details comes back as `messageUpdated`; the page itself is store-only.
+    BackfillMedia {
+        chat_id: String,
+        before_id: Option<String>,
+        #[serde(default)]
+        request_id: String,
+        #[serde(default)]
+        generation: u64,
+    },
     /// What the saved attachments take, by kind and by chat; answered by `storage`.
     StorageUsage,
     /// How attachments are saved as they arrive (Settings › Download attachments): "always",

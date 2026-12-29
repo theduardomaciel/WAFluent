@@ -819,6 +819,10 @@ fn history_sync_on_demand_message(
             proto.oldest_msg_from_me = Some(oldest_msg_from_me);
             proto.oldest_msg_timestamp_ms = Some(oldest_msg_timestamp_ms);
             proto.on_demand_msg_count = Some(count);
+            // WA Web's captured request asks for an inline answer. accountLid was absent in
+            // that capture and the destination already prefers the account LID; mode is not
+            // exposed by the generated 0.9 struct, so neither is invented here.
+            proto.support_inline_response = Some(true);
             proto
         });
         proto
@@ -1320,6 +1324,27 @@ impl Client {
         Ok(Some(request_id))
     }
 
+    /// The page size and answer timeout WA Web configures for on-demand history.
+    ///
+    /// The registry defaults apply when the server has not sent a value, just as they do for
+    /// the send path itself. Keeping this read beside the send path prevents an app from
+    /// silently using a different page size or watchdog from the phone's configuration. A
+    /// nonpositive count is returned as zero so the caller can apply its own bounded fallback.
+    pub async fn history_sync_on_demand_config(&self) -> (i32, std::time::Duration) {
+        let count = self
+            .ab_props()
+            .get_int(wacore::iq::abprops::web::HISTORY_SYNC_ON_DEMAND_MESSAGE_COUNT)
+            .await;
+        let timeout_ms = self
+            .ab_props()
+            .get_int(wacore::iq::abprops::web::HISTORY_SYNC_ON_DEMAND_TIMEOUT_MS)
+            .await;
+        (
+            count.clamp(0, i32::MAX as i64) as i32,
+            std::time::Duration::from_millis(timeout_ms.max(0) as u64),
+        )
+    }
+
     /// Request on-demand message history from the primary phone via PDO.
     ///
     /// An identical request that is already pending returns the pending
@@ -1346,7 +1371,7 @@ impl Client {
             oldest_msg_timestamp_ms,
             count,
         );
-        self.fetch_message_history_inner(key, request_id.as_str(), false)
+        self.fetch_message_history_inner(key, request_id.as_str(), false, None)
             .await
     }
 
@@ -1380,7 +1405,32 @@ impl Client {
             oldest_msg_timestamp_ms,
             count,
         );
-        self.fetch_message_history_inner(key, request_id.as_str(), true)
+        self.fetch_message_history_inner(key, request_id.as_str(), true, None)
+            .await?;
+        Ok(())
+    }
+
+    /// Request on-demand history with a caller-supplied session ID and the exact
+    /// timeout snapshot shared with the caller's watchdog and UI. This prevents an
+    /// AB update during a connection from giving those three consumers different deadlines.
+    pub async fn fetch_message_history_with_id_and_timeout(
+        self: &Arc<Self>,
+        chat_jid: &Jid,
+        oldest_msg_id: &str,
+        oldest_msg_from_me: bool,
+        oldest_msg_timestamp_ms: i64,
+        count: i32,
+        request_id: &crate::MessageId,
+        timeout: std::time::Duration,
+    ) -> Result<(), PdoError> {
+        let key = OnDemandHistoryKey::from_ask(
+            chat_jid,
+            oldest_msg_id,
+            oldest_msg_from_me,
+            oldest_msg_timestamp_ms,
+            count,
+        );
+        self.fetch_message_history_inner(key, request_id.as_str(), true, Some(timeout))
             .await?;
         Ok(())
     }
@@ -1398,6 +1448,7 @@ impl Client {
         key: OnDemandHistoryKey,
         request_id: &str,
         explicit: bool,
+        timeout_override: Option<std::time::Duration>,
     ) -> Result<String, PdoError> {
         // Bind the originating account, connection generation, and the
         // per-connection shutdown signal before the first await. Every
@@ -1414,14 +1465,18 @@ impl Client {
         };
 
         // WA Web reads its in-flight timeout from this AB prop when it
-        // registers the ask. The prop is in the watched interest set, so
-        // the server value is retained and the registry default applies
-        // when none was sent.
-        let timeout_ms = self
-            .ab_props()
-            .get_int(wacore::iq::abprops::web::HISTORY_SYNC_ON_DEMAND_TIMEOUT_MS)
-            .await;
-        let timeout = std::time::Duration::from_millis(timeout_ms.max(0) as u64);
+        // registers the ask. A caller with a versioned policy snapshot passes
+        // that exact value instead, so no second read can change the deadline.
+        let timeout = match timeout_override {
+            Some(timeout) => timeout,
+            None => {
+                let timeout_ms = self
+                    .ab_props()
+                    .get_int(wacore::iq::abprops::web::HISTORY_SYNC_ON_DEMAND_TIMEOUT_MS)
+                    .await;
+                std::time::Duration::from_millis(timeout_ms.max(0) as u64)
+            }
+        };
 
         let registry = &self.snapshot_recovery().on_demand_history;
         loop {
@@ -1532,7 +1587,15 @@ impl Client {
                             Ok(entry.request_id.clone())
                         }
                         Err(error) => {
-                            entry.settle_send(ODHS_FAILED);
+                            let settled = entry.settle_send(ODHS_FAILED);
+                            if !settled
+                                && entry.outcome.load(std::sync::atomic::Ordering::Acquire) == ODHS_ANSWERED
+                            {
+                                // Live intake answered while the send was still running. That
+                                // answer owns the result; a later transport error cannot erase it.
+                                entry.settled.notify(usize::MAX);
+                                return Ok(entry.request_id.clone());
+                            }
                             registry.remove_if_current(&entry);
                             entry.settled.notify(usize::MAX);
                             if retired(self) {
@@ -2814,6 +2877,8 @@ mod tests {
         assert_eq!(request.oldest_msg_from_me, Some(true));
         assert_eq!(request.oldest_msg_timestamp_ms, Some(1_700_000_123));
         assert_eq!(request.on_demand_msg_count, Some(50));
+        assert_eq!(request.support_inline_response, Some(true));
+        assert_eq!(request.account_lid, None, "the captured Web request omitted accountLid");
 
         // The chat JID reaches the wire exactly as the caller wrote it,
         // device part included.
@@ -4665,6 +4730,59 @@ mod tests {
                 .unwrap();
             assert_ne!(repeated, "EARLY_ON_DEMAND_1");
             assert_eq!(transport.sent().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn early_on_demand_answer_survives_a_send_that_then_fails() {
+            let (client, transport, info) = on_demand_client().await;
+            let chat: Jid = "12025550123@s.whatsapp.net".parse().unwrap();
+            let answer_info = own_primary_info(&info, &chat);
+            let (entered, release) = failure_socket(&client);
+            let request_id = crate::MessageId::new("EARLY_ON_DEMAND_FAIL").unwrap();
+            let job = {
+                let client = client.clone();
+                let chat = chat.clone();
+                let request_id = request_id.clone();
+                tokio::spawn(async move {
+                    client
+                        .fetch_message_history_with_id(
+                            &chat,
+                            "OLDEST",
+                            false,
+                            1_700_000_123,
+                            50,
+                            &request_id,
+                        )
+                        .await
+                })
+            };
+            wait_gate_entered(&entered).await;
+            // The answer arrives at live intake while the send is gated,
+            // so intake marks the entry ODHS_ANSWERED before the send can
+            // settle it; outbound settling is skipped because the gated
+            // send itself is the outbound work still running.
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                answer_on_demand_live_inner(&client, &answer_info, "EARLY_ON_DEMAND_FAIL", false),
+            )
+            .await
+            .unwrap();
+            // Releasing the gate now fails the send. That failure must not
+            // erase the answer that already completed the entry.
+            release.send(()).await.unwrap();
+            // Pre-arm a second release for the answer's ack batch, which
+            // parks on the same gate; the failed write poisons the socket
+            // either way.
+            let _ = release.send(()).await;
+            join_bounded(job)
+                .await
+                .expect("the already-answered ask succeeds when its send fails");
+            assert_eq!(
+                client.snapshot_recovery().on_demand_history.lock().len(),
+                0,
+                "the answered entry stays retired rather than resurrected"
+            );
+            assert!(transport.sent().is_empty());
         }
 
         #[tokio::test]

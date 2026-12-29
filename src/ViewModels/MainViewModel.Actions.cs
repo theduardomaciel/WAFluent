@@ -240,9 +240,10 @@ public sealed partial class MainViewModel
     private void RemoveChat(string chatId)
     {
         if (!_byId.TryGetValue(chatId, out var chat)) return;
+        if (chat == _selectedChat) SelectedChat = null;
+        else NextHistoryGeneration(chat);
         _allChats.Remove(chat);
         _byId.Remove(chatId);
-        if (chat == _selectedChat) SelectedChat = null;
         SyncVisible();
     }
 

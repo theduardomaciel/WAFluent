@@ -75,7 +75,7 @@ pub(crate) fn backfill_notices_once(ctx: &Ctx) {
             peers: vec![chat_id],
         }) as usize;
     }
-    db.set_flag(FLAG);
+    let _ = db.set_flag(FLAG);
     if added > 0 {
         info!("call history: {added} earlier calls made here added");
     }
@@ -164,7 +164,7 @@ pub(crate) fn resync_once(ctx: &Ctx, client: &Arc<Client>) {
     }
     // A first link: the sticker resync (which replays everything) hasn't run yet and brings these too.
     if !ctx.db().flag(crate::STICKERS_SYNCED) {
-        ctx.db().set_flag(FLAG);
+        let _ = ctx.db().set_flag(FLAG);
         return;
     }
     let (ctx, client) = (ctx.clone(), Arc::clone(client));
@@ -188,7 +188,7 @@ pub(crate) fn resync_once(ctx: &Ctx, client: &Arc<Client>) {
             let _ = backend.clear_mutation_macs(name.as_str()).await;
             client.process_sync_task(MajorSyncTask::AppStateSync { name, full_sync: true }).await;
         }
-        ctx.db().set_flag(FLAG);
+        let _ = ctx.db().set_flag(FLAG);
         info!("call history synced: {} calls", ctx.db().calls(1000).len());
         ctx.calls_dirty.notify_one();
     });
@@ -208,7 +208,7 @@ pub(crate) fn request_history_once(ctx: &Ctx, client: &Arc<Client>) {
         match client.request_full_history_sync(None, Some(365)).await {
             Ok(_) => {
                 info!("call history: asked the phone for a full history sync");
-                ctx.db().set_flag(FLAG);
+                let _ = ctx.db().set_flag(FLAG);
             }
             Err(e) => warn!("call history: the phone couldn't be asked for its history: {e}"),
         }

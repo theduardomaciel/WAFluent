@@ -167,7 +167,7 @@ pub(crate) fn resync_once(ctx: &Ctx, client: &Arc<Client>) {
                 }
             }
         }
-        ctx.db().set_flag(SYNCED);
+        let _ = ctx.db().set_flag(SYNCED);
         info!("favourites synced: {} on the phone", ctx.db().favorite_chats().len());
         send(&ctx);
     });

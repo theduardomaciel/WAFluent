@@ -68,7 +68,7 @@ pub fn retry_missing_once(ctx: &Ctx) {
     let db = ctx.db();
     if !db.flag(FLAG) {
         db.forget_missing_lid_avatars();
-        db.set_flag(FLAG);
+        let _ = db.set_flag(FLAG);
     }
 }
 

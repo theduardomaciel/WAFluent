@@ -14,11 +14,17 @@ public sealed partial class MainViewModel : Observable
     private readonly CoreClient? _core;
     private readonly List<Chat> _allChats = new();
     private readonly Dictionary<string, Chat> _byId = new();
+    private sealed record HistoryRequest(
+        string Id, Chat Chat, ulong Generation, string Kind, string Insertion, string View,
+        string AnchorId, long AnchorTs, string? TargetId);
+    private readonly Dictionary<string, HistoryRequest> _historyRequests = new();
     private Chat? _selectedChat;
     private string _searchText = "";
     private ConnectionState _state;
     private string? _statusDetail;
     private ImageSource? _qrImage;
+    private int _historyPageCount = 50;
+    private TimeSpan _historyTimeout = TimeSpan.FromSeconds(10);
 
     public ObservableCollection<Chat> Chats { get; } = new();
 
@@ -50,12 +56,18 @@ public sealed partial class MainViewModel : Observable
 
         _state = ConnectionState.Starting;
         core.StatusChanged += OnStatus;
+        core.HistoryConfigReceived += (count, timeoutMs) =>
+        {
+            _historyPageCount = (int)Math.Clamp(count, 1U, 500U);
+            _historyTimeout = TimeSpan.FromMilliseconds(Math.Clamp(timeoutMs, 1000UL, 120000UL));
+        };
         core.QrReceived += OnQr;
         core.ChatsReceived += OnChats;
         core.ChatReceived += dto => { Upsert(dto); Reorder(); SyncVisible(); };
         core.MessagesReceived += OnMessages;
         core.MessageReceived += OnMessage;
         core.OlderMessagesReceived += OnOlderMessages;
+        core.HistoryPageReceived += OnHistoryPage;
         core.AvatarReceived += OnAvatar;
         core.ExportLinesReceived += OnExportLines;
         // A sticker with sound arrives as two files: the sticker, then its track, filed under the
@@ -120,6 +132,13 @@ public sealed partial class MainViewModel : Observable
     /// <summary>A chat's messages with albums opened up into their items.</summary>
     public static IEnumerable<Message> Everything(Chat chat) =>
         chat.Messages.SelectMany(m => m.AlbumItems ?? (IEnumerable<Message>)[m]);
+
+    /// <summary>The oldest real wire key; album rows and local `notice-` rows are not phone anchors.</summary>
+    private static Message? OldestMessage(Chat chat) =>
+        Everything(chat).FirstOrDefault(message => message.Kind != MessageKind.DateDivider && !message.Id.StartsWith("notice-"));
+
+    private static HashSet<string> MessageIds(Chat chat) =>
+        Everything(chat).Select(message => message.Id).ToHashSet();
 
     /// <summary>
     /// Auto-downloads pictures, stickers and voice notes for messages now on screen, like
@@ -217,10 +236,94 @@ public sealed partial class MainViewModel : Observable
         _core.DownloadMedia(_selectedChat.Id, message.Id, force: true);
     }
 
+    private static string NewRequestId() => Guid.NewGuid().ToString("N");
+
+    /// <summary>Cancels every request owned by this chat object and starts a new view generation.</summary>
+    private void NextHistoryGeneration(Chat chat)
+    {
+        CancelHistoryRequests(chat);
+        chat.HistoryGeneration = unchecked(chat.HistoryGeneration + 1);
+    }
+
+    private void CancelHistoryRequests(Chat chat)
+    {
+        foreach (var request in _historyRequests.Values.Where(request => ReferenceEquals(request.Chat, chat)).ToList())
+        {
+            _historyRequests.Remove(request.Id);
+            _core?.CancelHistory(request.Id);
+        }
+        chat.LoadingOlder = false;
+    }
+
+    /// <summary>Connection loss invalidates delayed callbacks and retries even if a core event was lost.</summary>
+    private void RetireHistoryRequests()
+    {
+        foreach (var chat in _byId.Values.Distinct().ToList())
+        {
+            // InitialPage is answered from the local store and needs no connection. Keep its
+            // generation intact; Connected re-opens any unloaded chat whose answer was lost.
+            if (_historyRequests.Values.Any(request => ReferenceEquals(request.Chat, chat) && request.Kind == "initialPage"))
+                continue;
+            NextHistoryGeneration(chat);
+        }
+    }
+
+    private HistoryRequest BeginHistoryRequest(Chat chat, string kind, string insertion, string view,
+                                               string anchorId = "", long anchorTs = 0, string? targetId = null)
+    {
+        var request = new HistoryRequest(NewRequestId(), chat, chat.HistoryGeneration, kind, insertion, view,
+                                         anchorId, anchorTs, targetId);
+        _historyRequests.Add(request.Id, request);
+        return request;
+    }
+
+    private bool HasPendingConversationHistory(Chat chat) =>
+        _historyRequests.Values.Any(request => ReferenceEquals(request.Chat, chat) && request.View == "conversation");
+
+    private bool IsCurrent(HistoryRequest request, Chat chat) =>
+        _historyRequests.TryGetValue(request.Id, out var current)
+        && ReferenceEquals(current, request)
+        && ReferenceEquals(request.Chat, chat)
+        && request.Generation == chat.HistoryGeneration
+        && _byId.TryGetValue(chat.Id, out var tracked)
+        && ReferenceEquals(tracked, chat);
+
+    private bool TryOwnPage(HistoryPageEvent page, out HistoryRequest request, out Chat chat)
+    {
+        request = null!;
+        chat = null!;
+        if (!_historyRequests.TryGetValue(page.RequestId, out var ownedRequest)
+            || !_byId.TryGetValue(page.ChatId, out var ownedChat)
+            || !ReferenceEquals(ownedRequest.Chat, ownedChat)
+            || ownedRequest.Chat.Id != page.ChatId
+            || ownedRequest.Generation != page.Generation
+            || ownedChat.HistoryGeneration != page.Generation
+            || ownedRequest.Kind != page.Kind
+            || ownedRequest.Insertion != page.Insertion
+            || ownedRequest.View != page.View)
+            return false;
+        request = ownedRequest;
+        chat = ownedChat;
+        return true;
+    }
+
+    private bool CompleteHistoryRequest(HistoryRequest request)
+    {
+        if (!_historyRequests.TryGetValue(request.Id, out var current) || !ReferenceEquals(current, request)) return false;
+        _historyRequests.Remove(request.Id);
+        return true;
+    }
+
+    private static bool AnchorStillCurrent(HistoryRequest request, Chat chat)
+    {
+        var oldest = OldestMessage(chat);
+        return oldest is not null && oldest.Id == request.AnchorId && oldest.UnixTs == request.AnchorTs;
+    }
+
     /// <summary>
     /// Messages saved before media support lack download details (they show as "📷 Photo"), and
     /// older locations, contacts, polls and videos lack their map, numbers, options or preview.
-    /// Asks the phone to resend them: each request covers the 50 messages before its anchor,
+    /// Asks the phone to resend them: each request covers the AB-configured messages before its anchor,
     /// the message just after a missing one. <paramref name="after"/> is the message that
     /// follows this batch in the chat (for older pages). Upgraded messages come back one by
     /// one as updates.
@@ -235,8 +338,9 @@ public sealed partial class MainViewModel : Observable
             var noDetails = d.Extra is null && d.Thumb is null && d.Kind is "location" or "contact" or "poll" or "video" or "gif";
             if (!noDownload && !noDetails) continue;
             var anchor = i + 1 < batch.Count ? batch[i + 1].Id : after;
-            _core.BackfillMedia(chat.Id, anchor);
-            i -= 49;   // the rest of that window comes with the same answer
+            var request = BeginHistoryRequest(chat, "mediaBackfill", "storeOnly", "media", anchor ?? "");
+            _core.BackfillMedia(chat.Id, anchor, request.Id, request.Generation);
+            i -= _historyPageCount - 1;   // the rest of that AB-sized window comes with the same answer
         }
     }
 
@@ -382,6 +486,7 @@ public sealed partial class MainViewModel : Observable
 
     private void ApplyStatus(string state, string? detail)
     {
+        if (state is "connecting" or "error" or "loggedOut") RetireHistoryRequests();
         _state = state switch
         {
             "starting" => ConnectionState.Starting,
@@ -407,8 +512,13 @@ public sealed partial class MainViewModel : Observable
             Linked = linked;
             LinkedChanged?.Invoke();
         }
-        // (Re)connected: WhatsApp forgot whether you're online; tell it again.
-        if (_state == ConnectionState.Connected) _core?.SetPresence(_available);
+        // (Re)connected: WhatsApp forgot whether you're online; tell it again. Also replace any
+        // initial-page request whose local answer was lost during the connection transition.
+        if (_state == ConnectionState.Connected)
+        {
+            _core?.SetPresence(_available);
+            if (_selectedChat is { MessagesLoaded: false } chat) Open(chat);
+        }
         RaiseConnection();
     }
 
@@ -440,6 +550,7 @@ public sealed partial class MainViewModel : Observable
         set
         {
             if (value == _selectedChat) return;
+            if (_selectedChat is { } previous) NextHistoryGeneration(previous);
             if (_isSelecting) EndSelect();   // selections belong to the chat they were made in
             StopTyping();   // "typing…" ends in the chat you leave
             Set(ref _selectedChat, value);
@@ -492,6 +603,7 @@ public sealed partial class MainViewModel : Observable
 
     private void Open(Chat chat)
     {
+        NextHistoryGeneration(chat);
         // Only the open chat has an "unread messages" band.
         foreach (var other in _allChats.Where(c => c != chat && c.MessagesLoaded)) RemoveUnreadDivider(other);
         chat.UnreadMark = chat.Unread;
@@ -502,7 +614,20 @@ public sealed partial class MainViewModel : Observable
             // A windowful, and nothing more until you scroll — unless there are unread messages,
             // whose band is placed by counting them back from the end of what is loaded, so that
             // page comes whole.
-            if (!chat.MessagesLoaded) _core.LoadMessages(chat.Id, chat.UnreadMark > 0 ? Page : FirstPage);
+            if (!chat.MessagesLoaded)
+            {
+                var limit = chat.UnreadMark > 0 ? Page : FirstPage;
+                if (chat.IsChannel)
+                {
+                    // Channels deliberately keep their existing unowned snapshot/page events.
+                    _core.LoadMessages(chat.Id, limit, NewRequestId(), chat.HistoryGeneration);
+                }
+                else
+                {
+                    var request = BeginHistoryRequest(chat, "initialPage", "replace", "conversation");
+                    _core.LoadMessages(chat.Id, limit, request.Id, request.Generation);
+                }
+            }
             else if (IsShort(chat)) LoadOlder(chat);   // the phone didn't answer last time: ask again
             if (chat.Unread > 0 || chat.MarkedUnread) _core.MarkRead(chat.Id);
             if (!chat.IsGroup) _core.WatchPresence(chat.Id);   // online / last seen / typing
@@ -535,9 +660,10 @@ public sealed partial class MainViewModel : Observable
         }
         foreach (var gone in _allChats.Where(c => !seen.Contains(c.Id)).ToList())
         {
+            if (gone == _selectedChat) SelectedChat = null;
+            else NextHistoryGeneration(gone);
             _allChats.Remove(gone);
             _byId.Remove(gone.Id);
-            if (gone == _selectedChat) SelectedChat = null;
         }
         Reorder();
         SyncVisible();
@@ -625,11 +751,29 @@ public sealed partial class MainViewModel : Observable
     /// </summary>
     private const int Page = 300;
 
+    /// Two phone attempts (the first address and its alias) plus margin, never shorter than the
+    /// old 30-second fallback and bounded so a bad AB value cannot leave a timer for hours.
+    private TimeSpan HistoryFallbackDelay => TimeSpan.FromMilliseconds(
+        Math.Clamp(2 * _historyTimeout.TotalMilliseconds + 5000, 30000, 300000));
+
     private void OnMessages(string chatId, IReadOnlyList<MessageDto> messages)
     {
         if (!_byId.TryGetValue(chatId, out var chat)) return;
+        if (!chat.IsChannel)
+        {
+            // Normal initial pages arrive as owned historyPage events. The unowned empty event is
+            // an explicit clear; a nonempty normal-chat snapshot must never replace this view.
+            if (messages.Count != 0) return;
+            NextHistoryGeneration(chat);
+        }
+        ApplyInitialPage(chat, messages);
+    }
+
+    private void ApplyInitialPage(Chat chat, IReadOnlyList<MessageDto> messages)
+    {
         chat.Messages.ReplaceAll(WithDays(messages.Select(dto => Format.ToMessage(dto, chat.IsGroup))));
         chat.MessagesLoaded = true;
+        chat.LoadingOlder = false;
         if (chat == _selectedChat) PlaceUnreadDivider(chat);
         UpdateRuns(chat);   // once for the page, not once per message, and once the band is in place
         if (chat == _selectedChat) ConversationChanged?.Invoke();
@@ -638,8 +782,12 @@ public sealed partial class MainViewModel : Observable
         // else follows by itself: a page past the first is asked for when you scroll up to it
         // (MainWindow's view-changed threshold), so the list — and the scrollbar's thumb with it —
         // stays the size it opened at until you go looking for more.
+        var generation = chat.HistoryGeneration;
         void AfterFirstFrame()
         {
+            if (generation != chat.HistoryGeneration
+                || !_byId.TryGetValue(chat.Id, out var tracked)
+                || !ReferenceEquals(tracked, chat)) return;
             RequestMedia(chat, chat.Messages);
             BackfillIfNeeded(chat, messages);
             // A newly linked device only gets a message or two for most chats: nothing to read, so
@@ -672,21 +820,41 @@ public sealed partial class MainViewModel : Observable
     /// </summary>
     public async void LoadOlder(Chat? chat, int limit = 100)
     {
-        if (_core is null || chat is null || !chat.MessagesLoaded || chat.LoadingOlder || chat.HistoryComplete) return;
-        var oldest = chat.Messages.FirstOrDefault(m => m.Kind != MessageKind.DateDivider);
+        if (_core is null || chat is null || !chat.MessagesLoaded || chat.LoadingOlder || chat.HistoryComplete
+            || HasPendingConversationHistory(chat)) return;
+        var oldest = OldestMessage(chat);
         if (oldest is null) return;
-
         if (DateTime.Now < chat.RetryOlderAfter) return;   // the phone didn't answer a moment ago
-        chat.LoadingOlder = true;
-        _core.LoadOlder(chat.Id, oldest.UnixTs, oldest.Id, limit);
 
-        await Task.Delay(TimeSpan.FromSeconds(30));   // the core gives the phone 25 s
-        if (chat.LoadingOlder && chat.Messages.FirstOrDefault(m => m.Kind != MessageKind.DateDivider) == oldest)
+        HistoryRequest? request = null;
+        chat.LoadingOlder = true;
+        if (chat.IsChannel)
         {
-            // No answer (phone offline?): stop the spinner, and don't ask again on every scroll.
-            chat.LoadingOlder = false;
-            RetryOlderLater(chat);
+            // Channel pages intentionally retain their existing event path.
+            _core.LoadOlder(chat.Id, oldest.UnixTs, oldest.Id, oldest.IsOutgoing, oldest.Sender,
+                            limit, NewRequestId(), chat.HistoryGeneration);
         }
+        else
+        {
+            request = BeginHistoryRequest(chat, "scrollBack", "prepend", "conversation", oldest.Id, oldest.UnixTs);
+            _core.LoadOlder(chat.Id, oldest.UnixTs, oldest.Id, oldest.IsOutgoing, oldest.Sender,
+                            limit, request.Id, request.Generation);
+        }
+
+        await Task.Delay(HistoryFallbackDelay);   // fallback only; the core uses its AB timeout per attempt
+        if (request is not null)
+        {
+            if (!IsCurrent(request, chat)) return;
+            _core.CancelHistory(request.Id);
+            if (!CompleteHistoryRequest(request)) return;
+        }
+        else if (!chat.LoadingOlder || OldestMessage(chat) != oldest)
+        {
+            return;
+        }
+        // No answer (phone offline?): stop the spinner, and don't ask again on every scroll.
+        chat.LoadingOlder = false;
+        RetryOlderLater(chat, request?.Id ?? "");
     }
 
     /// <summary>Too few messages to scroll: scrolling up can't ask for more, so the app has to.</summary>
@@ -696,49 +864,174 @@ public sealed partial class MainViewModel : Observable
     /// The phone didn't answer (asleep, offline): not again for a minute, and for a short chat
     /// that's still open, once more by itself then (three times at most per opening).
     /// </summary>
-    private async void RetryOlderLater(Chat chat)
+    private async void RetryOlderLater(Chat chat, string failedRequestId)
     {
         chat.RetryOlderAfter = DateTime.Now.AddMinutes(1);
         if (chat.OlderRetryQueued || chat.OlderRetries >= 3 || !IsShort(chat)) return;
+        var generation = chat.HistoryGeneration;
         chat.OlderRetryQueued = true;
         chat.OlderRetries++;
         await Task.Delay(TimeSpan.FromSeconds(62));
         chat.OlderRetryQueued = false;
+        if (chat.HistoryGeneration != generation || _historyRequests.ContainsKey(failedRequestId)) return;
         if (chat == _selectedChat && IsShort(chat)) LoadOlder(chat);
     }
 
-    /// <summary>A message to show once it's loaded (search result, date): its id and chat.</summary>
-    private (string ChatId, string MessageId)? _reveal;
+    /// <summary>Retries a failed initial page only in the same chat generation and connection.</summary>
+    private async void RetryInitialPage(Chat chat, string failedRequestId, ulong generation)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        if (chat.HistoryGeneration != generation
+            || _historyRequests.ContainsKey(failedRequestId)
+            || chat.MessagesLoaded
+            || chat != _selectedChat
+            || _state != ConnectionState.Connected
+            || HasPendingConversationHistory(chat)) return;
+        Open(chat);
+    }
 
     /// <summary>The window scrolls to and flashes this message (it's in the loaded list now).</summary>
     public event Action<string>? RevealMessage;
 
     /// <summary>
-    /// Shows a message of the open chat: at once when it's loaded, else after loading
-    /// everything back to it (search results and dates can be far up).
+    /// Shows a message of the open chat: at once when it's loaded, else through one owned local
+    /// around-window. An empty reveal never turns into an automatic scroll-back request.
     /// </summary>
-    public void Reveal(string messageId, long ts)
+    public async void Reveal(string messageId, long ts)
     {
         if (_selectedChat is not { } chat) return;
-        if (chat.Messages.Any(m => m.Id == messageId))
+        if (Everything(chat).Any(m => m.Id == messageId))
         {
             RevealMessage?.Invoke(messageId);
             return;
         }
-        var oldest = chat.Messages.FirstOrDefault(m => m.Kind != MessageKind.DateDivider);
+        var oldest = OldestMessage(chat);
         if (_core is null || oldest is null) return;
-        _reveal = (chat.Id, messageId);
-        _core.LoadOlderUntil(chat.Id, oldest.UnixTs, oldest.Id, ts);
+        NextHistoryGeneration(chat);
+        var request = BeginHistoryRequest(chat, "around", "reveal", "conversation", oldest.Id, oldest.UnixTs, messageId);
+        chat.LoadingOlder = true;
+        _core.LoadOlderUntil(chat.Id, oldest.UnixTs, oldest.Id, oldest.IsOutgoing, oldest.Sender,
+                             ts, messageId, request.Id, request.Generation);
+
+        await Task.Delay(TimeSpan.FromSeconds(30));
+        if (!IsCurrent(request, chat)) return;
+        _core.CancelHistory(request.Id);
+        if (CompleteHistoryRequest(request)) chat.LoadingOlder = false;
     }
 
+    /// <summary>Applies a page only while its requesting chat object and generation still own it.</summary>
+    private void OnHistoryPage(HistoryPageEvent page)
+    {
+        if (!TryOwnPage(page, out var request, out var chat))
+        {
+            // An unknown/late id is simply ignored. A known id with mismatched ownership is a
+            // failed request, not a reason to leave its spinner and registry entry up forever.
+            if (_historyRequests.TryGetValue(page.RequestId, out var mismatched)
+                && CompleteHistoryRequest(mismatched))
+            {
+                _core?.CancelHistory(mismatched.Id);
+                if (mismatched.View == "conversation") mismatched.Chat.LoadingOlder = false;
+                if (mismatched.Insertion == "prepend") RetryOlderLater(mismatched.Chat, mismatched.Id);
+                else if (mismatched.Insertion == "replace")
+                    RetryInitialPage(mismatched.Chat, mismatched.Id, mismatched.Generation);
+            }
+            return;
+        }
+        if (page.State is "retrying" or "pending") return;   // same owner; keep waiting
+        if (!CompleteHistoryRequest(request)) return;
+        if (request.View == "conversation") chat.LoadingOlder = false;
+
+        if (page.Insertion == "storeOnly") return;   // media details arrive as in-place updates
+        var messages = page.Messages ?? [];
+        if (page.Insertion == "replace")
+        {
+            if (page.State is "succeeded" or "empty") ApplyInitialPage(chat, messages);
+            else if (page.State is "failed" or "timedOut") RetryInitialPage(chat, request.Id, request.Generation);
+            return;
+        }
+        // A page for an anchor that is no longer the visible oldest row is stale even if its
+        // request id matches. Reject it before Prepend or RevealMessage, not inside ChatLayout.
+        if (!AnchorStillCurrent(request, chat)) return;
+
+        if (page.Insertion == "prepend")
+        {
+            if (page.State == "succeeded" && messages.Count > 0)
+            {
+                ApplyOlderPage(chat, messages, page.Complete, request.Id);
+            }
+            else if (page.State == "empty" && page.Complete)
+            {
+                chat.HistoryComplete = true;
+            }
+            else if (page.State is "empty" or "failed" or "timedOut")
+            {
+                RetryOlderLater(chat, request.Id);
+            }
+            return;
+        }
+        if (page.Insertion == "reveal" && page.State == "succeeded" && page.TargetFound)
+            ApplyRevealPage(chat, messages, request.TargetId);
+    }
+
+    /// <summary>Channels keep their existing page event; normal-chat older pages never use it.</summary>
     private void OnOlderMessages(string chatId, IReadOnlyList<MessageDto> messages, bool complete)
     {
-        OnOlderMessagesCore(chatId, messages, complete);
-        if (_reveal is { } r && r.ChatId == chatId && _byId.TryGetValue(chatId, out var chat) && chat.Messages.Any(m => m.Id == r.MessageId))
+        if (!_byId.TryGetValue(chatId, out var chat) || !chat.IsChannel) return;
+        ApplyOlderPage(chat, messages, complete, retryRequestId: "");
+    }
+
+    /// <summary>Merges an owned around-window without discarding the rows already on screen.</summary>
+    private void ApplyRevealPage(Chat chat, IReadOnlyList<MessageDto> messages, string? targetId)
+    {
+        // PlaceUnreadDivider consumed UnreadMark when the page opened. Preserve the band itself,
+        // and the real message below it, rather than trying to create it a second time.
+        var unreadBand = chat.Messages.FirstOrDefault(message => message.IsUnreadDivider);
+        var unreadBandIndex = unreadBand is null ? -1 : chat.Messages.IndexOf(unreadBand);
+        string? unreadAnchorId = null;
+        var bandBeforeDayDivider = false;
+        if (unreadBandIndex >= 0)
         {
-            _reveal = null;
-            RevealMessage?.Invoke(r.MessageId);
+            var anchorIndex = unreadBandIndex + 1;
+            bandBeforeDayDivider = anchorIndex < chat.Messages.Count && chat.Messages[anchorIndex].Kind == MessageKind.DateDivider;
+            if (bandBeforeDayDivider) anchorIndex++;
+            if (anchorIndex < chat.Messages.Count) unreadAnchorId = chat.Messages[anchorIndex].Id;
         }
+
+        var known = MessageIds(chat);
+        var fresh = messages.Where(dto => !known.Contains(dto.Id)).ToList();
+        var converted = fresh.Select(dto => Format.ToMessage(dto, chat.IsGroup)).ToList();
+        // OrderBy is stable: existing rows keep their relative order at equal timestamps, and the
+        // core's before/target/after order is retained among the fresh rows.
+        var combined = chat.Messages.Where(message => message.Kind != MessageKind.DateDivider)
+            .Concat(converted)
+            .OrderBy(message => message.Timestamp)
+            .ToList();
+        chat.Messages.ReplaceAll(WithDays(combined));
+        chat.MessagesLoaded = true;
+        chat.LoadingOlder = false;
+        RequestMedia(chat, converted);
+        BackfillIfNeeded(chat, fresh);
+
+        if (unreadBand is not null)
+        {
+            var index = -1;
+            for (var i = 0; i < chat.Messages.Count && unreadAnchorId is not null; i++)
+            {
+                var row = chat.Messages[i];
+                if (row.Id == unreadAnchorId || row.AlbumItems?.Any(item => item.Id == unreadAnchorId) == true)
+                {
+                    index = i;
+                    break;
+                }
+            }
+            if (index < 0) index = Math.Min(unreadBandIndex, chat.Messages.Count);
+            if (index > 0 && bandBeforeDayDivider && chat.Messages[index - 1].Kind == MessageKind.DateDivider) index--;
+            chat.Messages.Insert(index, unreadBand);
+        }
+        UpdateRuns(chat);
+        if (chat == _selectedChat) ConversationChanged?.Invoke();
+        if (targetId is not null && Everything(chat).Any(message => message.Id == targetId))
+            RevealMessage?.Invoke(targetId);
     }
 
     /// <summary>
@@ -748,24 +1041,23 @@ public sealed partial class MainViewModel : Observable
     /// </summary>
     internal static List<(int Rows, int Fresh, double ConvertMs, double PrependMs, double RunsMs, double TotalMs)>? PageLog;
 
-    private void OnOlderMessagesCore(string chatId, IReadOnlyList<MessageDto> messages, bool complete)
+    private void ApplyOlderPage(Chat chat, IReadOnlyList<MessageDto> messages, bool complete, string? retryRequestId)
     {
         var timed = PageLog is not null;   // the self-test's stopwatches
         var began = timed ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         static double Since(long from, long to) => System.Diagnostics.Stopwatch.GetElapsedTime(from, to).TotalMilliseconds;
 
-        if (!_byId.TryGetValue(chatId, out var chat)) return;
         chat.LoadingOlder = false;
         if (complete) chat.HistoryComplete = true;
 
-        var known = chat.Messages.Select(m => m.Id).ToHashSet();
+        var known = MessageIds(chat);
         var fresh = messages.Where(d => !known.Contains(d.Id)).ToList();
         if (fresh.Count == 0)
         {
-            if (!complete) RetryOlderLater(chat);   // the phone didn't answer
+            if (!complete && retryRequestId is not null) RetryOlderLater(chat, retryRequestId);
             return;
         }
-        var after = chat.Messages.FirstOrDefault(m => m.Kind != MessageKind.DateDivider)?.Id;
+        var after = OldestMessage(chat)?.Id;
         var older = fresh.Select(d => Format.ToMessage(d, chat.IsGroup)).ToList();
         var converted = timed ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         Prepend(chat, older);
@@ -775,8 +1067,10 @@ public sealed partial class MainViewModel : Observable
         RequestMedia(chat, older);
         BackfillIfNeeded(chat, fresh, after);
 
-        // Keep filling until there's enough to scroll through.
-        if (!complete && chat.Messages.Count(m => m.Kind != MessageKind.DateDivider) < 25) LoadOlder(chat);
+        // Keep filling a scroll-back until there's enough to scroll through. A null retry id
+        // suppresses automatic continuation for callers that only wanted one owned page.
+        if (!complete && retryRequestId is not null && chat.Messages.Count(m => m.Kind != MessageKind.DateDivider) < 25)
+            LoadOlder(chat);
         if (timed)
             PageLog!.Add((messages.Count, fresh.Count, Since(began, converted), Since(converted, prepended),
                           Since(prepended, ran), Since(began, System.Diagnostics.Stopwatch.GetTimestamp())));
@@ -817,7 +1111,7 @@ public sealed partial class MainViewModel : Observable
             && DateTimeOffset.Now.ToUnixTimeSeconds() - dto.Ts < 300)   // not old ones arriving late
             IncomingMessage?.Invoke(incoming, Format.ToMessage(dto, incoming.IsGroup));
         if (!_byId.TryGetValue(chatId, out var chat) || !chat.MessagesLoaded) return;
-        if (chat.Messages.Any(m => m.Id == dto.Id)) return;
+        if (Everything(chat).Any(m => m.Id == dto.Id)) return;
         var message = Format.ToMessage(dto, chat.IsGroup);
         message.AnimateIn = true;
         Append(chat, message);

@@ -648,6 +648,9 @@ public sealed class Chat : Observable
     /// <summary>True once this chat's history has been fetched from the core.</summary>
     public bool MessagesLoaded { get; set; }
 
+    /// <summary>Incremented when this view takes ownership of a new history request generation.</summary>
+    public ulong HistoryGeneration { get; set; }
+
     /// <summary>Unread count when the chat was opened: where the "unread messages" band goes.</summary>
     public int UnreadMark { get; set; }
 

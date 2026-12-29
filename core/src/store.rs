@@ -17,6 +17,11 @@ pub struct Store {
     /// seen is known to be there for the life of the process, while a missing one is asked about
     /// every time, because a download that lands has to be able to say so.
     present: std::sync::Mutex<HashSet<String>>,
+    /// The first failure of a write whose signature returns `()`, since the current `batch`
+    /// began. Write signatures stay `()`, so a failed statement is remembered here and `batch`
+    /// rolls back and reports it instead of committing a partial chunk; outside a batch it is
+    /// logged and cleared at the next BEGIN.
+    batch_error: std::cell::RefCell<Option<String>>,
 }
 
 /// A message as stored; names are resolved when it is read back.
@@ -567,17 +572,78 @@ impl Store {
         if reset_pins {
             db.pragma_update(None, "user_version", 1)?;
         }
-        let store = Self { db, me: Vec::new(), present: std::sync::Mutex::new(HashSet::new()) };
+        let store = Self {
+            db,
+            me: Vec::new(),
+            present: std::sync::Mutex::new(HashSet::new()),
+            batch_error: std::cell::RefCell::new(None),
+        };
         store.merge_split_chats();
         Ok(store)
     }
 
-    /// Runs `f` inside one transaction (history chunks insert thousands of rows).
-    pub fn batch<T>(&mut self, f: impl FnOnce(&Self) -> T) -> T {
-        let _ = self.db.execute_batch("BEGIN");
+    /// Runs `f` inside one transaction (history chunks insert thousands of rows). Closure,
+    /// begin, and commit failures roll back and are reported. Write failures are also rolled
+    /// back when the call site routes them through `write_recorded` into `batch_error`; an
+    /// a call site that still discards its SQL error is outside that guarantee.
+    pub fn batch<T>(&mut self, f: impl FnOnce(&Self) -> Result<T, String>) -> Result<T, String> {
+        // A failure remembered from a write outside any batch must not poison this one.
+        let _ = self.batch_error.borrow_mut().take();
+        self.db.execute_batch("BEGIN").map_err(|e| e.to_string())?;
         let out = f(self);
-        let _ = self.db.execute_batch("COMMIT");
-        out
+        // A write whose signature returns `()` cannot hand its error back through the closure;
+        // one remembered during the run fails the whole chunk instead of committing it half-done.
+        let recorded = self.batch_error.borrow_mut().take();
+        match out {
+            Ok(out) => {
+                if let Some(e) = recorded {
+                    let _ = self.db.execute_batch("ROLLBACK");
+                    return Err(e);
+                }
+                match self.db.execute_batch("COMMIT") {
+                    Ok(()) => Ok(out),
+                    Err(e) => {
+                        let _ = self.db.execute_batch("ROLLBACK");
+                        Err(e.to_string())
+                    }
+                }
+            }
+            Err(e) => {
+                let _ = self.db.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
+    /// Remembers the first failure of a write whose signature returns `()`, so an enclosing
+    /// `batch` can roll back and report it. Outside a batch the failure is only logged; the
+    /// slot is cleared at the next BEGIN.
+    fn note_error(&self, e: rusqlite::Error) {
+        log::warn!("store write failed: {e}");
+        let mut slot = self.batch_error.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(e.to_string());
+        }
+    }
+
+    /// A write whose callers cannot receive its error: any failure is remembered for `batch`
+    /// and counts as zero rows affected, so an enclosing batch rolls back and reports it
+    /// instead of committing a partial chunk. Accepts exactly what `Connection::execute` takes.
+    fn write_recorded<P: rusqlite::Params>(&self, sql: &str, params: P) -> usize {
+        match self.db.execute(sql, params) {
+            Ok(n) => n,
+            Err(e) => {
+                self.note_error(e);
+                0
+            }
+        }
+    }
+
+    /// The multi-statement form of `write_recorded`.
+    fn write_recorded_batch(&self, sql: &str) {
+        if let Err(e) = self.db.execute_batch(sql) {
+            self.note_error(e);
+        }
     }
 
     // ───────────── Writes ─────────────
@@ -586,15 +652,137 @@ impl Store {
         if alt.is_empty() || alt == chat_id {
             return;
         }
-        let _ = self.db.execute(
+        // Links are written between the roots of the alias graph as it stands, never between
+        // the plain addresses: writing aliases[alt] = chat_id between non-roots built chains
+        // (A->B->C) that a one-level canonical() could not follow, and writing both directions
+        // built cycles (P<->L). Everything that pointed at the absorbed root is flattened onto
+        // the survivor, so the graph stays a star.
+        let (mut from, mut into) = (self.canonical(alt), self.canonical(chat_id));
+        if from == into {
+            // Already one root: no second link is written — that is what would close a cycle.
+            // A chat can still live under a non-root address (an alias written before either
+            // chat existed, then a chat created under the alias); the existing-survivor rule
+            // moves the group onto the address that has the chat, or merges a split chat into
+            // the root when the root has one too.
+            for address in [alt, chat_id] {
+                if address != from && self.chat_exists(address) {
+                    if self.chat_exists(&from) {
+                        self.merge_chat(address, &from);
+                    } else {
+                        self.reroot(&from, address);
+                    }
+                    break;
+                }
+            }
+            return;
+        }
+        // The half that already has a chat keeps its id, and the alias must point at it.
+        if self.chat_exists(&from) && !self.chat_exists(&into) {
+            std::mem::swap(&mut from, &mut into);
+        }
+        // A merge that would keep one of two rows sharing a key and delete the other is
+        // aborted before anything is written: no alias, no merge, and neither chat nor any
+        // row is touched.
+        if self.chat_exists(&from) && self.chat_exists(&into) {
+            if self.messages_conflict(&from, &into) {
+                log::warn!("add_alias: not linking {from} under {into}: different messages share an id under both");
+                return;
+            }
+            if self.dependent_conflict(&from, &into) {
+                log::warn!("add_alias: not linking {from} under {into}: dependent rows share a primary key under both");
+                return;
+            }
+        }
+        self.write_recorded("UPDATE aliases SET chat_id = ?2 WHERE chat_id = ?1", &[&from, &into]);
+        self.write_recorded(
             "INSERT INTO aliases(alt, chat_id) VALUES(?1, ?2) ON CONFLICT(alt) DO UPDATE SET chat_id = excluded.chat_id",
-            params![alt, chat_id],
+            &[&from, &into],
         );
+        self.write_recorded("DELETE FROM aliases WHERE alt = chat_id", []);
         // The same person under both their number and their LID: one chat, not two
         // half-chats that each miss the other's messages.
-        if self.chat_exists(alt) {
-            self.merge_chat(alt, chat_id);
+        if self.chat_exists(&from) {
+            self.merge_chat(&from, &into);
         }
+    }
+
+    /// Moves a group whose root never got a chat onto the member that has one: everything that
+    /// pointed at the old root is repointed at the survivor, the old root becomes its alias,
+    /// and the self-reference the repointing leaves behind is dropped.
+    fn reroot(&self, root: &str, survivor: &str) {
+        self.write_recorded("UPDATE aliases SET chat_id = ?2 WHERE chat_id = ?1", &[&root, &survivor]);
+        self.write_recorded(
+            "INSERT INTO aliases(alt, chat_id) VALUES(?1, ?2) ON CONFLICT(alt) DO UPDATE SET chat_id = excluded.chat_id",
+            &[&root, &survivor],
+        );
+        self.write_recorded("DELETE FROM aliases WHERE alt = chat_id", []);
+    }
+
+    /// Whether merging `from` into `into` would silently drop a message: the same id stored
+    /// under both with different content. `UPDATE OR IGNORE` keeps the target's row and the
+    /// delete after it drops the source's. A check that itself fails answers yes — an
+    /// unverified merge is not allowed to delete. `sender` and `push_name` are compared in a
+    /// group, where the sender is part of the message's full key — two participants can share
+    /// an id — and skipped only in a 1:1 chat, where they are just address forms of the same
+    /// person (number vs LID); flagging those there would abort every legitimate cross-form
+    /// merge, pin merging included.
+    fn messages_conflict(&self, from: &str, into: &str) -> bool {
+        let sender = if from.ends_with("@g.us") || into.ends_with("@g.us") {
+            " OR f.sender != i.sender OR f.push_name != i.push_name"
+        } else {
+            ""
+        };
+        let conflicts = self
+            .db
+            .prepare(&format!(
+                "SELECT f.id FROM messages f JOIN messages i ON i.chat_id = ?2 AND i.id = f.id
+                 WHERE f.chat_id = ?1 AND (
+                    f.from_me != i.from_me OR f.ts != i.ts OR f.kind != i.kind OR f.text != i.text
+                    OR f.file_name != i.file_name OR f.status != i.status OR f.starred != i.starred
+                    OR f.edited != i.edited OR f.forwarded != i.forwarded OR f.expires_at != i.expires_at{sender})"
+            ))
+            .and_then(|mut stmt| {
+                stmt.query_map([from, into], |r| r.get::<_, String>(0))
+                    .map(|rows| rows.flatten().collect::<Vec<String>>())
+            });
+        match conflicts {
+            Ok(ids) => !ids.is_empty(),
+            Err(e) => {
+                self.note_error(e);
+                true
+            }
+        }
+    }
+
+    /// Whether any dependent row shares its primary key under both chats. On a shared key
+    /// `UPDATE OR IGNORE` keeps the target's row and the delete after it drops the source's;
+    /// proving a winner needs per-table rules (reactions and poll_votes are newer-wins,
+    /// receipts keep the furthest status, media carries local download state), so until those
+    /// exist any shared key — even an identical row — aborts the merge with every row left
+    /// intact. Pins are not listed: merge_pins proves a winner by operation ordering. A check
+    /// that itself fails answers yes and is remembered for `batch`.
+    fn dependent_conflict(&self, from: &str, into: &str) -> bool {
+        for (table, key) in [
+            ("media", "message_id"),
+            ("quotes", "message_id"),
+            ("reactions", "message_id, reactor"),
+            ("extras", "message_id"),
+            ("polls", "message_id"),
+            ("poll_votes", "message_id, voter"),
+            ("receipts", "message_id, user"),
+        ] {
+            let join = key.split(", ").map(|column| format!("i.{column} = f.{column}")).collect::<Vec<_>>().join(" AND ");
+            let sql = format!("SELECT 1 FROM {table} f JOIN {table} i ON i.chat_id = ?2 AND {join} WHERE f.chat_id = ?1 LIMIT 1");
+            match self.db.query_row(&sql, [from, into], |_| Ok(())) {
+                Ok(()) => return true,
+                Err(rusqlite::Error::QueryReturnedNoRows) => {}
+                Err(e) => {
+                    self.note_error(e);
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Whether the file a stored path points at is there; what `present` remembers.
@@ -620,14 +808,27 @@ impl Store {
         if from == into || !self.chat_exists(into) {
             return;
         }
-        for table in ["media", "quotes", "reactions", "extras", "polls", "poll_votes"] {
-            let _ = self.db.execute(&format!("UPDATE OR IGNORE {table} SET chat_id = ?2 WHERE chat_id = ?1"), [from, into]);
-            let _ = self.db.execute(&format!("DELETE FROM {table} WHERE chat_id = ?1"), [from]);
+        // UPDATE OR IGNORE keeps the target's row on a primary-key conflict and the delete
+        // after it drops the source's; when the two rows are different messages that is silent
+        // data loss, so the merge is aborted with both chats and every row left intact.
+        if self.messages_conflict(from, into) {
+            log::warn!("merge_chat: aborting {from} -> {into}: different messages share an id under both; nothing was deleted");
+            return;
         }
-        let _ = self.db.execute("UPDATE OR IGNORE messages SET chat_id = ?2 WHERE chat_id = ?1", [from, into]);
-        let _ = self.db.execute("DELETE FROM messages WHERE chat_id = ?1", [from]);
+        if self.dependent_conflict(from, into) {
+            log::warn!("merge_chat: aborting {from} -> {into}: dependent rows share a primary key under both; nothing was deleted");
+            return;
+        }
+        // Receipts join the move only behind the preflight: with no shared key the UPDATE
+        // cannot conflict, so nothing is dropped.
+        for table in ["media", "quotes", "reactions", "extras", "polls", "poll_votes", "receipts"] {
+            self.write_recorded(&format!("UPDATE OR IGNORE {table} SET chat_id = ?2 WHERE chat_id = ?1"), &[&from, &into]);
+            self.write_recorded(&format!("DELETE FROM {table} WHERE chat_id = ?1"), &[&from]);
+        }
+        self.write_recorded("UPDATE OR IGNORE messages SET chat_id = ?2 WHERE chat_id = ?1", &[&from, &into]);
+        self.write_recorded("DELETE FROM messages WHERE chat_id = ?1", &[&from]);
         self.merge_pins(from, into);
-        let _ = self.db.execute(
+        self.write_recorded(
             "UPDATE chats SET
                 last_ts = MAX(chats.last_ts, f.last_ts),
                 unread  = MAX(chats.unread, f.unread),
@@ -635,11 +836,11 @@ impl Store {
                 name    = CASE WHEN chats.name = '' THEN f.name ELSE chats.name END
              FROM (SELECT last_ts, unread, pinned, name FROM chats WHERE id = ?1) AS f
              WHERE chats.id = ?2",
-            [from, into],
+            &[&from, &into],
         );
-        let _ = self.db.execute("DELETE FROM chats WHERE id = ?1", [from]);
-        let _ = self.db.execute("UPDATE aliases SET chat_id = ?2 WHERE chat_id = ?1", [from, into]);
-        let _ = self.db.execute("DELETE FROM aliases WHERE alt = chat_id", []);
+        self.write_recorded("DELETE FROM chats WHERE id = ?1", &[&from]);
+        self.write_recorded("UPDATE aliases SET chat_id = ?2 WHERE chat_id = ?1", &[&from, &into]);
+        self.write_recorded("DELETE FROM aliases WHERE alt = chat_id", []);
     }
 
     /// Merge pin rows by their operation ordering, not by which alias happened to win a SQL
@@ -680,7 +881,7 @@ impl Store {
                 }
             };
             if replace {
-                let _ = self.db.execute(
+                self.write_recorded(
                     "INSERT OR REPLACE INTO pins(
                         chat_id, message_id, event_id, parent_key, event_key, pin_type, pinned_at, expires_at,
                         duration_seconds, sender_timestamp_ms, server_timestamp_ms)
@@ -691,7 +892,7 @@ impl Store {
                     ],
                 );
             }
-            let _ = self.db.execute(
+            self.write_recorded(
                 "DELETE FROM pins WHERE chat_id = ?1 AND message_id = ?2",
                 params![from, message_id.as_str()],
             );
@@ -722,14 +923,29 @@ impl Store {
         jids
     }
 
-    /// The chat id a JID belongs to (follows phone-number/LID aliases).
+    /// The chat id a JID belongs to (follows phone-number/LID aliases to the root of the alias
+    /// graph). The walk is iterative because stores written before links were flattened can
+    /// hold chains (A->B->C); a cycle is broken deterministically by naming its smallest
+    /// member, so every address in a cycle resolves to the same id from either side.
     pub fn canonical(&self, jid: &str) -> String {
-        self.db
-            .query_row("SELECT chat_id FROM aliases WHERE alt = ?1", [jid], |r| r.get(0))
-            .optional()
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| jid.to_string())
+        let mut path: Vec<String> = Vec::new();
+        let mut cur = jid.to_string();
+        loop {
+            if let Some(start) = path.iter().position(|p| p == &cur) {
+                return path[start..].iter().min().expect("the cycle is not empty").clone();
+            }
+            path.push(cur.clone());
+            let next = self
+                .db
+                .query_row("SELECT chat_id FROM aliases WHERE alt = ?1", [&cur], |r| r.get::<_, String>(0))
+                .optional()
+                .ok()
+                .flatten();
+            match next {
+                Some(next) if next != cur => cur = next,
+                _ => return cur,
+            }
+        }
     }
 
     /// A 1:1 chat's other address (its LID when it's kept by number, or the reverse), when known.
@@ -748,7 +964,7 @@ impl Store {
     }
 
     pub fn upsert_chat(&self, meta: &ChatMeta) {
-        let _ = self.db.execute(
+        self.write_recorded(
             "INSERT INTO chats(id, name, is_group, unread, pinned, archived, mute_end)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(id) DO UPDATE SET
@@ -762,7 +978,7 @@ impl Store {
     }
 
     pub fn set_chat_name(&self, chat_id: &str, name: &str) {
-        let _ = self.db.execute("UPDATE chats SET name = ?2 WHERE id = ?1", params![chat_id, name]);
+        self.write_recorded("UPDATE chats SET name = ?2 WHERE id = ?1", params![chat_id, name]);
     }
 
     /// Groups stored without a name: ones first seen through a message, not the phone's history.
@@ -781,25 +997,18 @@ impl Store {
 
     /// Returns true if the chat is new.
     pub fn ensure_chat(&self, id: &str, is_group: bool) -> bool {
-        self.db
-            .execute("INSERT OR IGNORE INTO chats(id, is_group) VALUES(?1, ?2)", params![id, is_group])
-            .unwrap_or(0)
-            > 0
+        self.write_recorded("INSERT OR IGNORE INTO chats(id, is_group) VALUES(?1, ?2)", params![id, is_group]) > 0
     }
 
     /// Returns true if the message was new.
     pub fn insert_message(&self, chat_id: &str, m: &StoredMessage) -> bool {
-        let inserted = self
-            .db
-            .execute(
-                "INSERT OR IGNORE INTO messages(chat_id, id, from_me, sender, push_name, ts, kind, text, file_name, status)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![chat_id, m.id, m.from_me, m.sender, m.push_name, m.ts, m.kind, m.text, m.file_name, m.status],
-            )
-            .unwrap_or(0)
-            > 0;
+        let inserted = self.write_recorded(
+            "INSERT OR IGNORE INTO messages(chat_id, id, from_me, sender, push_name, ts, kind, text, file_name, status)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![chat_id, m.id, m.from_me, m.sender, m.push_name, m.ts, m.kind, m.text, m.file_name, m.status],
+        ) > 0;
         if inserted {
-            let _ = self.db.execute(
+            self.write_recorded(
                 "UPDATE chats SET last_ts = MAX(last_ts, ?2) WHERE id = ?1",
                 params![chat_id, m.ts],
             );
@@ -817,7 +1026,7 @@ impl Store {
     }
 
     pub fn insert_quote(&self, chat_id: &str, message_id: &str, q: &Quote) {
-        let _ = self.db.execute(
+        self.write_recorded(
             "INSERT OR IGNORE INTO quotes(chat_id, message_id, quoted_id, sender, kind, text, file_name)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![chat_id, message_id, q.id, q.sender, q.kind, q.text, q.file_name],
@@ -827,12 +1036,12 @@ impl Store {
     /// Records (or with an empty emoji, removes) one person's reaction. Older updates lose.
     pub fn set_reaction(&self, chat_id: &str, message_id: &str, reactor: &str, emoji: &str, ts: i64) {
         let _ = if emoji.is_empty() {
-            self.db.execute(
+            self.write_recorded(
                 "DELETE FROM reactions WHERE chat_id = ?1 AND message_id = ?2 AND reactor = ?3 AND ts <= ?4",
                 params![chat_id, message_id, reactor, ts],
             )
         } else {
-            self.db.execute(
+            self.write_recorded(
                 "INSERT INTO reactions(chat_id, message_id, reactor, emoji, ts) VALUES(?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(chat_id, message_id, reactor) DO UPDATE SET emoji = excluded.emoji, ts = excluded.ts
                  WHERE excluded.ts >= reactions.ts",
@@ -860,13 +1069,10 @@ impl Store {
     pub fn upgrade_status(&self, chat_id: &str, ids: &[String], status: u8) -> Vec<String> {
         ids.iter()
             .filter(|id| {
-                self.db
-                    .execute(
-                        "UPDATE messages SET status = ?3 WHERE chat_id = ?1 AND id = ?2 AND from_me = 1 AND status < ?3",
-                        params![chat_id, id, status],
-                    )
-                    .unwrap_or(0)
-                    > 0
+                self.write_recorded(
+                    "UPDATE messages SET status = ?3 WHERE chat_id = ?1 AND id = ?2 AND from_me = 1 AND status < ?3",
+                    params![chat_id, id, status],
+                ) > 0
             })
             .cloned()
             .collect()
@@ -874,15 +1080,15 @@ impl Store {
 
     /// App-state (phone) chat settings. `pinned_at` 0 = unpinned.
     pub fn set_pinned(&self, chat_id: &str, pinned_at: i64) {
-        let _ = self.db.execute("UPDATE chats SET pinned = ?2 WHERE id = ?1", params![chat_id, pinned_at]);
+        self.write_recorded("UPDATE chats SET pinned = ?2 WHERE id = ?1", params![chat_id, pinned_at]);
     }
 
     pub fn set_archived(&self, chat_id: &str, archived: bool) {
-        let _ = self.db.execute("UPDATE chats SET archived = ?2 WHERE id = ?1", params![chat_id, archived]);
+        self.write_recorded("UPDATE chats SET archived = ?2 WHERE id = ?1", params![chat_id, archived]);
     }
 
     pub fn set_mute_end(&self, chat_id: &str, mute_end: i64) {
-        let _ = self.db.execute("UPDATE chats SET mute_end = ?2 WHERE id = ?1", params![chat_id, mute_end]);
+        self.write_recorded("UPDATE chats SET mute_end = ?2 WHERE id = ?1", params![chat_id, mute_end]);
     }
 
     /// 1:1 chats kept under a LID with no phone-number alias yet.
@@ -907,7 +1113,7 @@ impl Store {
     }
 
     pub fn set_number(&self, lid: &str, number: &str) {
-        let _ = self.db.execute(
+        self.write_recorded(
             "INSERT INTO numbers(lid, number) VALUES(?1, ?2) ON CONFLICT(lid) DO UPDATE SET number = excluded.number",
             params![lid, number],
         );
@@ -916,19 +1122,19 @@ impl Store {
     // ───────────── Chat / message actions ─────────────
 
     pub fn set_blocked(&self, chat_id: &str, blocked: bool) {
-        let _ = self.db.execute("UPDATE chats SET blocked = ?2 WHERE id = ?1", params![chat_id, blocked]);
+        self.write_recorded("UPDATE chats SET blocked = ?2 WHERE id = ?1", params![chat_id, blocked]);
         // Kept apart from the chats too: a blocked contact may have no chat.
         let _ = if blocked {
-            self.db.execute("INSERT OR IGNORE INTO blocklist(id) VALUES(?1)", [chat_id])
+            self.write_recorded("INSERT OR IGNORE INTO blocklist(id) VALUES(?1)", [chat_id])
         } else {
-            self.db.execute("DELETE FROM blocklist WHERE id = ?1", [chat_id])
+            self.write_recorded("DELETE FROM blocklist WHERE id = ?1", [chat_id])
         };
     }
 
     /// The server's blocklist replaces ours.
     pub fn set_blocklist(&self, chat_ids: &[String]) {
-        let _ = self.db.execute("UPDATE chats SET blocked = 0", []);
-        let _ = self.db.execute("DELETE FROM blocklist", []);
+        self.write_recorded("UPDATE chats SET blocked = 0", []);
+        self.write_recorded("DELETE FROM blocklist", []);
         for id in chat_ids {
             self.set_blocked(id, true);
         }
@@ -999,21 +1205,17 @@ impl Store {
                         event.server_timestamp_ms,
                         now,
                     );
-                    let updated = self
-                        .db
-                        .execute(
-                            "UPDATE pins SET server_timestamp_ms = ?3, pinned_at = ?4, expires_at = ?5
-                             WHERE chat_id = ?1 AND message_id = ?2",
-                            params![
-                                chat_id.as_str(),
-                                event.parent.id.as_str(),
-                                event.server_timestamp_ms,
-                                pinned_at,
-                                expires_at
-                            ],
-                        )
-                        .unwrap_or(0)
-                        > 0;
+                    let updated = self.write_recorded(
+                        "UPDATE pins SET server_timestamp_ms = ?3, pinned_at = ?4, expires_at = ?5
+                         WHERE chat_id = ?1 AND message_id = ?2",
+                        params![
+                            chat_id.as_str(),
+                            event.parent.id.as_str(),
+                            event.server_timestamp_ms,
+                            pinned_at,
+                            expires_at
+                        ],
+                    ) > 0;
                     if updated {
                         let _ = self.trim_pins(&chat_id);
                     }
@@ -1025,36 +1227,35 @@ impl Store {
                 return false;
             }
         }
-        let changed = self
-            .db
-            .execute(
-                "INSERT OR REPLACE INTO pins(
-                    chat_id, message_id, event_id, parent_key, event_key, pin_type, pinned_at, expires_at,
-                    duration_seconds, sender_timestamp_ms, server_timestamp_ms)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![
-                    chat_id.as_str(), event.parent.id.as_str(), event.event.id.as_str(), parent_key, event_key,
-                    if event.pinned { 1 } else { 2 }, pinned_at, expires_at, event.duration.map(i64::from),
-                    event.sender_timestamp_ms, event.server_timestamp_ms
-                ],
-            )
-            .unwrap_or(0)
-            > 0;
+        let changed = self.write_recorded(
+            "INSERT OR REPLACE INTO pins(
+                chat_id, message_id, event_id, parent_key, event_key, pin_type, pinned_at, expires_at,
+                duration_seconds, sender_timestamp_ms, server_timestamp_ms)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                chat_id.as_str(), event.parent.id.as_str(), event.event.id.as_str(), parent_key, event_key,
+                if event.pinned { 1 } else { 2 }, pinned_at, expires_at, event.duration.map(i64::from),
+                event.sender_timestamp_ms, event.server_timestamp_ms
+            ],
+        ) > 0;
         let trimmed = self.trim_pins(&chat_id);
         changed || trimmed
     }
 
     /// WhatsApp keeps four active pins. The displaced row remains as an UNPIN tombstone.
     fn trim_pins(&self, chat_id: &str) -> bool {
-        self.db
-            .execute(
-                "UPDATE pins SET pin_type = 2 WHERE chat_id = ?1 AND pin_type = 1 AND message_id NOT IN(
-                    SELECT message_id FROM pins WHERE chat_id = ?1 AND pin_type = 1
-                    ORDER BY pinned_at DESC, (CASE WHEN sender_timestamp_ms > 0 THEN sender_timestamp_ms ELSE server_timestamp_ms END) DESC, event_id DESC LIMIT 4)",
-                [chat_id],
-            )
-            .unwrap_or(0)
-            > 0
+        match self.db.execute(
+            "UPDATE pins SET pin_type = 2 WHERE chat_id = ?1 AND pin_type = 1 AND message_id NOT IN(
+                SELECT message_id FROM pins WHERE chat_id = ?1 AND pin_type = 1
+                ORDER BY pinned_at DESC, (CASE WHEN sender_timestamp_ms > 0 THEN sender_timestamp_ms ELSE server_timestamp_ms END) DESC, event_id DESC LIMIT 4)",
+            [chat_id],
+        ) {
+            Ok(n) => n > 0,
+            Err(e) => {
+                self.note_error(e);
+                false
+            }
+        }
     }
 
     /// Find the parent through the chat's LID/PN aliases and verify the rest of its full key.
@@ -1129,7 +1330,7 @@ impl Store {
             .and_then(|mut s| s.query_map([now], |r| r.get(0)).map(|r| r.flatten().collect()))
             .unwrap_or_default();
         if !chats.is_empty() {
-            let _ = self.db.execute(
+            self.write_recorded(
                 "UPDATE pins SET pin_type = 2 WHERE pin_type = 1 AND expires_at > 0 AND expires_at <= ?1",
                 [now],
             );
@@ -1138,30 +1339,24 @@ impl Store {
     }
 
     pub fn set_starred(&self, chat_id: &str, message_id: &str, starred: bool) -> bool {
-        self.db
-            .execute("UPDATE messages SET starred = ?3 WHERE chat_id = ?1 AND id = ?2", params![chat_id, message_id, starred])
-            .unwrap_or(0)
-            > 0
+        self.write_recorded("UPDATE messages SET starred = ?3 WHERE chat_id = ?1 AND id = ?2", params![chat_id, message_id, starred]) > 0
     }
 
     /// "Delete for everyone": the bubble stays as "This message was deleted".
     pub fn set_deleted(&self, chat_id: &str, message_id: &str) -> bool {
-        let _ = self.db.execute("DELETE FROM media WHERE chat_id = ?1 AND message_id = ?2", [chat_id, message_id]);
-        let _ = self.db.execute("DELETE FROM quotes WHERE chat_id = ?1 AND message_id = ?2", [chat_id, message_id]);
-        let _ = self.db.execute("DELETE FROM extras WHERE chat_id = ?1 AND message_id = ?2", [chat_id, message_id]);
-        self.db
-            .execute(
-                "UPDATE messages SET kind = 'deleted', text = '', file_name = '' WHERE chat_id = ?1 AND id = ?2",
-                [chat_id, message_id],
-            )
-            .unwrap_or(0)
-            > 0
+        self.write_recorded("DELETE FROM media WHERE chat_id = ?1 AND message_id = ?2", [chat_id, message_id]);
+        self.write_recorded("DELETE FROM quotes WHERE chat_id = ?1 AND message_id = ?2", [chat_id, message_id]);
+        self.write_recorded("DELETE FROM extras WHERE chat_id = ?1 AND message_id = ?2", [chat_id, message_id]);
+        self.write_recorded(
+            "UPDATE messages SET kind = 'deleted', text = '', file_name = '' WHERE chat_id = ?1 AND id = ?2",
+            [chat_id, message_id],
+        ) > 0
     }
 
     /// How many times the message had been forwarded (from its context info).
     pub fn set_forwarded(&self, chat_id: &str, message_id: &str, score: u32) {
         if score > 0 {
-            let _ = self.db.execute(
+            self.write_recorded(
                 "UPDATE messages SET forwarded = ?3 WHERE chat_id = ?1 AND id = ?2",
                 params![chat_id, message_id, score],
             );
@@ -1175,36 +1370,33 @@ impl Store {
     }
 
     pub fn set_edited(&self, chat_id: &str, message_id: &str, text: &str) -> bool {
-        self.db
-            .execute(
-                "UPDATE messages SET text = ?3, edited = 1 WHERE chat_id = ?1 AND id = ?2 AND kind != 'deleted'",
-                params![chat_id, message_id, text],
-            )
-            .unwrap_or(0)
-            > 0
+        self.write_recorded(
+            "UPDATE messages SET text = ?3, edited = 1 WHERE chat_id = ?1 AND id = ?2 AND kind != 'deleted'",
+            params![chat_id, message_id, text],
+        ) > 0
     }
 
     /// "Delete for me": gone from this device. Its pin stays as an orphan so a later copy can
     /// resolve it instead of losing the operation's identity.
     pub fn delete_message(&self, chat_id: &str, message_id: &str) -> bool {
         for table in ["media", "quotes", "reactions", "extras", "polls", "poll_votes"] {
-            let _ = self.db.execute(&format!("DELETE FROM {table} WHERE chat_id = ?1 AND message_id = ?2"), [chat_id, message_id]);
+            self.write_recorded(&format!("DELETE FROM {table} WHERE chat_id = ?1 AND message_id = ?2"), [chat_id, message_id]);
         }
-        self.db.execute("DELETE FROM messages WHERE chat_id = ?1 AND id = ?2", [chat_id, message_id]).unwrap_or(0) > 0
+        self.write_recorded("DELETE FROM messages WHERE chat_id = ?1 AND id = ?2", [chat_id, message_id]) > 0
     }
 
     /// Empties a chat but keeps it in the list.
     pub fn clear_messages(&self, chat_id: &str) {
         for table in ["media", "quotes", "reactions", "extras", "polls", "poll_votes", "pins"] {
-            let _ = self.db.execute(&format!("DELETE FROM {table} WHERE chat_id = ?1"), [chat_id]);
+            self.write_recorded(&format!("DELETE FROM {table} WHERE chat_id = ?1"), [chat_id]);
         }
-        let _ = self.db.execute("DELETE FROM messages WHERE chat_id = ?1", [chat_id]);
-        let _ = self.db.execute("UPDATE chats SET pinned_msg = '', unread = 0 WHERE id = ?1", [chat_id]);
+        self.write_recorded("DELETE FROM messages WHERE chat_id = ?1", [chat_id]);
+        self.write_recorded("UPDATE chats SET pinned_msg = '', unread = 0 WHERE id = ?1", [chat_id]);
     }
 
     pub fn delete_chat(&self, chat_id: &str) {
         self.clear_messages(chat_id);
-        let _ = self.db.execute("DELETE FROM chats WHERE id = ?1", [chat_id]);
+        self.write_recorded("DELETE FROM chats WHERE id = ?1", [chat_id]);
     }
 
     /// Starred messages across all chats, newest first.
@@ -1381,31 +1573,28 @@ impl Store {
     }
 
     pub fn set_favorite_chats(&self, jids: &[String]) {
-        let _ = self.db.execute("DELETE FROM favorite_chats", []);
+        self.write_recorded("DELETE FROM favorite_chats", []);
         for (pos, jid) in jids.iter().enumerate() {
-            let _ = self.db.execute("INSERT OR IGNORE INTO favorite_chats(jid, pos) VALUES(?1, ?2)", params![jid, pos as i64]);
+            self.write_recorded("INSERT OR IGNORE INTO favorite_chats(jid, pos) VALUES(?1, ?2)", params![jid, pos as i64]);
         }
     }
 
     /// Adds a call to the history (or replaces what's known of it). True when something changed.
     pub fn put_call(&self, c: &CallEntry) -> bool {
-        self.db
-            .execute(
-                "INSERT INTO call_log(id, ts, duration, incoming, video, result, group_jid, peers) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                 ON CONFLICT(id) DO UPDATE SET ts = ?2, duration = ?3, incoming = ?4, video = ?5, result = ?6, group_jid = ?7, peers = ?8
-                 WHERE ts != ?2 OR duration != ?3 OR result != ?6 OR peers != ?8 OR video != ?5",
-                params![c.id, c.ts, c.duration, c.incoming, c.video, c.result, c.group_jid, c.peers.join(",")],
-            )
-            .unwrap_or(0)
-            > 0
+        self.write_recorded(
+            "INSERT INTO call_log(id, ts, duration, incoming, video, result, group_jid, peers) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET ts = ?2, duration = ?3, incoming = ?4, video = ?5, result = ?6, group_jid = ?7, peers = ?8
+             WHERE ts != ?2 OR duration != ?3 OR result != ?6 OR peers != ?8 OR video != ?5",
+            params![c.id, c.ts, c.duration, c.incoming, c.video, c.result, c.group_jid, c.peers.join(",")],
+        ) > 0
     }
 
     pub fn remove_call(&self, id: &str) -> bool {
         if id.starts_with(CHAT_CALL) {
             // A call that's a message in a chat: the message stays, the Calls page stops listing it.
-            return self.db.execute("INSERT OR IGNORE INTO call_log_hidden(id) VALUES(?1)", [id]).unwrap_or(0) > 0;
+            return self.write_recorded("INSERT OR IGNORE INTO call_log_hidden(id) VALUES(?1)", [id]) > 0;
         }
-        self.db.execute("DELETE FROM call_log WHERE id = ?1", [id]).unwrap_or(0) > 0
+        self.write_recorded("DELETE FROM call_log WHERE id = ?1", [id]) > 0
     }
 
     /// The lines WAFluent left in 1:1 chats about its own calls ("Voice call · 0:29"): (message, chat, time, text).
@@ -1426,7 +1615,7 @@ impl Store {
         if self.flag(FLAG) {
             return;
         }
-        let _ = self.db.execute("UPDATE messages SET kind = 'call', text = substr(text, 3) WHERE kind = 'text' AND text LIKE '📞 %call'", []);
+        self.write_recorded("UPDATE messages SET kind = 'call', text = substr(text, 3) WHERE kind = 'text' AND text LIKE '📞 %call'", []);
         let lines: Vec<(String, String, i64, String)> = self
             .db
             .prepare(
@@ -1456,13 +1645,13 @@ impl Store {
                     |r| r.get(0),
                 )
                 .unwrap_or(result == "missed");
-            let _ = self.db.execute(
+            self.write_recorded(
                 "UPDATE messages SET kind = 'call', from_me = ?3, text = ?4 WHERE chat_id = ?1 AND id = ?2",
                 params![chat_id, id, !incoming, crate::extract::call_title(video, result == "missed")],
             );
             self.insert_extra(&chat_id, &id, &[], Some(&serde_json::json!({ "call": { "video": video, "result": result, "duration": duration } })));
         }
-        self.set_flag(FLAG);
+        let _ = self.set_flag(FLAG);
     }
 
     /// Whether the history has a call with this chat within two minutes of `ts`.
@@ -1586,7 +1775,7 @@ impl Store {
     /// The followed list, whole: ones no longer in it go (when each was last opened is kept).
     pub fn set_channels(&self, list: &[crate::protocol::ChannelDto]) {
         for (pos, channel) in list.iter().enumerate() {
-            let _ = self.db.execute(
+            self.write_recorded(
                 "INSERT INTO channels(id, data, pos) VALUES(?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET data = excluded.data, pos = excluded.pos",
                 params![channel.id, serde_json::to_string(channel).unwrap_or_default(), pos as i64],
             );
@@ -1597,18 +1786,18 @@ impl Store {
             .and_then(|mut s| s.query_map([], |r| r.get(0)).map(|r| r.flatten().collect()))
             .unwrap_or_default();
         for id in kept.iter().filter(|id| !list.iter().any(|c| &c.id == *id)) {
-            let _ = self.db.execute("DELETE FROM channels WHERE id = ?1", [id]);
+            self.write_recorded("DELETE FROM channels WHERE id = ?1", [id]);
         }
     }
 
     pub fn forget_channel(&self, id: &str) {
-        let _ = self.db.execute("DELETE FROM channels WHERE id = ?1", [id]);
+        self.write_recorded("DELETE FROM channels WHERE id = ?1", [id]);
     }
 
     pub fn set_channel_muted(&self, id: &str, muted: bool) {
         if let Some(mut channel) = self.channel(id) {
             channel.muted = muted;
-            let _ = self.db.execute("UPDATE channels SET data = ?2 WHERE id = ?1", params![id, serde_json::to_string(&channel).unwrap_or_default()]);
+            self.write_recorded("UPDATE channels SET data = ?2 WHERE id = ?1", params![id, serde_json::to_string(&channel).unwrap_or_default()]);
         }
     }
 
@@ -1618,13 +1807,13 @@ impl Store {
     }
 
     pub fn set_channel_seen(&self, id: &str, ts: i64) {
-        let _ = self.db.execute("UPDATE channels SET seen_ts = ?2 WHERE id = ?1", params![id, ts]);
+        self.write_recorded("UPDATE channels SET seen_ts = ?2 WHERE id = ?1", params![id, ts]);
     }
 
     /// A post that's kept already: its text (it may have been edited) and its details (the reaction counts).
     pub fn update_post(&self, chat_id: &str, id: &str, text: &str, extra: &serde_json::Value) {
-        let _ = self.db.execute("UPDATE messages SET text = ?3 WHERE chat_id = ?1 AND id = ?2", params![chat_id, id, text]);
-        let _ = self.db.execute("UPDATE extras SET data = ?3 WHERE chat_id = ?1 AND message_id = ?2", params![chat_id, id, extra.to_string()]);
+        self.write_recorded("UPDATE messages SET text = ?3 WHERE chat_id = ?1 AND id = ?2", params![chat_id, id, text]);
+        self.write_recorded("UPDATE extras SET data = ?3 WHERE chat_id = ?1 AND message_id = ?2", params![chat_id, id, extra.to_string()]);
     }
 
     /// The server id of the oldest post kept for a channel (where asking for older ones starts).
@@ -1682,7 +1871,7 @@ impl Store {
         counts.retain(|(_, n)| *n > 0);
         extra["channel"]["reactions"] = counts.iter().map(|(code, n)| serde_json::json!([code, n])).collect();
         extra["channel"]["mine"] = serde_json::json!(emoji);
-        let _ = self.db.execute("UPDATE extras SET data = ?3 WHERE chat_id = ?1 AND message_id = ?2", params![chat_id, id, extra.to_string()]);
+        self.write_recorded("UPDATE extras SET data = ?3 WHERE chat_id = ?1 AND message_id = ?2", params![chat_id, id, extra.to_string()]);
     }
 
     /// The kept post with this server id.
@@ -1708,7 +1897,7 @@ impl Store {
             .ok()?;
         let mut extra: serde_json::Value = serde_json::from_str(&data).ok()?;
         extra["channel"]["reactions"] = reactions.iter().map(|(emoji, count)| serde_json::json!([emoji, count])).collect();
-        let _ = self.db.execute("UPDATE extras SET data = ?3 WHERE chat_id = ?1 AND message_id = ?2", params![chat_id, id, extra.to_string()]);
+        self.write_recorded("UPDATE extras SET data = ?3 WHERE chat_id = ?1 AND message_id = ?2", params![chat_id, id, extra.to_string()]);
         Some(id)
     }
 
@@ -1766,11 +1955,11 @@ impl Store {
 
     /// True when it hadn't been looked at before.
     pub fn set_status_seen(&self, id: &str) -> bool {
-        self.db.execute("INSERT OR IGNORE INTO status_seen(id) VALUES(?1)", [id]).unwrap_or(0) > 0
+        self.write_recorded("INSERT OR IGNORE INTO status_seen(id) VALUES(?1)", [id]) > 0
     }
 
     pub fn forget_status_seen(&self, id: &str) {
-        let _ = self.db.execute("DELETE FROM status_seen WHERE id = ?1", [id]);
+        self.write_recorded("DELETE FROM status_seen WHERE id = ?1", [id]);
     }
 
     pub fn phone_jid(&self, jid: &str) -> Option<String> {
@@ -1794,20 +1983,36 @@ impl Store {
 
     /// Small key/value flags (one-time migrations).
     pub fn flag(&self, key: &str) -> bool {
-        let _ = self.db.execute("CREATE TABLE IF NOT EXISTS flags(key TEXT PRIMARY KEY)", []);
+        self.write_recorded("CREATE TABLE IF NOT EXISTS flags(key TEXT PRIMARY KEY)", []);
         self.db.query_row("SELECT 1 FROM flags WHERE key = ?1", [key], |_| Ok(())).is_ok()
     }
 
-    pub fn set_flag(&self, key: &str) {
-        let _ = self.db.execute("CREATE TABLE IF NOT EXISTS flags(key TEXT PRIMARY KEY)", []);
-        let _ = self.db.execute("INSERT OR IGNORE INTO flags(key) VALUES(?1)", [key]);
+    pub fn set_flag(&self, key: &str) -> Result<(), String> {
+        if let Err(e) = self.db.execute_batch("CREATE TABLE IF NOT EXISTS flags(key TEXT PRIMARY KEY)") {
+            let message = e.to_string();
+            self.note_error(e);
+            return Err(message);
+        }
+        if let Err(e) = self.db.execute("INSERT OR IGNORE INTO flags(key) VALUES(?1)", [key]) {
+            let message = e.to_string();
+            self.note_error(e);
+            return Err(message);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn make_flags_read_only_for_test(&self) {
+        self.db
+            .execute_batch("DROP TABLE IF EXISTS flags; CREATE VIEW flags AS SELECT '' AS key")
+            .expect("the read-only flags fixture");
     }
 
     /// Whether a chat setting (`kind`: pin | archive | mute) dated `ts` is the newest heard for that
     /// chat, and if so remembers it. The phone's records are replayed, old after new; only the
     /// newest counts. The same record again counts too (it changes nothing).
     pub fn setting_is_newest(&self, chat_id: &str, kind: &str, ts: i64) -> bool {
-        let _ = self.db.execute(
+        self.write_recorded(
             "CREATE TABLE IF NOT EXISTS setting_times(chat_id TEXT NOT NULL, kind TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(chat_id, kind))",
             [],
         );
@@ -1818,7 +2023,7 @@ impl Store {
         if last.is_some_and(|last| ts < last) {
             return false;
         }
-        let _ = self.db.execute(
+        self.write_recorded(
             "INSERT INTO setting_times(chat_id, kind, ts) VALUES(?1, ?2, ?3)
              ON CONFLICT(chat_id, kind) DO UPDATE SET ts = excluded.ts",
             params![chat_id, kind, ts],
@@ -1827,13 +2032,13 @@ impl Store {
     }
 
     pub fn forget_setting_times(&self) {
-        let _ = self.db.execute("DROP TABLE IF EXISTS setting_times", []);
+        self.write_recorded("DROP TABLE IF EXISTS setting_times", []);
     }
 
     /// A new link: the one-time jobs are this link's to do again (all but `keep`).
     pub fn reset_flags(&self, keep: &str) {
-        let _ = self.db.execute("CREATE TABLE IF NOT EXISTS flags(key TEXT PRIMARY KEY)", []);
-        let _ = self.db.execute("DELETE FROM flags WHERE key != ?1", [keep]);
+        self.write_recorded("CREATE TABLE IF NOT EXISTS flags(key TEXT PRIMARY KEY)", []);
+        self.write_recorded("DELETE FROM flags WHERE key != ?1", [keep]);
     }
 
     /// A chat's settings (pinned, archived, muted) that arrived under its other address before the
@@ -1842,7 +2047,7 @@ impl Store {
         if from == to {
             return;
         }
-        let _ = self.db.execute(
+        self.write_recorded(
             "UPDATE chats SET
                 pinned   = MAX(pinned, COALESCE((SELECT pinned FROM chats WHERE id = ?1), 0)),
                 archived = MAX(archived, COALESCE((SELECT archived FROM chats WHERE id = ?1), 0)),
@@ -1850,25 +2055,25 @@ impl Store {
              WHERE id = ?2 AND EXISTS (SELECT 1 FROM chats WHERE id = ?1 AND COALESCE(last_ts, 0) = 0)",
             params![from, to],
         );
-        let _ = self.db.execute("DELETE FROM chats WHERE id = ?1 AND COALESCE(last_ts, 0) = 0", [from]);
+        self.write_recorded("DELETE FROM chats WHERE id = ?1 AND COALESCE(last_ts, 0) = 0", [from]);
     }
 
     pub fn remove_flag(&self, key: &str) {
-        let _ = self.db.execute("CREATE TABLE IF NOT EXISTS flags(key TEXT PRIMARY KEY)", []);
-        let _ = self.db.execute("DELETE FROM flags WHERE key = ?1", [key]);
+        self.write_recorded("CREATE TABLE IF NOT EXISTS flags(key TEXT PRIMARY KEY)", []);
+        self.write_recorded("DELETE FROM flags WHERE key = ?1", [key]);
     }
 
     pub fn increment_unread(&self, chat_id: &str) {
-        let _ = self.db.execute("UPDATE chats SET unread = unread + 1, marked_unread = 0 WHERE id = ?1", [chat_id]);
+        self.write_recorded("UPDATE chats SET unread = unread + 1, marked_unread = 0 WHERE id = ?1", [chat_id]);
     }
 
     pub fn mark_read(&self, chat_id: &str) {
-        let _ = self.db.execute("UPDATE chats SET unread = 0, marked_unread = 0 WHERE id = ?1", [chat_id]);
+        self.write_recorded("UPDATE chats SET unread = 0, marked_unread = 0 WHERE id = ?1", [chat_id]);
     }
 
     /// "Mark as unread": a dot in the list, until the chat is opened.
     pub fn set_marked_unread(&self, chat_id: &str, marked: bool) {
-        let _ = self.db.execute("UPDATE chats SET marked_unread = ?2 WHERE id = ?1", params![chat_id, marked]);
+        self.write_recorded("UPDATE chats SET marked_unread = ?2 WHERE id = ?1", params![chat_id, marked]);
     }
 
     // ───────────── Disappearing messages ─────────────
@@ -1879,16 +2084,13 @@ impl Store {
     }
 
     pub fn set_ephemeral(&self, chat_id: &str, seconds: u32) -> bool {
-        self.db
-            .execute("UPDATE chats SET ephemeral = ?2 WHERE id = ?1 AND ephemeral != ?2", params![chat_id, seconds])
-            .unwrap_or(0)
-            > 0
+        self.write_recorded("UPDATE chats SET ephemeral = ?2 WHERE id = ?1 AND ephemeral != ?2", params![chat_id, seconds]) > 0
     }
 
     /// When the message goes (Unix seconds; `seconds` 0 leaves it).
     pub fn set_expiry(&self, chat_id: &str, message_id: &str, sent_at: i64, seconds: u32) {
         if seconds > 0 {
-            let _ = self.db.execute(
+            self.write_recorded(
                 "UPDATE messages SET expires_at = ?3 WHERE chat_id = ?1 AND id = ?2",
                 params![chat_id, message_id, sent_at + i64::from(seconds)],
             );
@@ -1940,6 +2142,7 @@ impl Store {
             params![jid, name],
         ) {
             log::warn!("could not store the name {jid} chose: {e}");
+            self.note_error(e);
         }
     }
 
@@ -1953,12 +2156,13 @@ impl Store {
             params![jid, name],
         ) {
             log::warn!("could not store the contact name for {jid}: {e}");
+            self.note_error(e);
         }
     }
 
     /// Forget everything (after logging out).
     pub fn clear(&self) {
-        let _ = self.db.execute_batch(
+        self.write_recorded_batch(
             "DELETE FROM messages; DELETE FROM chats; DELETE FROM names; DELETE FROM aliases; DELETE FROM avatars; DELETE FROM media; DELETE FROM quotes; DELETE FROM reactions; DELETE FROM numbers; DELETE FROM extras; DELETE FROM polls; DELETE FROM poll_votes; DELETE FROM pins; DELETE FROM status_seen; DELETE FROM channels;",
         );
     }
@@ -1976,11 +2180,11 @@ impl Store {
 
     /// LID chats recorded as having no picture count as never checked again.
     pub fn forget_missing_lid_avatars(&self) {
-        let _ = self.db.execute("DELETE FROM avatars WHERE path = '' AND jid LIKE '%@lid'", []);
+        self.write_recorded("DELETE FROM avatars WHERE path = '' AND jid LIKE '%@lid'", []);
     }
 
     pub fn set_avatar(&self, jid: &str, picture_id: &str, path: &str, checked_at: i64) {
-        let _ = self.db.execute(
+        self.write_recorded(
             "INSERT INTO avatars(jid, picture_id, path, checked_at) VALUES(?1, ?2, ?3, ?4)
              ON CONFLICT(jid) DO UPDATE SET picture_id = excluded.picture_id, path = excluded.path, checked_at = excluded.checked_at",
             params![jid, picture_id, path, checked_at],
@@ -2189,19 +2393,6 @@ impl Store {
         })
     }
 
-    /// How many messages are older than (before_ts, before_id) back to `until_ts`.
-    pub fn count_between(&self, chat_id: &str, before_ts: i64, before_id: &str, until_ts: i64) -> u32 {
-        self.db
-            .query_row(
-                "SELECT COUNT(*) FROM messages
-                 WHERE chat_id = ?1 AND ts >= ?4
-                   AND (ts < ?2 OR (ts = ?2 AND rowid < IFNULL((SELECT rowid FROM messages WHERE chat_id = ?1 AND id = ?3), -1)))",
-                params![chat_id, before_ts, before_id, until_ts],
-                |r| r.get(0),
-            )
-            .unwrap_or(0)
-    }
-
     pub fn messages_before(&self, chat_id: &str, before_ts: i64, before_id: &str, limit: u32) -> Vec<MessageDto> {
         let Ok(mut stmt) = self.db.prepare(
             &format!("{BUBBLE_SELECT}
@@ -2216,6 +2407,23 @@ impl Store {
         let mut out = self.page(chat_id, rows.flatten().collect());
         out.reverse();
         out
+    }
+
+    /// Up to `limit` messages newer than the anchor, oldest first. Together with
+    /// [`Store::messages_before`] this reads a real around-window, including a target that is
+    /// inside the visible time span but missing from the view's current collection.
+    pub fn messages_after(&self, chat_id: &str, after_ts: i64, after_id: &str, limit: u32) -> Vec<MessageDto> {
+        let Ok(mut stmt) = self.db.prepare(
+            &format!("{BUBBLE_SELECT}
+             WHERE m.chat_id = ?1
+               AND (m.ts > ?2 OR (m.ts = ?2 AND m.rowid > IFNULL((SELECT rowid FROM messages WHERE chat_id = ?1 AND id = ?3), -1)))
+             ORDER BY m.ts ASC, m.rowid ASC LIMIT ?4"),
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map(params![chat_id, after_ts, after_id, limit], |r| self.loaded(r));
+        let Ok(rows) = rows else { return Vec::new() };
+        self.page(chat_id, rows.flatten().collect())
     }
 
     pub fn message(&self, chat_id: &str, id: &str) -> Option<StoredMessage> {
@@ -2243,24 +2451,24 @@ impl Store {
             .flatten()
     }
 
-    /// Newest stored message of a chat: (id, from_me, ts).
-    pub fn newest(&self, chat_id: &str) -> Option<(String, bool, i64)> {
+    /// The store's exact page ordering for one message: `(ts, rowid)`.
+    pub fn message_order(&self, chat_id: &str, id: &str) -> Option<(i64, i64)> {
         self.db
             .query_row(
-                "SELECT id, from_me, ts FROM messages WHERE chat_id = ?1 ORDER BY ts DESC, rowid DESC LIMIT 1",
-                [chat_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                "SELECT ts, rowid FROM messages WHERE chat_id = ?1 AND id = ?2",
+                [chat_id, id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .ok()
             .flatten()
     }
 
-    /// Oldest stored message of a chat: (id, from_me, ts) — the anchor for asking the phone.
-    pub fn oldest(&self, chat_id: &str) -> Option<(String, bool, i64)> {
+    /// Newest stored message of a chat: (id, from_me, ts).
+    pub fn newest(&self, chat_id: &str) -> Option<(String, bool, i64)> {
         self.db
             .query_row(
-                "SELECT id, from_me, ts FROM messages WHERE chat_id = ?1 ORDER BY ts ASC, rowid ASC LIMIT 1",
+                "SELECT id, from_me, ts FROM messages WHERE chat_id = ?1 ORDER BY ts DESC, rowid DESC LIMIT 1",
                 [chat_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -2402,18 +2610,15 @@ impl Store {
         if thumb.is_empty() && extra.is_none() {
             return false;
         }
-        self.db
-            .execute(
-                "INSERT OR IGNORE INTO extras(chat_id, message_id, thumb, data) VALUES(?1, ?2, ?3, ?4)",
-                params![
-                    chat_id,
-                    message_id,
-                    (!thumb.is_empty()).then_some(thumb),
-                    extra.map(|e| e.to_string()).unwrap_or_default()
-                ],
-            )
-            .unwrap_or(0)
-            > 0
+        self.write_recorded(
+            "INSERT OR IGNORE INTO extras(chat_id, message_id, thumb, data) VALUES(?1, ?2, ?3, ?4)",
+            params![
+                chat_id,
+                message_id,
+                (!thumb.is_empty()).then_some(thumb),
+                extra.map(|e| e.to_string()).unwrap_or_default()
+            ],
+        ) > 0
     }
 
     /// (preview as base64, details) for the UI. Polls get their current results too.
@@ -2456,7 +2661,7 @@ impl Store {
     /// time), not the local filing time — a full sync re-files everything and would
     /// otherwise order the panel by replay order instead of star order.
     pub fn set_favorite(&self, key: &str, m: &Media, ts: i64) {
-        let _ = self.db.execute(
+        self.write_recorded(
             "INSERT INTO media(chat_id, message_id, media_type, direct_path, media_key, file_sha256,
                                file_enc_sha256, file_length, mimetype, width, height)
              VALUES(?1, ?2, 'sticker', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
@@ -2470,7 +2675,7 @@ impl Store {
                             THEN '' ELSE media.path END",
             params![FAVORITES, key, m.direct_path, m.media_key, m.file_sha256, m.file_enc_sha256, m.file_length as i64, m.mimetype, m.width, m.height, crate::media::GONE],
         );
-        let _ = self.db.execute(
+        self.write_recorded(
             "INSERT INTO favorite_stickers(key, ts) VALUES(?1, ?2)
              ON CONFLICT(key) DO UPDATE SET ts = excluded.ts",
             params![key, ts],
@@ -2528,11 +2733,11 @@ impl Store {
     }
 
     pub fn remove_favorite(&self, key: &str) {
-        let _ = self.db.execute("DELETE FROM favorite_stickers WHERE key = ?1", [key]);
+        self.write_recorded("DELETE FROM favorite_stickers WHERE key = ?1", [key]);
         if let Ok(path) = self.db.query_row("SELECT path FROM media WHERE chat_id = ?1 AND message_id = ?2", [FAVORITES, key], |r| r.get::<_, String>(0)) {
             let _ = std::fs::remove_file(path);
         }
-        let _ = self.db.execute("DELETE FROM media WHERE chat_id = ?1 AND message_id = ?2", [FAVORITES, key]);
+        self.write_recorded("DELETE FROM media WHERE chat_id = ?1 AND message_id = ?2", [FAVORITES, key]);
     }
 
     /// The chat copy of a sticker by its plaintext hash — a live favourite mutation's filehash
@@ -2589,7 +2794,7 @@ impl Store {
 
     /// The plaintext hash, for attachments that arrived without one (favourite stickers).
     pub fn set_file_sha256(&self, chat_id: &str, message_id: &str, hash: &[u8]) {
-        let _ = self.db.execute(
+        self.write_recorded(
             "UPDATE media SET file_sha256 = ?3 WHERE chat_id = ?1 AND message_id = ?2",
             params![chat_id, message_id, hash],
         );
@@ -2676,7 +2881,7 @@ impl Store {
     // ───────────── Polls ─────────────
 
     pub fn set_poll(&self, chat_id: &str, message_id: &str, secret: &[u8], creator: &str) {
-        let _ = self.db.execute(
+        self.write_recorded(
             "INSERT OR IGNORE INTO polls(chat_id, message_id, secret, creator) VALUES(?1, ?2, ?3, ?4)",
             params![chat_id, message_id, secret, creator],
         );
@@ -2708,15 +2913,12 @@ impl Store {
 
     /// A voter's choice; ignored when an equal-or-newer one is stored. True when it changed.
     pub fn set_vote(&self, chat_id: &str, message_id: &str, voter: &str, options: &[String], ts: i64) -> bool {
-        self.db
-            .execute(
-                "INSERT INTO poll_votes(chat_id, message_id, voter, options, ts) VALUES(?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(chat_id, message_id, voter) DO UPDATE SET options = excluded.options, ts = excluded.ts
-                 WHERE excluded.ts >= poll_votes.ts AND excluded.options != poll_votes.options",
-                params![chat_id, message_id, voter, serde_json::to_string(options).unwrap_or_default(), ts],
-            )
-            .unwrap_or(0)
-            > 0
+        self.write_recorded(
+            "INSERT INTO poll_votes(chat_id, message_id, voter, options, ts) VALUES(?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(chat_id, message_id, voter) DO UPDATE SET options = excluded.options, ts = excluded.ts
+             WHERE excluded.ts >= poll_votes.ts AND excluded.options != poll_votes.options",
+            params![chat_id, message_id, voter, serde_json::to_string(options).unwrap_or_default(), ts],
+        ) > 0
     }
 
     /// Per option: how many voted for it and who; plus your own choice.
@@ -2748,7 +2950,7 @@ impl Store {
 
     /// True when the attachment details are new (not already stored).
     pub fn insert_media(&self, chat_id: &str, message_id: &str, m: &Media) -> bool {
-        self.db.execute(
+        self.write_recorded(
             "INSERT OR IGNORE INTO media(chat_id, message_id, media_type, direct_path, media_key, file_sha256,
                                          file_enc_sha256, file_length, mimetype, width, height, seconds, waveform)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
@@ -2757,14 +2959,12 @@ impl Store {
                 m.file_enc_sha256, m.file_length as i64, m.mimetype, m.width, m.height, m.seconds,
                 (!m.waveform.is_empty()).then_some(&m.waveform)
             ],
-        )
-        .unwrap_or(0)
-            > 0
+        ) > 0
     }
 
     /// The phone re-uploaded an expired attachment: its new CDN path.
     pub fn set_direct_path(&self, chat_id: &str, message_id: &str, direct_path: &str) {
-        let _ = self.db.execute(
+        self.write_recorded(
             "UPDATE media SET direct_path = ?3 WHERE chat_id = ?1 AND message_id = ?2",
             params![chat_id, message_id, direct_path],
         );
@@ -2786,7 +2986,7 @@ impl Store {
     }
 
     pub fn set_media_path(&self, chat_id: &str, message_id: &str, path: &str) {
-        let _ = self.db.execute(
+        self.write_recorded(
             "UPDATE media SET path = ?3 WHERE chat_id = ?1 AND message_id = ?2",
             params![chat_id, message_id, path],
         );
@@ -2853,7 +3053,7 @@ impl Store {
             if let Some(folder) = std::path::Path::new(&path).parent() {
                 let _ = std::fs::remove_dir(folder);   // only when that chat's folder is empty now
             }
-            let _ = self.db.execute(
+            self.write_recorded(
                 "UPDATE media SET path = '' WHERE chat_id = ?1 AND message_id = ?2",
                 params![chat_id, id],
             );
@@ -3027,7 +3227,7 @@ impl Store {
 
     /// One person's receipt: kept when it moves forward (delivered, then read).
     pub fn set_receipt(&self, chat_id: &str, message_id: &str, user: &str, status: u8, ts: i64) {
-        let _ = self.db.execute(
+        self.write_recorded(
             "INSERT INTO receipts(chat_id, message_id, user, status, ts, delivered_ts)
              VALUES(?1, ?2, ?3, ?4, ?5, CASE WHEN ?4 = 2 THEN ?5 ELSE 0 END)
              ON CONFLICT(chat_id, message_id, user) DO UPDATE SET
@@ -4077,5 +4277,407 @@ mod tests {
         let chats = s.chats();
         assert_eq!(chats[0].last_sender.as_deref(), Some("~Maya"));
         assert_eq!(s.messages(group, 10)[0].sender_name, "~Maya Alves");
+    }
+
+    /// An alias points at the chat that exists, whichever of the two addresses holds it: the
+    /// half with a chat keeps its id and the other becomes its alias, so canonical() and
+    /// chat_jids() never name a chat that isn't there.
+    #[test]
+    fn an_alias_points_at_the_chat_that_exists_in_either_direction() {
+        let pn = "5511999990040@s.whatsapp.net";
+        let lid = "100000000000040@lid";
+
+        // Only the chat_id side has a chat: the alias is written as given.
+        let s = store();
+        s.ensure_chat(pn, false);
+        s.insert_message(pn, &message("A", pn, 1));
+        s.add_alias(lid, pn);
+        assert_eq!(s.canonical(lid), pn);
+        assert_eq!(s.canonical(pn), pn);
+        assert_eq!(s.chat_jids(pn), vec![pn.to_string(), lid.to_string()]);
+        assert_eq!(s.message(pn, "A").map(|m| m.id), Some("A".to_string()));
+
+        // Only the alt side has a chat: the direction swaps and the existing chat survives.
+        let s = store();
+        s.ensure_chat(lid, false);
+        s.insert_message(lid, &message("B", lid, 2));
+        s.add_alias(lid, pn);
+        assert_eq!(s.canonical(lid), lid, "the existing chat keeps its id");
+        assert_eq!(s.canonical(pn), lid, "the absent side resolves to the survivor");
+        assert_eq!(s.chat_jids(lid), vec![lid.to_string(), pn.to_string()]);
+        assert_eq!(s.message(lid, "B").map(|m| m.id), Some("B".to_string()));
+        assert!(s.chat(pn).is_none(), "no chat appears for the side that had none");
+
+        // Both sides have a chat: they merge into the chat_id side, as before.
+        let s = store();
+        s.ensure_chat(pn, false);
+        s.ensure_chat(lid, false);
+        s.insert_message(pn, &message("A", pn, 1));
+        s.insert_message(lid, &message("B", lid, 2));
+        s.add_alias(lid, pn);
+        assert_eq!(s.canonical(lid), pn);
+        assert!(s.chat(lid).is_none(), "the merged half is gone");
+        assert_eq!(s.message(pn, "A").map(|m| m.id), Some("A".to_string()));
+        assert_eq!(s.message(pn, "B").map(|m| m.id), Some("B".to_string()), "the messages moved across");
+
+        // Neither side has a chat yet: the mapping is kept for when the chat arrives.
+        let s = store();
+        s.add_alias(lid, pn);
+        assert_eq!(s.canonical(lid), pn);
+        assert_eq!(s.chat_jids(pn), vec![pn.to_string(), lid.to_string()]);
+    }
+
+    /// Regression: the alias used to be written before the merge, so when `alt` held the chat
+    /// and `chat_id` did not, merge_chat returned early and the alias named an absent chat —
+    /// canonical() resolved to a chat that isn't there, orphaning the existing chat's messages
+    /// and pins behind it. The survivor is now chosen before anything is written.
+    #[test]
+    fn an_alias_never_points_at_a_chat_that_is_not_there() {
+        let s = store();
+        let lid = "100000000000041@lid";
+        let pn = "5511999990041@s.whatsapp.net";
+        s.ensure_chat(lid, false);
+        s.insert_message(lid, &message("P1", lid, 123));
+        assert!(apply_test_pin(&s, lid, "P1", "E1", true, Some(604_800), unix_now() * 1000));
+        s.add_alias(lid, pn);
+
+        assert_eq!(s.canonical(lid), lid, "the chat that exists keeps its id");
+        assert_eq!(s.canonical(pn), lid, "the address without a chat resolves to the survivor");
+        assert_eq!(s.chat_jids(lid), vec![lid.to_string(), pn.to_string()]);
+        assert!(s.chat(pn).is_none(), "no chat is invented for the absent side");
+        assert_eq!(s.message(lid, "P1").map(|m| m.id), Some("P1".to_string()), "the messages stay under the survivor");
+        assert_eq!(s.message(pn, "P1").map(|m| m.id), None, "nothing is filed under the absent chat");
+        assert_eq!(pin_row(&s, lid, "P1").0, 1, "the pin stays under the survivor");
+        assert_eq!(s.pins(lid).len(), 1);
+        let dangling: i64 = s
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM aliases a WHERE NOT EXISTS (SELECT 1 FROM chats c WHERE c.id = a.chat_id)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dangling, 0, "no alias names a chat that isn't there");
+    }
+
+    /// A history chunk that fails halfway must leave nothing behind: the closure's writes roll
+    /// back instead of committing, and its error is handed back to the caller.
+    #[test]
+    fn a_failed_batch_rolls_back_every_write() {
+        let mut s = store();
+        let chat_id = "5511999990042@s.whatsapp.net";
+        let result: Result<(), String> = s.batch(|s| {
+            s.ensure_chat(chat_id, false);
+            s.insert_message(chat_id, &message("A", chat_id, 1));
+            Err("the chunk failed".to_string())
+        });
+        assert_eq!(result, Err("the chunk failed".to_string()));
+        assert!(s.chat(chat_id).is_none(), "the chat the closure wrote is gone");
+        let count: i64 = s.db.query_row("SELECT COUNT(*) FROM messages WHERE chat_id = ?1", [chat_id], |r| r.get(0)).unwrap();
+        assert_eq!(count, 0, "the messages the closure wrote are gone");
+
+        // A closure that succeeds still commits and hands its value back.
+        let out = s.batch(|s| {
+            s.ensure_chat(chat_id, false);
+            s.insert_message(chat_id, &message("B", chat_id, 2));
+            Ok(7)
+        });
+        assert_eq!(out.expect("the batch commits"), 7);
+        assert!(s.chat(chat_id).is_some());
+        assert_eq!(s.message(chat_id, "B").map(|m| m.id), Some("B".to_string()));
+    }
+
+    /// A batch that cannot begin says so and never runs the closure, instead of running it
+    /// outside any transaction.
+    #[test]
+    fn a_batch_that_cannot_begin_propagates_the_error() {
+        let mut s = store();
+        s.db.execute_batch("BEGIN").expect("the outer transaction");
+        let ran = std::cell::Cell::new(false);
+        let result: Result<(), String> = s.batch(|_| {
+            ran.set(true);
+            Ok(())
+        });
+        assert!(result.is_err(), "a BEGIN inside a transaction fails: {result:?}");
+        assert!(!ran.get(), "the closure never runs when the begin fails");
+        s.db.execute_batch("ROLLBACK").expect("the outer rollback");
+    }
+
+    /// Writing both directions used to close a cycle (P->L and L->P) that a one-level
+    /// canonical() could not escape; the reverse link is now recognized as redundant.
+    #[test]
+    fn two_way_aliases_never_form_a_cycle() {
+        let s = store();
+        let pn = "5511999990044@s.whatsapp.net";
+        let lid = "100000000000044@lid";
+        s.add_alias(pn, lid);
+        s.add_alias(lid, pn);
+        assert_eq!(s.canonical(pn), s.canonical(lid), "both directions resolve to one root");
+        let pairs: Vec<(String, String)> = s
+            .db
+            .prepare("SELECT alt, chat_id FROM aliases")
+            .and_then(|mut stmt| stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|rows| rows.flatten().collect()))
+            .unwrap_or_default();
+        assert_eq!(pairs.len(), 1, "the reverse link was redundant, not a cycle: {pairs:?}");
+
+        // A cycle an older build wrote still resolves, deterministically, to one id.
+        let s = store();
+        let a = "100000000000045@lid";
+        let b = "5511999990045@s.whatsapp.net";
+        s.db.execute("INSERT INTO aliases(alt, chat_id) VALUES(?1, ?2), (?2, ?1)", [a, b]).expect("the legacy cycle");
+        let expected = a.min(b).to_string();
+        assert_eq!(s.canonical(a), expected, "the cycle breaks at its smallest member");
+        assert_eq!(s.canonical(b), expected, "the same id from the other side");
+    }
+
+    /// Linking two roots flattens everything that pointed at the absorbed one, so no chain
+    /// (A->B->C) is left for canonical() to walk.
+    #[test]
+    fn linking_roots_flattens_the_chain() {
+        let s = store();
+        let a = "100000000000046@lid";
+        let b = "5511999990046@s.whatsapp.net";
+        let c = "100000000000047@lid";
+        s.add_alias(a, b);
+        s.add_alias(b, c);
+        assert_eq!(s.canonical(a), c, "a points at the root directly, not through b");
+        assert_eq!(s.canonical(b), c);
+        let mut jids = s.chat_jids(c);
+        jids.sort();
+        let mut expected = vec![a.to_string(), b.to_string(), c.to_string()];
+        expected.sort();
+        assert_eq!(jids, expected);
+        let chained: i64 = s
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM aliases a WHERE EXISTS (SELECT 1 FROM aliases b WHERE b.alt = a.chat_id)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(chained, 0, "no alias targets another alias");
+    }
+
+    /// The same message id stored under both addresses with different content used to be
+    /// resolved by UPDATE OR IGNORE + delete, silently dropping one side. The merge — and the
+    /// alias write that would trigger it — is now aborted with everything left intact.
+    #[test]
+    fn different_messages_sharing_an_id_abort_the_merge() {
+        let s = store();
+        let pn = "5511999990048@s.whatsapp.net";
+        let lid = "100000000000048@lid";
+        s.ensure_chat(pn, false);
+        s.ensure_chat(lid, false);
+        let mut under_pn = message("M1", pn, 1);
+        under_pn.text = "written under the number".into();
+        let mut under_lid = message("M1", lid, 1);
+        under_lid.text = "written under the LID".into();
+        s.insert_message(pn, &under_pn);
+        s.insert_message(lid, &under_lid);
+
+        s.add_alias(lid, pn);
+
+        assert!(s.chat(pn).is_some() && s.chat(lid).is_some(), "neither chat is deleted");
+        assert_eq!(s.message(pn, "M1").map(|m| m.text), Some("written under the number".to_string()));
+        assert_eq!(s.message(lid, "M1").map(|m| m.text), Some("written under the LID".to_string()), "neither message is lost");
+        assert_eq!(s.canonical(lid), lid, "no alias was written");
+        assert_eq!(s.canonical(pn), pn);
+    }
+
+    /// Identical duplicates are not a conflict — including the same message spelled in each
+    /// address form's own sender — so the merge still happens and keeps one copy.
+    #[test]
+    fn identical_duplicates_still_merge() {
+        let s = store();
+        let pn = "5511999990049@s.whatsapp.net";
+        let lid = "100000000000049@lid";
+        s.ensure_chat(pn, false);
+        s.ensure_chat(lid, false);
+        let mut under_pn = message("M1", pn, 1);
+        under_pn.text = "same words".into();
+        let mut under_lid = message("M1", lid, 1);
+        under_lid.text = "same words".into();
+        s.insert_message(pn, &under_pn);
+        s.insert_message(lid, &under_lid);
+
+        s.add_alias(lid, pn);
+
+        assert!(s.chat(lid).is_none(), "the duplicate half merged away");
+        assert_eq!(s.canonical(lid), pn);
+        assert_eq!(s.message(pn, "M1").map(|m| m.text), Some("same words".to_string()));
+    }
+
+    /// An alias written before either chat existed, followed by a chat created under the
+    /// alias, used to leave canonical() naming a chat that isn't there; the next alias write
+    /// re-roots the group at the address that has the chat, without forming a cycle.
+    #[test]
+    fn a_chat_created_under_an_alias_re_roots_the_group() {
+        let s = store();
+        let pn = "5511999990050@s.whatsapp.net";
+        let lid = "100000000000050@lid";
+        s.add_alias(pn, lid);
+        s.ensure_chat(pn, false);
+        s.insert_message(pn, &message("M1", pn, 1));
+
+        s.add_alias(pn, lid);
+
+        assert_eq!(s.canonical(pn), pn, "the address with the chat is the root now");
+        assert_eq!(s.canonical(lid), pn);
+        assert_eq!(s.chat_jids(pn), vec![pn.to_string(), lid.to_string()]);
+        assert!(s.chat(lid).is_none());
+        assert_eq!(s.message(pn, "M1").map(|m| m.id), Some("M1".to_string()), "the chat and its messages are intact");
+    }
+
+    /// A write that fails inside a batch cannot hand its error back through the closure's
+    /// signature, so it is remembered and fails the whole chunk instead of committing it
+    /// half-done.
+    #[test]
+    fn a_failed_write_inside_a_batch_rolls_back_and_reports() {
+        let mut s = store();
+        let chat_id = "5511999990051@s.whatsapp.net";
+        s.db.execute_batch("DROP TABLE aliases").expect("drop the aliases table");
+        let result: Result<(), String> = s.batch(|s| {
+            s.ensure_chat(chat_id, false);
+            s.add_alias("100000000000051@lid", chat_id);
+            Ok(())
+        });
+        assert!(result.is_err(), "the failed alias write is reported: {result:?}");
+        assert!(s.chat(chat_id).is_none(), "the whole chunk rolled back");
+    }
+
+    /// In a group the sender is part of a message's full key: the same id under two
+    /// participants is two different messages, so the merge must abort. The 1:1 exception
+    /// for address-form senders does not apply there.
+    #[test]
+    fn a_group_message_with_another_sender_aborts_the_merge() {
+        let s = store();
+        let g1 = "120363000000000060@g.us";
+        let g2 = "120363000000000061@g.us";
+        s.ensure_chat(g1, true);
+        s.ensure_chat(g2, true);
+        let mut first = message("M1", "100000000000060@lid", 1);
+        first.text = "same words".into();
+        let mut second = message("M1", "100000000000061@lid", 1);
+        second.text = "same words".into();
+        s.insert_message(g1, &first);
+        s.insert_message(g2, &second);
+
+        s.add_alias(g2, g1);
+
+        assert!(s.chat(g1).is_some() && s.chat(g2).is_some(), "neither group is deleted");
+        assert_eq!(s.message(g1, "M1").map(|m| m.sender), Some("100000000000060@lid".to_string()));
+        assert_eq!(s.message(g2, "M1").map(|m| m.sender), Some("100000000000061@lid".to_string()), "both participants' messages survive");
+        assert_eq!(s.canonical(g2), g2, "no alias was written");
+
+        // The same pair with one sender and identical content: no conflict, merge proceeds.
+        let s = store();
+        s.ensure_chat(g1, true);
+        s.ensure_chat(g2, true);
+        let m = message("M1", "100000000000060@lid", 1);
+        s.insert_message(g1, &m);
+        s.insert_message(g2, &m);
+        s.add_alias(g2, g1);
+        assert!(s.chat(g2).is_none(), "identical rows still merge in a group");
+        assert_eq!(s.canonical(g2), g1);
+    }
+
+    /// A dependent row sharing its primary key under both chats used to be resolved by
+    /// UPDATE OR IGNORE + delete, silently dropping the source's row. Any shared key now
+    /// aborts the merge — even an identical row, until per-table winner rules exist.
+    #[test]
+    fn a_shared_dependent_key_aborts_the_merge() {
+        let pn = "5511999990052@s.whatsapp.net";
+        let lid = "100000000000052@lid";
+
+        // The same message id under both addresses, each with its own attachment row.
+        let s = store();
+        for chat in [pn, lid] {
+            s.ensure_chat(chat, false);
+            s.insert_message(chat, &message("M3", chat, 3));
+            s.insert_media(
+                chat,
+                "M3",
+                &Media {
+                    media_type: "image",
+                    direct_path: format!("/cdn/{chat}"),
+                    file_sha256: b"hash".to_vec(),
+                    file_enc_sha256: b"hash".to_vec(),
+                    mimetype: "image/jpeg".into(),
+                    ..Default::default()
+                },
+            );
+        }
+        s.add_alias(lid, pn);
+        assert!(s.chat(pn).is_some() && s.chat(lid).is_some(), "neither chat is deleted");
+        assert_eq!(s.canonical(lid), lid, "no alias was written");
+        let media: i64 = s.db.query_row("SELECT COUNT(*) FROM media WHERE message_id = 'M3'", [], |r| r.get(0)).unwrap();
+        assert_eq!(media, 2, "both attachment rows survive");
+        assert!(s.message(pn, "M3").is_some() && s.message(lid, "M3").is_some(), "both messages survive");
+
+        // A receipt sharing (message, user) under both aborts too — receipts are preflighted now.
+        let s = store();
+        for chat in [pn, lid] {
+            s.ensure_chat(chat, false);
+            s.insert_message(chat, &message("M3", chat, 3));
+            s.db.execute("INSERT INTO receipts(chat_id, message_id, user, status, ts) VALUES(?1, 'M3', 'u1', 2, 1)", [chat]).expect("the receipt");
+        }
+        s.add_alias(lid, pn);
+        assert!(s.chat(pn).is_some() && s.chat(lid).is_some(), "neither chat is deleted");
+        assert_eq!(s.canonical(lid), lid, "no alias was written");
+        let receipts: i64 = s.db.query_row("SELECT COUNT(*) FROM receipts WHERE message_id = 'M3'", [], |r| r.get(0)).unwrap();
+        assert_eq!(receipts, 2, "both receipt rows survive");
+    }
+
+    /// With no shared key there is nothing to lose: dependent rows — receipts included — move
+    /// with the merge instead of being left behind.
+    #[test]
+    fn dependent_rows_move_when_no_key_is_shared() {
+        let s = store();
+        let pn = "5511999990053@s.whatsapp.net";
+        let lid = "100000000000053@lid";
+        s.ensure_chat(pn, false);
+        s.ensure_chat(lid, false);
+        s.insert_message(pn, &message("M1", pn, 1));
+        s.insert_message(lid, &message("M2", lid, 2));
+        s.insert_media(
+            lid,
+            "M2",
+            &Media {
+                media_type: "image",
+                direct_path: "/cdn/m2".into(),
+                file_sha256: b"hash".to_vec(),
+                file_enc_sha256: b"hash".to_vec(),
+                mimetype: "image/jpeg".into(),
+                ..Default::default()
+            },
+        );
+        s.db.execute("INSERT INTO receipts(chat_id, message_id, user, status, ts) VALUES(?1, 'M2', 'u1', 3, 1)", [lid]).expect("the receipt");
+
+        s.add_alias(lid, pn);
+
+        assert!(s.chat(lid).is_none(), "the merge happened");
+        assert_eq!(s.canonical(lid), pn);
+        let media: i64 = s.db.query_row("SELECT COUNT(*) FROM media WHERE chat_id = ?1 AND message_id = 'M2'", [pn], |r| r.get(0)).unwrap();
+        assert_eq!(media, 1, "the attachment moved");
+        let receipts: i64 = s.db.query_row("SELECT COUNT(*) FROM receipts WHERE chat_id = ?1 AND message_id = 'M2'", [pn], |r| r.get(0)).unwrap();
+        assert_eq!(receipts, 1, "the receipt moved too");
+        let orphaned: i64 = s.db.query_row("SELECT COUNT(*) FROM receipts WHERE chat_id = ?1", [lid], |r| r.get(0)).unwrap();
+        assert_eq!(orphaned, 0, "nothing was left behind");
+    }
+
+    /// A name write that fails inside a batch is remembered too, so the chunk cannot commit
+    /// with the name missing.
+    #[test]
+    fn a_failed_name_write_inside_a_batch_rolls_back() {
+        let mut s = store();
+        let chat_id = "5511999990054@s.whatsapp.net";
+        s.db.execute_batch("DROP TABLE names").expect("drop the names table");
+        let result: Result<(), String> = s.batch(|s| {
+            s.ensure_chat(chat_id, false);
+            s.set_push_name("100000000000054@lid", "Maya");
+            Ok(())
+        });
+        assert!(result.is_err(), "the failed name write is reported: {result:?}");
+        assert!(s.chat(chat_id).is_none(), "the whole chunk rolled back");
     }
 }
