@@ -42,6 +42,8 @@ struct Pending {
     request: Option<String>,
     /// The phone had nothing under the chat's address here, and was asked under its other one.
     other_tried: bool,
+    /// The wait is a pin's: the chat is re-sent with its answer so the pin stops saying "Message".
+    pin: bool,
 }
 
 /// The first sync after linking. The phone sends the recent chats, then (asked for a full sync, as
@@ -678,6 +680,7 @@ async fn on_command(ctx: &Ctx, client: &Arc<Client>, cmd: Command) {
                 return;
             }
             queue_sender_pictures(ctx, &chat_id, &messages);
+            fetch_missing_pins(ctx, client, &chat_id);
             ctx.send(Out::Messages { chat_id, messages });
         }
         Command::LoadOlderUntil { chat_id, before_ts, before_id, until_ts } => {
@@ -2229,6 +2232,72 @@ fn queue_sender_pictures(ctx: &Ctx, chat_id: &str, messages: &[crate::protocol::
     avatars::queue_senders(ctx, chat_id, messages.iter().filter(|m| !m.from_me).map(|m| m.sender.clone()));
 }
 
+/// A pin names a message by its key, and the key can name a message this PC never received
+/// (the phone had the chat to itself while this one was away, and history sync brings a window
+/// of it). Opening the chat asks the phone for the messages before the first one after the pin,
+/// which is older than the pinned message, so the pin fills in when the answer lands and the chat
+/// shows the message the pin points at. A pin the phone doesn't answer stays "Message", and is
+/// asked for once, not on every open.
+fn fetch_missing_pins(ctx: &Ctx, client: &Arc<Client>, chat_id: &str) {
+    let missing = ctx.db().missing_pins(chat_id);
+    if missing.is_empty() {
+        return;
+    }
+    // History is still arriving by itself, and a chat's own scroll-up ask is already out: the
+    // pin's message usually comes with either, and the phone isn't asked on top of them.
+    if ctx.sync().last_chunk.is_some_and(|t| t.elapsed() < Duration::from_secs(20)) {
+        return;
+    }
+    if ctx.pending_history.lock().unwrap_or_else(|p| p.into_inner()).contains_key(chat_id) {
+        return;
+    }
+    let (ctx, client, chat_id) = (ctx.clone(), Arc::clone(client), chat_id.to_string());
+    tokio::spawn(async move {
+        let Ok(jid) = chat_id.parse::<Jid>() else { return };
+        for (id, pinned_at) in missing {
+            let asked = format!("pin_asked:{chat_id}:{id}");
+            if ctx.db().flag(&asked) {
+                continue;
+            }
+            // The pin's own time is when it was made, so the pinned message is at or before it:
+            // the first message after that is the nearest one the phone can page back from. A pin
+            // newer than everything here starts from the newest message instead.
+            let anchor = ctx.db().first_after(&chat_id, pinned_at).or_else(|| ctx.db().newest(&chat_id));
+            let Some((anchor_id, from_me, ts)) = anchor else { continue };
+            if anchor_id.starts_with("notice-") {
+                continue;
+            }
+            // The answer is an ON_DEMAND chunk like any other, and the chat answers for a chat
+            // waiting under this anchor: the messages go out as `olderMessages`, which is what
+            // rewrites the pin from "Message" to what it points at.
+            let waits = Pending { ts, id: anchor_id.clone(), request: None, other_tried: false, pin: true };
+            ctx.pending_history.lock().unwrap_or_else(|p| p.into_inner()).insert(chat_id.clone(), waits);
+            match client.fetch_message_history(&jid, &anchor_id, from_me, ts * 1000, 50).await {
+                Ok(request) => {
+                    info!("pin {id} in {chat_id} isn't here: asked the phone (request {request}, before a message of {ts})");
+                    if let Some(p) = ctx.pending_history.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&chat_id) {
+                        p.request = Some(request);
+                    }
+                    ctx.db().set_flag(&asked);
+                    // A phone that never answers mustn't keep the chat waiting for good.
+                    let (ctx, waiting, asked_for) = (ctx.clone(), chat_id.clone(), anchor_id.clone());
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(25)).await;
+                        let mut pending = ctx.pending_history.lock().unwrap_or_else(|p| p.into_inner());
+                        if pending.get(&waiting).is_some_and(|p| p.id == asked_for) {
+                            pending.remove(&waiting);
+                        }
+                    });
+                }
+                Err(e) => {
+                    warn!("pin {id} in {chat_id} isn't here and the phone couldn't be asked: {e}");
+                    ctx.pending_history.lock().unwrap_or_else(|p| p.into_inner()).remove(&chat_id);
+                }
+            }
+        }
+    });
+}
+
 /// Serves older messages from the store, or asks the phone for them when the
 /// store has nothing older (the reply arrives later as an ON_DEMAND history sync).
 async fn load_older(ctx: &Ctx, client: &Arc<Client>, chat_id: String, before_ts: i64, before_id: String, limit: u32) {
@@ -2260,7 +2329,7 @@ async fn load_older(ctx: &Ctx, client: &Arc<Client>, chat_id: String, before_ts:
         return;
     }
 
-    let pending = Pending { ts, id: oldest_id.clone(), request: None, other_tried: false };
+    let pending = Pending { ts, id: oldest_id.clone(), request: None, other_tried: false, pin: false };
     ctx.pending_history.lock().unwrap_or_else(|p| p.into_inner()).insert(chat_id.clone(), pending);
     match client.fetch_message_history(&jid, &oldest_id, from_me, ts * 1000, 50).await {
         Ok(request) => {
@@ -2375,7 +2444,11 @@ fn answer_pending_history(ctx: &Ctx, client: &Arc<Client>, chats_in_chunk: &Hash
             ctx.db().set_flag(&start_flag(&chat_id, &p.id));
         }
         ctx.pending_history.lock().unwrap_or_else(|p| p.into_inner()).remove(&chat_id);
-        ctx.send(Out::OlderMessages { chat_id, messages, complete });
+        ctx.send(Out::OlderMessages { chat_id: chat_id.clone(), messages, complete });
+        if p.pin {
+            // The pin names a message that has just landed: its row stops saying "Message".
+            send_chat(ctx, &chat_id);
+        }
     }
 }
 

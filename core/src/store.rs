@@ -925,6 +925,23 @@ impl Store {
             .collect()
     }
 
+    /// Pins naming a message this PC doesn't have: (message id, when it was pinned).
+    ///
+    /// A pin is a key, and the message it names can be one the phone had while this PC
+    /// was away: history sync brings a window, and a pin can fall outside it. The phone
+    /// still holds the message, so its chat asks for it (see `fetch_missing_pins`).
+    pub fn missing_pins(&self, chat_id: &str) -> Vec<(String, i64)> {
+        let Ok(mut stmt) = self
+            .db
+            .prepare("SELECT message_id, pinned_at FROM pins WHERE chat_id = ?1 AND expires_at > ?2 ORDER BY pinned_at")
+        else {
+            return Vec::new();
+        };
+        let rows: Vec<(String, i64)> =
+            stmt.query_map(params![chat_id, unix_now()], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.flatten().collect()).unwrap_or_default();
+        rows.into_iter().filter(|(id, _)| self.message(chat_id, id).is_none()).collect()
+    }
+
     /// Pins that ran out are removed; returns the chats that changed.
     pub fn expire_pins(&self, now: i64) -> Vec<String> {
         let chats: Vec<String> = self
@@ -2043,6 +2060,20 @@ impl Store {
             .flatten()
     }
 
+    /// The first message at or after `ts`: (id, from_me, ts) — the anchor a pin's ask
+    /// starts from, since on-demand history answers with the messages *before* it.
+    pub fn first_after(&self, chat_id: &str, ts: i64) -> Option<(String, bool, i64)> {
+        self.db
+            .query_row(
+                "SELECT id, from_me, ts FROM messages WHERE chat_id = ?1 AND ts >= ?2 ORDER BY ts, rowid LIMIT 1",
+                params![chat_id, ts],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
     /// Newest stored message of a chat: (id, from_me, ts).
     pub fn newest(&self, chat_id: &str) -> Option<(String, bool, i64)> {
         self.db
@@ -3121,6 +3152,25 @@ mod tests {
                 ..Default::default()
             },
         );
+    }
+
+    /// A pin is only a key, and the key can name a message this PC never received: the pin says
+    /// which one is missing, and the first message after it is where the phone is asked from.
+    #[test]
+    fn a_pin_without_its_message_is_reported_with_the_message_to_ask_from() {
+        let s = store();
+        let chat_id = "221654722568395@lid";
+        s.upsert_chat(&chat(chat_id, "Andre", false));
+        for (id, ts) in [("BEFORE", 1_000), ("AFTER", 3_000)] {
+            s.insert_message(chat_id, &message(id, chat_id, ts));
+        }
+        let later = unix_now() + 604_800;
+        s.add_pin(chat_id, "MISSING", 2_000, later);
+        s.add_pin(chat_id, "AFTER", 2_500, later);
+
+        assert_eq!(s.missing_pins(chat_id), vec![("MISSING".to_string(), 2_000)]);
+        let anchor = s.first_after(chat_id, 2_000).expect("a message after the pin");
+        assert_eq!((anchor.0.as_str(), anchor.1, anchor.2), ("AFTER", false, 3_000));
     }
 
     /// A notice is the app's words, so a row carries which sentence it is and who it names, and no
