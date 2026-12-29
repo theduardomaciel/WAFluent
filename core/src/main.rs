@@ -130,6 +130,8 @@ pub(crate) struct Ctx {
     backfill_gate: Arc<tokio::sync::Mutex<()>>,
     /// When a media refill was last asked for, per chat: its answer isn't "nothing older".
     backfill_sent: Arc<Mutex<HashMap<String, std::time::Instant>>>,
+    /// Pins whose message was asked for from the phone: (chat, pin message id), once a run.
+    pins_asked: Arc<Mutex<HashSet<(String, String)>>>,
     /// Pinged whenever the call history changed; a debounced task sends the list (call_log.rs).
     pub(crate) calls_dirty: Arc<Notify>,
     /// Pinged whenever the status updates changed; a debounced task sends the list (status.rs).
@@ -268,6 +270,7 @@ async fn run(dir: PathBuf) {
         backfill: Arc::default(),
         backfill_gate: Arc::default(),
         backfill_sent: Arc::default(),
+        pins_asked: Arc::default(),
         calls: Arc::default(),
         calls_dirty: Arc::new(Notify::new()),
         statuses_dirty: Arc::new(Notify::new()),
@@ -2259,10 +2262,14 @@ fn fetch_missing_pins(ctx: &Ctx, client: &Arc<Client>, chat_id: &str) {
     tokio::spawn(async move {
         let Ok(jid) = chat_id.parse::<Jid>() else { return };
         for (id, pinned_at) in missing {
-            let asked = format!("pin_asked:{chat_id}:{id}");
-            if ctx.db().flag(&asked) {
+            let asked = (chat_id.clone(), id.clone());
+            if !ctx.pins_asked.lock().unwrap_or_else(|p| p.into_inner()).insert(asked) {
                 continue;
             }
+            // A pin that named a message this PC never had is worth one line: the id is either filed
+            // elsewhere or nowhere at all, and which one it is decides what to look at next.
+            let holders = ctx.db().chats_holding(&id);
+            warn!("pin {id} in {chat_id} names a message this PC doesn't have (the id is in {holders:?})");
             // The pin's own time is when it was made, so the pinned message is at or before it:
             // the first message after that is the nearest one the phone can page back from. A pin
             // newer than everything here starts from the newest message instead.
@@ -2282,7 +2289,6 @@ fn fetch_missing_pins(ctx: &Ctx, client: &Arc<Client>, chat_id: &str) {
                     if let Some(p) = ctx.pending_history.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&chat_id) {
                         p.request = Some(request);
                     }
-                    ctx.db().set_flag(&asked);
                     // A phone that never answers mustn't keep the chat waiting for good.
                     let (ctx, waiting, asked_for) = (ctx.clone(), chat_id.clone(), anchor_id.clone());
                     tokio::spawn(async move {

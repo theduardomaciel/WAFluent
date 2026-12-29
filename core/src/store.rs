@@ -914,7 +914,7 @@ impl Store {
             stmt.query_map(params![chat_id, unix_now()], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.flatten().collect()).unwrap_or_default();
         rows.into_iter()
             .map(|(id, expires_at)| {
-                let m = self.message(chat_id, &id);
+                let m = self.message(chat_id, &id).or_else(|| self.message_elsewhere(chat_id, &id));
                 // A pin whose message is gone still says something, and "Message" is ours to word.
                 let preview = match m.as_ref() {
                     Some(m) => preview(&m.kind, &plain_mentions(&self.render_mentions(&m.text)), &m.file_name),
@@ -925,11 +925,12 @@ impl Store {
             .collect()
     }
 
-    /// Pins naming a message this PC doesn't have: (message id, when it was pinned).
+    /// Pins naming a message this PC doesn't have at all: (message id, when it was pinned).
     ///
-    /// A pin is a key, and the message it names can be one the phone had while this PC
-    /// was away: history sync brings a window, and a pin can fall outside it. The phone
-    /// still holds the message, so its chat asks for it (see `fetch_missing_pins`).
+    /// A pin is a key, and the message it names can be one the phone had while this PC was away:
+    /// history sync brings a window, and a pin can fall outside it. The phone still holds such a
+    /// message, so its chat asks for it (see `fetch_missing_pins`); one this PC has under the chat's
+    /// other address is not missing, and [`Self::message_elsewhere`] is what says so.
     pub fn missing_pins(&self, chat_id: &str) -> Vec<(String, i64)> {
         let Ok(mut stmt) = self
             .db
@@ -939,7 +940,18 @@ impl Store {
         };
         let rows: Vec<(String, i64)> =
             stmt.query_map(params![chat_id, unix_now()], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.flatten().collect()).unwrap_or_default();
-        rows.into_iter().filter(|(id, _)| self.message(chat_id, id).is_none()).collect()
+        rows.into_iter()
+            .filter(|(id, _)| self.message(chat_id, id).is_none() && self.message_elsewhere(chat_id, id).is_none())
+            .collect()
+    }
+
+    /// The chats holding a message with this id (one, unless the same conversation is filed under
+    /// two addresses): what a pin that finds nothing is checked against.
+    pub fn chats_holding(&self, id: &str) -> Vec<String> {
+        self.db
+            .prepare("SELECT DISTINCT chat_id FROM messages WHERE id = ?1")
+            .and_then(|mut s| s.query_map([id], |r| r.get(0)).map(|r| r.flatten().collect()))
+            .unwrap_or_default()
     }
 
     /// Pins that ran out are removed; returns the chats that changed.
@@ -2074,6 +2086,13 @@ impl Store {
             .flatten()
     }
 
+    /// The same message under another address of this chat: the LID it moved to, or the number it
+    /// moved from. History files a conversation's messages under whichever form it arrived with, and
+    /// a pin names one of them, so a pin must not say "missing" about a message the chat is showing.
+    pub fn message_elsewhere(&self, chat_id: &str, id: &str) -> Option<StoredMessage> {
+        self.chats_holding(id).into_iter().find(|c| self.canonical(c) == chat_id).and_then(|c| self.message(&c, id))
+    }
+
     /// Newest stored message of a chat: (id, from_me, ts).
     pub fn newest(&self, chat_id: &str) -> Option<(String, bool, i64)> {
         self.db
@@ -3152,6 +3171,27 @@ mod tests {
                 ..Default::default()
             },
         );
+    }
+
+    /// A pin names a message by its id, and history can file that message under the chat's other
+    /// address (the number it was kept by before it moved to its LID): the pin has the message's
+    /// own line, not "Message", and the chat doesn't ask the phone for a message it already shows.
+    #[test]
+    fn a_pin_finds_its_message_under_the_chats_other_address() {
+        let s = store();
+        let lid = "221654722568395@lid";
+        let pn = "5511999990001@s.whatsapp.net";
+        s.upsert_chat(&chat(lid, "Andre", false));
+        s.upsert_chat(&chat(pn, "Andre", false));
+        s.add_alias(pn, lid);
+        s.insert_message(pn, &message("UNDER-THE-OTHER-ADDRESS", lid, 1_000));
+        s.add_pin(lid, "UNDER-THE-OTHER-ADDRESS", 2_000, unix_now() + 604_800);
+
+        assert!(s.missing_pins(lid).is_empty(), "a message the chat has elsewhere isn't missing");
+        let pins = s.pins(lid);
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[0].preview.text, "hello");
+        assert_eq!(pins[0].ts, 1_000);
     }
 
     /// A pin is only a key, and the key can name a message this PC never received: the pin says
