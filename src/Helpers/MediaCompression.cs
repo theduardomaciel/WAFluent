@@ -77,13 +77,16 @@ public static class MediaCompression
 
     /// <summary>
     /// An H.264/AAC MP4 at 480p (SD, ~1.5 Mbit/s) or 720p (HD, ~3.5 Mbit/s), aspect kept.
-    /// Videos already that small go as they are.
+    /// Videos already that small and already H.264 go as they are. A file that isn't (or can't be
+    /// made into) one is handed back as it came, with <c>Playable</c> false, so it can go as a
+    /// document instead of a video the phone at the other end refuses to open.
     /// </summary>
-    public static async Task<(string Path, int Width, int Height)> VideoAsync(string path, int width, int height, bool hd, CancellationToken cancel)
+    public static async Task<(string Path, int Width, int Height, bool Playable)> VideoAsync(string path, int width, int height, bool hd, CancellationToken cancel)
     {
         var target = hd ? VideoHd : VideoSd;
         var shortSide = Math.Min(width, height);
-        if (shortSide <= target && Path.GetExtension(path).Equals(".mp4", StringComparison.OrdinalIgnoreCase)) return (path, width, height);
+        var isMp4 = Path.GetExtension(path).Equals(".mp4", StringComparison.OrdinalIgnoreCase);
+        if (shortSide <= target && isMp4 && IsH264(path)) return (path, width, height, true);
 
         var scale = shortSide > target ? (double)target / shortSide : 1.0;
         var outWidth = (uint)(Math.Round(width * scale / 2) * 2);   // encoders want even sizes
@@ -103,7 +106,7 @@ public static class MediaCompression
         if (!prepared.CanTranscode)
         {
             await destination.DeleteAsync();
-            return (path, width, height);
+            return (path, width, height, isMp4 && IsH264(path));
         }
         try
         {
@@ -114,8 +117,44 @@ public static class MediaCompression
             await destination.DeleteAsync();
             throw;
         }
-        return (destination.Path, (int)outWidth, (int)outHeight);
+        return (destination.Path, (int)outWidth, (int)outHeight, true);
     }
+
+    /// <summary>
+    /// Whether an MP4 carries H.264, the one codec WhatsApp plays in a video message: an H.265
+    /// (HEVC) file it accepted here is refused on the phone at the other end ("something is wrong
+    /// with this video file"), so such a file has to be converted or sent as a document. The
+    /// stream's own description sits in the moov box, which is at the front of a file written for
+    /// streaming and at the back of one that isn't, so a megabyte of each end is searched; a file
+    /// with neither marker isn't called H.264, and converting one that already was costs only work.
+    /// </summary>
+    public static bool IsH264(string path)
+    {
+        try
+        {
+            using var file = File.OpenRead(path);
+            var head = new byte[Math.Min(1 << 20, file.Length)];
+            file.ReadExactly(head);
+            var h264 = Has(head, "avc1") || Has(head, "avc3");
+            var hevc = Has(head, "hvc1") || Has(head, "hev1");
+            if (file.Length > head.Length)
+            {
+                file.Seek(Math.Max(0, file.Length - (1 << 20)), SeekOrigin.Begin);
+                var tail = new byte[(int)Math.Min(1 << 20, file.Length - head.Length)];
+                var read = file.Read(tail, 0, tail.Length);
+                var rest = tail.AsSpan(0, read);
+                h264 |= Has(rest, "avc1") || Has(rest, "avc3");
+                hevc |= Has(rest, "hvc1") || Has(rest, "hev1");
+            }
+            return h264 && !hevc;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool Has(ReadOnlySpan<byte> bytes, string fourcc) => bytes.IndexOf(System.Text.Encoding.ASCII.GetBytes(fourcc)) >= 0;
     /// <summary>What a file really is, from its first bytes: "gif", "webp", "mp4" (and MOV), or "".</summary>
     public static string Sniff(string path)
     {

@@ -1242,7 +1242,7 @@ public sealed partial class MainViewModel : Observable
                     switch (MediaCompression.Sniff(file.Path))
                     {
                         case "mp4":
-                            (path, width, height) = await MediaCompression.VideoAsync(file.Path, file.Width, file.Height, false, CancellationToken.None);
+                            (path, width, height, _) = await MediaCompression.VideoAsync(file.Path, file.Width, file.Height, false, CancellationToken.None);
                             mime = "video/mp4";
                             break;
                         default:
@@ -1266,8 +1266,13 @@ public sealed partial class MainViewModel : Observable
                 }
                 else if (file.Kind == "video")
                 {
-                    (path, width, height) = await MediaCompression.VideoAsync(file.Path, file.Width, file.Height, hd, CancellationToken.None);
+                    var playable = true;
+                    (path, width, height, playable) = await MediaCompression.VideoAsync(file.Path, file.Width, file.Height, hd, CancellationToken.None);
                     if (path != file.Path) mime = "video/mp4";
+                    // WhatsApp plays only H.264 in a video message: one it can't convert here (an
+                    // H.265 MP4, or a format the transcoder turns down) goes as a document, which
+                    // arrives whole, instead of a video the other end says is broken.
+                    else if (!playable) kind = "document";
                 }
             }
             catch (Exception e) when (file.Kind != "gif")

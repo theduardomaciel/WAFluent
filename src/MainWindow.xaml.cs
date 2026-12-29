@@ -725,8 +725,8 @@ public sealed partial class MainWindow : Window
                         }
                         var video = Environment.GetEnvironmentVariable("WAFLUENT_TEST_VIDEO")!;
                         var sw = System.Diagnostics.Stopwatch.StartNew();
-                        var (vp, vw, vh) = await MediaCompression.VideoAsync(video, 1920, 1080, hd, CancellationToken.None);
-                        lines.Add($"video {(hd ? "HD" : "SD")}: {vw}x{vh} {new FileInfo(vp).Length / 1024} KB (from {new FileInfo(video).Length / 1024} KB) in {sw.ElapsedMilliseconds} ms");
+                        var (vp, vw, vh, playable) = await MediaCompression.VideoAsync(video, 1920, 1080, hd, CancellationToken.None);
+                        lines.Add($"video {(hd ? "HD" : "SD")}: {vw}x{vh} {new FileInfo(vp).Length / 1024} KB (from {new FileInfo(video).Length / 1024} KB) in {sw.ElapsedMilliseconds} ms, {(playable ? "plays as a video" : "not H.264: goes as a document")}");
                     }
                     catch (Exception e) { lines.Add(e.ToString()); }
                 }
