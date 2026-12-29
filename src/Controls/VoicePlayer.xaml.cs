@@ -124,10 +124,13 @@ public sealed partial class VoicePlayer : UserControl
         if (Message is not { } m || _dragging) return;
         var isCurrent = AudioPlayback.Current == m;
         var playing = isCurrent && AudioPlayback.IsPlaying;
+        // A note Windows won't open is decoded here first: the ring says so, where the play icon
+        // used to sit and the press that followed started that decoding again.
+        var preparing = isCurrent && AudioPlayback.IsPreparing;
 
-        LoadingRing.IsActive = m.IsMediaLoading;
+        LoadingRing.IsActive = m.IsMediaLoading || preparing;
         PlayButton.IsEnabled = m.HasMediaFile;
-        PlayIcon.Visibility = !m.MediaFailed && !m.IsMediaLoading && !playing ? Visibility.Visible : Visibility.Collapsed;
+        PlayIcon.Visibility = !m.MediaFailed && !m.IsMediaLoading && !preparing && !playing ? Visibility.Visible : Visibility.Collapsed;
         PauseIcon.Visibility = playing ? Visibility.Visible : Visibility.Collapsed;
         WarningIcon.Visibility = m.MediaFailed ? Visibility.Visible : Visibility.Collapsed;
         ToolTipService.SetToolTip(PlayButton, m.MediaFailed ? Helpers.Loc.T("text.couldntDownloadThisVoiceMessage") : null);

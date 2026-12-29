@@ -7,7 +7,10 @@ namespace WhatsAppNative.Services;
 
 /// <summary>
 /// Plays one voice note at a time (starting another stops the first), through Windows'
-/// own media stack — its Opus decoder handles WhatsApp's .ogg voice notes.
+/// own media stack — its Opus decoder handles WhatsApp's .ogg voice notes where it has one.
+/// Where it hasn't, no OGG opens at all, and every note's first play is decoded here through
+/// Concentus instead, which takes a moment: the bubble waits with a spinner (IsPreparing),
+/// and a press made during that wait is ignored rather than starting the decoding over.
 /// </summary>
 public static class AudioPlayback
 {
@@ -26,6 +29,14 @@ public static class AudioPlayback
 
     private static bool _paused;
     private static int _opened;
+    private static bool _preparing;
+
+    /// <summary>
+    /// The note is being decoded here because Windows' own stack won't open its file (an OGG on
+    /// a Windows without an Ogg source). Nothing plays yet, and there is no player to pause: the
+    /// bubble must say so rather than look idle, or the press that follows starts the decode over.
+    /// </summary>
+    public static bool IsPreparing => _preparing;
 
     public static TimeSpan Position => _player?.PlaybackSession.Position ?? TimeSpan.Zero;
 
@@ -41,13 +52,17 @@ public static class AudioPlayback
     public static void Toggle(Message message)
     {
         if (message.MediaPath is null) return;
-        if (Current == message && _player is not null)
+        if (Current == message)
         {
-            var playing = IsPlaying;
-            if (playing) _player.Pause(); else _player.Play();
-            _paused = playing;
-            Raise();
-            return;
+            if (_preparing) return;   // decoding: a press here would only throw that work away and start again
+            if (_player is not null)
+            {
+                var playing = IsPlaying;
+                if (playing) _player.Pause(); else _player.Play();
+                _paused = playing;
+                Raise();
+                return;
+            }
         }
         Open(message, play: true);
     }
@@ -84,9 +99,11 @@ public static class AudioPlayback
                 if (source == ogg && ogg.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase))
                 {
                     Stop();
-                    Current = message;   // keeps the bubble "playing" while it decodes
+                    Current = message;   // the bubble stays this note's while it is being decoded
+                    _preparing = true;   // and says it is getting ready instead of looking idle
                     Raise();
                     var wav = await Task.Run(() => VoiceRecorder.DecodeToWav(ogg));
+                    _preparing = false;
                     if (opened != _opened || Current != message) return;   // stopped, or another note started
                     if (wav is not null)
                     {
@@ -119,7 +136,11 @@ public static class AudioPlayback
     {
         fraction = Math.Clamp(fraction, 0, 1);
         if (Current != message) Toggle(message);
-        if (_player is null) return;
+        if (_player is null)
+        {
+            if (Current == message) _pendingSeek = fraction;   // being decoded: jump there once it opens
+            return;
+        }
         if (_player.PlaybackSession.NaturalDuration <= TimeSpan.Zero)
             _pendingSeek = fraction;   // still opening: jump there once it has
         else
@@ -140,6 +161,7 @@ public static class AudioPlayback
     public static void Stop()
     {
         _timer?.Stop();
+        _preparing = false;
         _player?.Pause();
         _player?.Dispose();
         _player = null;

@@ -957,7 +957,8 @@ public sealed partial class MainWindow : Window
                 player.Dispose();
             };
         // WAFLUENT_SELFTEST=sendvoice: sends WAFLUENT_TEST_WAV as a voice note in the open chat, presses its play
-        // button (muted) and writes whether it played to %TEMP%\wafluent-selftest.txt.
+        // button (muted), presses it again while the note is being decoded, and writes what happened to
+        // %TEMP%\wafluent-selftest.txt.
         if (Environment.GetEnvironmentVariable("WAFLUENT_SELFTEST") == "sendvoice")
             Messages.Loaded += async (_, _) =>
             {
@@ -975,8 +976,20 @@ public sealed partial class MainWindow : Window
                 if (button is not null)
                 {
                     new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button).Invoke();
-                    await Task.Delay(1500);
-                    lines.Add($"current={AudioPlayback.Current == note} playing={AudioPlayback.IsPlaying} position={AudioPlayback.Position}");
+                    // Windows won't open a WhatsApp OGG here, so the note is decoded before it plays: the
+                    // bubble waits with a ring, and a press made while it waits must not decode it again.
+                    var watch = System.Diagnostics.Stopwatch.StartNew();
+                    while (!AudioPlayback.IsPreparing && watch.ElapsedMilliseconds < 5000) await Task.Delay(20);
+                    var ring = FindDescendant(player!, e => e is ProgressRing { Name: "LoadingRing" }) as ProgressRing;
+                    lines.Add($"preparing={AudioPlayback.IsPreparing} ring={ring?.IsActive} waited={watch.ElapsedMilliseconds} ms");
+                    if (AudioPlayback.IsPreparing)
+                    {
+                        new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button).Invoke();
+                        await Task.Delay(100);
+                        lines.Add($"after a second press: preparing={AudioPlayback.IsPreparing} current={AudioPlayback.Current == note}");
+                    }
+                    await Task.Delay(4000);
+                    lines.Add($"current={AudioPlayback.Current == note} playing={AudioPlayback.IsPlaying} position={AudioPlayback.Position} ring={ring?.IsActive}");
                 }
                 File.WriteAllLines(Path.Combine(Path.GetTempPath(), "wafluent-selftest.txt"), lines);
             };
