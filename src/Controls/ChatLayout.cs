@@ -201,6 +201,11 @@ public sealed partial class ChatLayout : VirtualizingLayout
         var passBegan = System.Diagnostics.Stopwatch.GetTimestamp();
         var passAllocFrom = Passes is not null ? GC.GetTotalAllocatedBytes() : 0;   // the self-test's allocation probe
         var count = context.ItemCount;
+        // A prepend's correction is owed only while the rows it counted are here. The source is
+        // swapped for another chat's (ItemsSource is set to null, then to the chat) and the layout
+        // is measured with nothing in it before the page lands: what's left of that count would ask
+        // for the height of rows the tree holds none of, which is a read past its end.
+        if (_prepended > count) _prepended = 0;
         // Events and the source can disagree after a burst of changes; the source wins.
         if (_heights.Count > count)
         {
@@ -498,7 +503,9 @@ public sealed partial class ChatLayout : VirtualizingLayout
     private double Prefix(int i)
     {
         var s = 0.0;
-        for (var x = i; x > 0; x -= x & -x) s += _bit[x];
+        // The tree holds slots 1.._bitN and nothing above them: an index past its end is a caller
+        // asking about rows it doesn't have, and reading there is what a crash is made of.
+        for (var x = Math.Min(i, _bitN); x > 0; x -= x & -x) s += _bit[x];
         return s;
     }
 
