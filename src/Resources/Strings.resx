@@ -134,6 +134,15 @@
   <data name="settings.on" xml:space="preserve">
     <value>On</value>
   </data>
+  <data name="settings.playback" xml:space="preserve">
+    <value>Voice messages</value>
+  </data>
+  <data name="settings.playback.install" xml:space="preserve">
+    <value>Get Web Media Extensions</value>
+  </data>
+  <data name="settings.playback.mediaExtensions" xml:space="preserve">
+    <value>Windows plays a voice note's Ogg Opus file with Microsoft's Web Media Extensions. Without them, each note is converted here before it plays: it starts a moment later, and a copy of it stays on disk. They are free in the Store, and installing them makes voice notes start at once.</value>
+  </data>
   <data name="settings.quickReactions" xml:space="preserve">
     <value>Quick reactions</value>
   </data>
@@ -463,6 +472,9 @@
   </data>
   <data name="text.couldntLoadThisSticker" xml:space="preserve">
     <value>Couldn't load this sticker</value>
+  </data>
+  <data name="text.couldntOpenTheStore" xml:space="preserve">
+    <value>Couldn't open the Microsoft Store</value>
   </data>
   <data name="text.couldntStartTheWhatsappConnection" xml:space="preserve">
     <value>Couldn't start the WhatsApp connection: {0}</value>

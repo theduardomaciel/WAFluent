@@ -133,6 +133,15 @@
   <data name="settings.on" xml:space="preserve">
     <value>Ativado</value>
   </data>
+  <data name="settings.playback" xml:space="preserve">
+    <value>Mensagens de voz</value>
+  </data>
+  <data name="settings.playback.install" xml:space="preserve">
+    <value>Obter o Web Media Extensions</value>
+  </data>
+  <data name="settings.playback.mediaExtensions" xml:space="preserve">
+    <value>O Windows reproduz o arquivo Ogg Opus de uma mensagem de voz com o Web Media Extensions, da Microsoft. Sem ele, cada mensagem é convertida aqui antes de tocar: começa um instante depois e deixa uma cópia no disco. Ele é gratuito na Store, e com ele as mensagens de voz começam na hora.</value>
+  </data>
   <data name="settings.quickReactions" xml:space="preserve">
     <value>Reações rápidas</value>
   </data>
@@ -462,6 +471,9 @@
   </data>
   <data name="text.couldntLoadThisSticker" xml:space="preserve">
     <value>Não foi possível carregar esta figurinha</value>
+  </data>
+  <data name="text.couldntOpenTheStore" xml:space="preserve">
+    <value>Não foi possível abrir a Microsoft Store</value>
   </data>
   <data name="text.couldntStartTheWhatsappConnection" xml:space="preserve">
     <value>Não foi possível iniciar a conexão com o WhatsApp: {0}</value>

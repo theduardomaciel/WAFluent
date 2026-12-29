@@ -164,6 +164,25 @@ public sealed partial class MainWindow
         SendDownloads();
     }
 
+    /// <summary>
+    /// Settings › Voice messages: Web Media Extensions in the Microsoft Store, which is what lets
+    /// Windows open an Ogg at all. The Store app opens its own page for the package; a machine
+    /// without it (or with it failing) gets the web page instead.
+    /// </summary>
+    private async void InstallMediaExtensions_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-windows-store://pdp/?ProductId=9N5TDP8VCMHS"))) return;
+            await Windows.System.Launcher.LaunchUriAsync(new Uri("https://www.microsoft.com/store/productId/9N5TDP8VCMHS"));
+        }
+        catch (Exception ex)
+        {
+            Helpers.AppLog.Write("opening the Microsoft Store page failed", ex);
+            ShowToast(false, Helpers.Loc.T("text.couldntOpenTheStore"));
+        }
+    }
+
     private void SystemAccent_Toggled(object sender, RoutedEventArgs e)
     {
         if (_ui.UseSystemAccent == SystemAccentSwitch.IsOn) return;
