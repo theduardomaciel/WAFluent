@@ -1266,7 +1266,7 @@ public sealed partial class MainViewModel : Observable
                 }
                 else if (file.Kind == "video")
                 {
-                    var playable = true;
+                    bool playable;
                     (path, width, height, playable) = await MediaCompression.VideoAsync(file.Path, file.Width, file.Height, hd, CancellationToken.None);
                     if (path != file.Path) mime = "video/mp4";
                     // WhatsApp plays only H.264 in a video message: one it can't convert here (an

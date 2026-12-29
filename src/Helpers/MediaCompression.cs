@@ -128,23 +128,18 @@ public static class MediaCompression
     /// streaming and at the back of one that isn't, so a megabyte of each end is searched; a file
     /// with neither marker isn't called H.264, and converting one that already was costs only work.
     /// </summary>
+    private const int Megabyte = 1 << 20;
+
     public static bool IsH264(string path)
     {
         try
         {
             using var file = File.OpenRead(path);
-            var head = new byte[Math.Min(1 << 20, file.Length)];
-            file.ReadExactly(head);
-            var h264 = Has(head, "avc1") || Has(head, "avc3");
-            var hevc = Has(head, "hvc1") || Has(head, "hev1");
-            if (file.Length > head.Length)
+            var (h264, hevc) = Codecs(file, 0, Math.Min(Megabyte, file.Length));
+            if (file.Length > Megabyte)
             {
-                file.Seek(Math.Max(0, file.Length - (1 << 20)), SeekOrigin.Begin);
-                var tail = new byte[(int)Math.Min(1 << 20, file.Length - head.Length)];
-                var read = file.Read(tail, 0, tail.Length);
-                var rest = tail.AsSpan(0, read);
-                h264 |= Has(rest, "avc1") || Has(rest, "avc3");
-                hevc |= Has(rest, "hvc1") || Has(rest, "hev1");
+                var (endH264, endHevc) = Codecs(file, file.Length - Megabyte, Megabyte);
+                (h264, hevc) = (h264 || endH264, hevc || endHevc);
             }
             return h264 && !hevc;
         }
@@ -154,7 +149,17 @@ public static class MediaCompression
         }
     }
 
-    private static bool Has(ReadOnlySpan<byte> bytes, string fourcc) => bytes.IndexOf(System.Text.Encoding.ASCII.GetBytes(fourcc)) >= 0;
+    /// <summary>The codecs a window of an MP4 names: H.264 and H.265 each have four-character tags of
+    /// their own in the sample entry, and everything else in the window is payload.</summary>
+    private static (bool H264, bool Hevc) Codecs(FileStream file, long at, long length)
+    {
+        var window = new byte[length];
+        file.Seek(at, SeekOrigin.Begin);
+        var read = file.Read(window, 0, window.Length);
+        var bytes = window.AsSpan(0, read);
+        return (bytes.IndexOf("avc1"u8) >= 0 || bytes.IndexOf("avc3"u8) >= 0,
+                bytes.IndexOf("hvc1"u8) >= 0 || bytes.IndexOf("hev1"u8) >= 0);
+    }
     /// <summary>What a file really is, from its first bytes: "gif", "webp", "mp4" (and MOV), or "".</summary>
     public static string Sniff(string path)
     {
