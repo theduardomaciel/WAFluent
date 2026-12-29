@@ -2072,20 +2072,6 @@ impl Store {
             .flatten()
     }
 
-    /// The first message at or after `ts`: (id, from_me, ts) — the anchor a pin's ask
-    /// starts from, since on-demand history answers with the messages *before* it.
-    pub fn first_after(&self, chat_id: &str, ts: i64) -> Option<(String, bool, i64)> {
-        self.db
-            .query_row(
-                "SELECT id, from_me, ts FROM messages WHERE chat_id = ?1 AND ts >= ?2 ORDER BY ts, rowid LIMIT 1",
-                params![chat_id, ts],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()
-            .ok()
-            .flatten()
-    }
-
     /// The same message under another address of this chat: the LID it moved to, or the number it
     /// moved from. History files a conversation's messages under whichever form it arrived with, and
     /// a pin names one of them, so a pin must not say "missing" about a message the chat is showing.
@@ -3175,7 +3161,7 @@ mod tests {
 
     /// A pin names a message by its id, and history can file that message under the chat's other
     /// address (the number it was kept by before it moved to its LID): the pin has the message's
-    /// own line, not "Message", and the chat doesn't ask the phone for a message it already shows.
+    /// own line, not "Message", and the pin isn't counted among the ones the chat reports missing.
     #[test]
     fn a_pin_finds_its_message_under_the_chats_other_address() {
         let s = store();
@@ -3194,23 +3180,21 @@ mod tests {
         assert_eq!(pins[0].ts, 1_000);
     }
 
-    /// A pin is only a key, and the key can name a message this PC never received: the pin says
-    /// which one is missing, and the first message after it is where the phone is asked from.
+    /// A pin is only a key, and the key can name a message no chat on this PC holds at all: the pin
+    /// says so, and what holds an id is what tells "filed elsewhere" from "not here".
     #[test]
-    fn a_pin_without_its_message_is_reported_with_the_message_to_ask_from() {
+    fn a_pin_naming_a_message_no_chat_holds_is_reported_missing() {
         let s = store();
         let chat_id = "221654722568395@lid";
         s.upsert_chat(&chat(chat_id, "Andre", false));
-        for (id, ts) in [("BEFORE", 1_000), ("AFTER", 3_000)] {
-            s.insert_message(chat_id, &message(id, chat_id, ts));
-        }
+        s.insert_message(chat_id, &message("HERE", chat_id, 1_000));
         let later = unix_now() + 604_800;
         s.add_pin(chat_id, "MISSING", 2_000, later);
-        s.add_pin(chat_id, "AFTER", 2_500, later);
+        s.add_pin(chat_id, "HERE", 2_500, later);
 
         assert_eq!(s.missing_pins(chat_id), vec![("MISSING".to_string(), 2_000)]);
-        let anchor = s.first_after(chat_id, 2_000).expect("a message after the pin");
-        assert_eq!((anchor.0.as_str(), anchor.1, anchor.2), ("AFTER", false, 3_000));
+        assert!(s.chats_holding("MISSING").is_empty());
+        assert_eq!(s.chats_holding("HERE"), vec![chat_id.to_string()]);
     }
 
     /// A notice is the app's words, so a row carries which sentence it is and who it names, and no
