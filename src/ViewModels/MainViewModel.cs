@@ -365,7 +365,22 @@ public sealed partial class MainViewModel : Observable
     public bool CanSend => true;
     public string ComposerPlaceholder => Helpers.Loc.T("text.typeAMessage");
 
-    private void OnStatus(string state, string? detail)
+    /// <summary>
+    /// A state's detail sentence, in the language the app runs in. The core names the sentence
+    /// (a key the app's own words are filed under) and what it names — an error's text, a
+    /// percentage — because a connection's words are the app's to say, not the connection's. A key
+    /// this build has no words for (a core newer than the app) says nothing, and the state's own
+    /// sentence stands in.
+    /// </summary>
+    private static string? StatusSentence(string? key, string? arg) =>
+        key is not null && Loc.Try(key) is { } sentence
+            ? arg is null ? sentence : string.Format(sentence, arg)
+            : null;
+
+    private void OnStatus(string state, string? detail, string? detailArg) =>
+        ApplyStatus(state, StatusSentence(detail, detailArg));
+
+    private void ApplyStatus(string state, string? detail)
     {
         _state = state switch
         {
@@ -415,7 +430,7 @@ public sealed partial class MainViewModel : Observable
     public void Logout() => _core?.Logout();
 
     /// <summary>Problems on the app side (e.g. the core can't start) show like core errors.</summary>
-    public void ReportError(string message) => OnStatus("error", message);
+    public void ReportError(string message) => ApplyStatus("error", message);
 
     // ───────────── Chat list ─────────────
 

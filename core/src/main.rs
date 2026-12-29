@@ -147,12 +147,16 @@ impl Ctx {
         let _ = self.tx.send(event);
     }
 
-    fn status(&self, state: &'static str, detail: Option<String>) {
+    /// A lifecycle state for the app's banner or loading screen. `detail` is the *key* of the
+    /// sentence that goes beside it and `detail_arg` what that sentence names (an error's text, a
+    /// percentage): the app holds those words in its own language (Helpers/Loc), so the core says
+    /// which sentence it is and never what language to say it in.
+    fn status(&self, state: &'static str, detail: Option<&'static str>, detail_arg: Option<String>) {
         let (first, progress) = {
             let sync = self.sync();
             (sync.active, sync.active.then_some(sync.progress))
         };
-        self.send(Out::Status { state, detail, first, progress });
+        self.send(Out::Status { state, detail, detail_arg, first, progress });
     }
 
     fn sync(&self) -> std::sync::MutexGuard<'_, FirstSync> {
@@ -231,7 +235,13 @@ async fn run(dir: PathBuf) {
     let store = match Store::open(&dir.join("wafluent.db")) {
         Ok(s) => s,
         Err(e) => {
-            let _ = tx.send(Out::Status { state: "error", detail: Some(format!("Local database: {e}")), first: false, progress: None });
+            let _ = tx.send(Out::Status {
+                state: "error",
+                detail: Some("text.localDatabase"),
+                detail_arg: Some(e.to_string()),
+                first: false,
+                progress: None,
+            });
             return;
         }
     };
@@ -267,7 +277,7 @@ async fn run(dir: PathBuf) {
         downloads: Arc::default(),
         quit: Arc::new(Notify::new()),
     };
-    ctx.status("starting", None);
+    ctx.status("starting", None, None);
     // Sticker, favourites and call-log mutations arrive as native events now (0.9.0 dispatches
     // those app-state collections itself; see on_event) — the patch's sinks for them are gone.
     // These two have their dispatch side back with the 0.9 port: every <call> stanza reaches
@@ -305,7 +315,7 @@ async fn run(dir: PathBuf) {
     let backend = match SqliteStore::open(&session.to_string_lossy()).await {
         Ok(b) => b,
         Err(e) => {
-            ctx.status("error", Some(format!("Session store: {e}")));
+            ctx.status("error", Some("text.sessionStore"), Some(e.to_string()));
             return;
         }
     };
@@ -333,7 +343,7 @@ async fn run(dir: PathBuf) {
             move |code, timeout| {
                 let ctx = ctx.clone();
                 async move {
-                    ctx.status("qr", None);
+                    ctx.status("qr", None, None);
                     ctx.send(Out::Qr { code, timeout_secs: timeout.as_secs() });
                 }
             }
@@ -371,7 +381,7 @@ async fn run(dir: PathBuf) {
     let bot = match bot {
         Ok(bot) => bot,
         Err(e) => {
-            ctx.status("error", Some(format!("Could not start: {e}")));
+            ctx.status("error", Some("text.couldNotStart"), Some(e.to_string()));
             return;
         }
     };
@@ -455,7 +465,7 @@ fn spawn_first_sync_watch(ctx: Ctx) {
             if stalled {
                 first_sync_end(&ctx, "the phone went quiet");
             } else if banner_over {
-                ctx.status("connected", None);
+                ctx.status("connected", None, None);
             }
         }
     });
@@ -474,7 +484,7 @@ fn first_sync_end(ctx: &Ctx, why: &str) {
     ctx.db().remove_flag(FIRST_SYNC_FLAG);
     info!("first sync over: {why}");
     ctx.chats_dirty.notify_one();
-    ctx.status(if connected { "connected" } else { "connecting" }, None);
+    ctx.status(if connected { "connected" } else { "connecting" }, None, None);
 }
 
 /// A chunk of history the phone sent by itself. While the first sync runs it moves the loading
@@ -499,7 +509,7 @@ fn history_progress(ctx: &Ctx, kind: i32, progress: Option<u32>) {
     if done {
         first_sync_end(ctx, "the recent chats are in");
     } else if first {
-        ctx.status("syncing", Some("Loading your chats…".into()));
+        ctx.status("syncing", Some("text.loadingYourChatsEllipsis"), None);
         return;
     }
     if !older {
@@ -508,12 +518,12 @@ fn history_progress(ctx: &Ctx, kind: i32, progress: Option<u32>) {
     match progress {
         Some(p) if p < 100 => {
             ctx.sync().banner = true;
-            ctx.status("syncing", Some(format!("Syncing older messages… {p}%")));
+            ctx.status("syncing", Some("text.syncingOlderMessagesPercent"), Some(p.to_string()));
         }
         _ => {
             ctx.sync().banner = false;
             if connected {
-                ctx.status("connected", None);
+                ctx.status("connected", None, None);
             }
         }
     }
@@ -1689,7 +1699,7 @@ fn forget_everything(ctx: &Ctx) {
     media::clear_cache(ctx);
     ctx.send(Out::Chats { chats: Vec::new() });
     ctx.send(Out::Avatar { chat_id: avatars::SELF_ID.into(), path: None });
-    ctx.status("loggedOut", None);
+    ctx.status("loggedOut", None, None);
     ctx.quit.notify_one();
 }
 
@@ -1717,9 +1727,9 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
             };
             // Just linked: the app stays on its loading screen until the recent chats are in.
             if first {
-                ctx.status("syncing", Some("Loading your chats…".into()));
+                ctx.status("syncing", Some("text.loadingYourChatsEllipsis"), None);
             } else {
-                ctx.status("connected", None);
+                ctx.status("connected", None, None);
             }
             ctx.send(Out::Me { name: own.push_name.clone(), phone: own.pn.as_ref().map(|j| j.user.to_string()).unwrap_or_default() });
             ctx.chats_dirty.notify_one();
@@ -1739,11 +1749,11 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
         Event::PairSuccess(_) => {
             ctx.db().set_flag(FIRST_SYNC_FLAG);
             *ctx.sync() = FirstSync { active: true, started: Some(std::time::Instant::now()), ..Default::default() };
-            ctx.status("syncing", Some("Linked. Loading your chats…".into()));
+            ctx.status("syncing", Some("text.linkedLoadingYourChats"), None);
         }
         Event::Disconnected(_) => {
             ctx.sync().connected = false;
-            ctx.status("connecting", None);
+            ctx.status("connecting", None, None);
         }
         Event::IncomingCall(call) => calls::signal(ctx, client, call).await,
         Event::MissedCall(missed) => calls::missed(ctx, client, &missed.from, &missed.call_id, missed.timestamp.as_secs()).await,
@@ -2006,10 +2016,10 @@ async fn on_event(ctx: &Ctx, client: &Arc<Client>, event: Arc<Event>) {
                 viewonce_placeholder(ctx, info);
             }
         }
-        Event::ClientOutdated(_) => ctx.status("error", Some("WhatsApp says this client version is outdated.".into())),
-        Event::TemporaryBan(ban) => ctx.status("error", Some(format!("Temporarily banned by WhatsApp: {ban:?}"))),
-        Event::ConnectFailure(fail) => ctx.status("error", Some(format!("Connection failed: {fail:?}"))),
-        Event::StreamReplaced(_) => ctx.status("error", Some("Logged in somewhere else with this session.".into())),
+        Event::ClientOutdated(_) => ctx.status("error", Some("text.clientVersionOutdated"), None),
+        Event::TemporaryBan(ban) => ctx.status("error", Some("text.temporarilyBanned"), Some(format!("{ban:?}"))),
+        Event::ConnectFailure(fail) => ctx.status("error", Some("text.connectionFailed"), Some(format!("{fail:?}"))),
+        Event::StreamReplaced(_) => ctx.status("error", Some("text.loggedInSomewhereElse"), None),
         _ => {}
     }
 }

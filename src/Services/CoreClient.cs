@@ -118,7 +118,7 @@ public sealed class CoreClient : IDisposable
     private StreamWriter? _stdin;
     private bool _disposed;
 
-    public event Action<string, string?>? StatusChanged;              // state, detail
+    public event Action<string, string?, string?>? StatusChanged;     // state, detail's key, what it names
     /// <summary>Just linked, and the recent chats are still arriving from the phone (as of the last status).</summary>
     public bool FirstSync { get; private set; }
     /// <summary>How far that first sync is, 0-100; null when it isn't running.</summary>
@@ -458,7 +458,7 @@ public sealed class CoreClient : IDisposable
                 Helpers.AppLog.Write("starting again after logging out failed", e);
             }
         }
-        Post(() => StatusChanged?.Invoke("error", Helpers.Loc.T("text.theWhatsappConnectionStoppedUnexpectedly")));
+        Post(() => StatusChanged?.Invoke("error", "text.theWhatsappConnectionStoppedUnexpectedly", null));
 
         // Each name in the data folder, waiting out the core letting go of it.
         static async Task Forget(string[] names)
@@ -542,6 +542,7 @@ public sealed class CoreClient : IDisposable
             case "status":
                 var state = root.GetProperty("state").GetString() ?? "";
                 var detail = root.TryGetProperty("detail", out var d) ? d.GetString() : null;
+                var detailArg = root.TryGetProperty("detailArg", out var a) ? a.GetString() : null;
                 var firstSync = root.TryGetProperty("first", out var firstValue) && firstValue.GetBoolean();
                 int? syncProgress = root.TryGetProperty("progress", out var progressValue) ? progressValue.GetInt32() : null;
                 if (state == "loggedOut") _loggedOut = true;
@@ -549,7 +550,7 @@ public sealed class CoreClient : IDisposable
                 {
                     FirstSync = firstSync;
                     SyncProgress = syncProgress;
-                    StatusChanged?.Invoke(state, detail);
+                    StatusChanged?.Invoke(state, detail, detailArg);
                 });
                 break;
             case "qr":

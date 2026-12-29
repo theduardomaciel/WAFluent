@@ -367,6 +367,9 @@
   <data name="text.clickToSend" xml:space="preserve">
     <value>Clique para enviar</value>
   </data>
+  <data name="text.clientVersionOutdated" xml:space="preserve">
+    <value>O WhatsApp diz que esta versão do cliente está desatualizada.</value>
+  </data>
   <data name="text.close" xml:space="preserve">
     <value>Fechar</value>
   </data>
@@ -390,6 +393,9 @@
   </data>
   <data name="text.connectingToWhatsApp" xml:space="preserve">
     <value>Conectando ao WhatsApp…</value>
+  </data>
+  <data name="text.connectionFailed" xml:space="preserve">
+    <value>A conexão falhou: {0}</value>
   </data>
   <data name="text.connectionProblem" xml:space="preserve">
     <value>Problema de conexão</value>
@@ -420,6 +426,9 @@
   </data>
   <data name="text.copied" xml:space="preserve">
     <value>Copiado</value>
+  </data>
+  <data name="text.couldNotStart" xml:space="preserve">
+    <value>Não foi possível iniciar: {0}</value>
   </data>
   <data name="text.couldntWriteTheExportFile" xml:space="preserve">
     <value>Não foi possível escrever o arquivo de exportação.</value>
@@ -837,6 +846,9 @@ Mantenha o WhatsApp aberto no seu celular.</value>
     <value>Carregando suas conversas… {0}%
 Mantenha o WhatsApp aberto no seu celular.</value>
   </data>
+  <data name="text.localDatabase" xml:space="preserve">
+    <value>Banco de dados local: {0}</value>
+  </data>
   <data name="text.location" xml:space="preserve">
     <value>Local</value>
   </data>
@@ -845,6 +857,9 @@ Mantenha o WhatsApp aberto no seu celular.</value>
   </data>
   <data name="text.logOutQuestion" xml:space="preserve">
     <value>Sair da conta?</value>
+  </data>
+  <data name="text.loggedInSomewhereElse" xml:space="preserve">
+    <value>Esta sessão foi aberta em outro lugar.</value>
   </data>
   <data name="text.makeMessagesInThisChatDisappear" xml:space="preserve">
     <value>Fazer as mensagens desta conversa desaparecerem</value>
@@ -1468,6 +1483,9 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   <data name="text.sendVoiceMessage" xml:space="preserve">
     <value>Enviar mensagem de voz</value>
   </data>
+  <data name="text.sessionStore" xml:space="preserve">
+    <value>Armazenamento da sessão: {0}</value>
+  </data>
   <data name="text.setEndTime" xml:space="preserve">
     <value>Definir hora de término</value>
   </data>
@@ -1543,11 +1561,17 @@ As chamadas que você faz ou recebe no celular e neste PC aparecem aqui.</value>
   <data name="text.syncContactToPhone" xml:space="preserve">
     <value>Sincronizar contato com o telefone</value>
   </data>
+  <data name="text.syncingOlderMessagesPercent" xml:space="preserve">
+    <value>Sincronizando mensagens antigas… {0}%</value>
+  </data>
   <data name="text.takeBack" xml:space="preserve">
     <value>Remover {0}</value>
   </data>
   <data name="text.takePhoto" xml:space="preserve">
     <value>Tirar foto</value>
+  </data>
+  <data name="text.temporarilyBanned" xml:space="preserve">
+    <value>Banido temporariamente pelo WhatsApp: {0}</value>
   </data>
   <data name="text.text" xml:space="preserve">
     <value>Texto</value>

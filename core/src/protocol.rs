@@ -27,8 +27,13 @@ pub enum Event {
     /// loading screen); `progress` is how far that is, 0-100.
     Status {
         state: &'static str,
+        /// The key of the sentence to show with this state (`text.loadingYourChatsEllipsis`), which
+        /// the app words in the language it runs in; the core never sends the sentence itself.
         #[serde(skip_serializing_if = "Option::is_none")]
-        detail: Option<String>,
+        detail: Option<&'static str>,
+        /// What that sentence names: an error's text, a percentage, a reason.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail_arg: Option<String>,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         first: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
