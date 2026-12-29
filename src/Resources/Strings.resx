@@ -976,6 +976,9 @@ Keep WhatsApp open on your phone.</value>
   <data name="text.namesAndMore" xml:space="preserve">
     <value>{0} and {1} more</value>
   </data>
+  <data name="text.never" xml:space="preserve">
+    <value>Never</value>
+  </data>
   <data name="text.newCall" xml:space="preserve">
     <value>New call</value>
   </data>

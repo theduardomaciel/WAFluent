@@ -338,7 +338,7 @@ public sealed class CoreClient : IDisposable
 
     public void Forward(string chatId, string messageId, IReadOnlyList<string> to) => Send(new { cmd = "forward", chatId, messageId, to });
 
-    /// <summary><paramref name="duration"/>: seconds the pin lasts (86400, 604800 or 2592000).</summary>
+    /// <summary><paramref name="duration"/>: seconds the pin lasts (86400, 604800, 2592000 or 0 for Never).</summary>
     public void PinMessage(string chatId, string messageId, bool pin, int duration = 604_800) =>
         Send(new { cmd = "pinMessage", chatId, messageId, pin, duration });
 

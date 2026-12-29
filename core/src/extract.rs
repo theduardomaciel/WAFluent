@@ -1,5 +1,6 @@
 //! Turns a WhatsApp protobuf message into what the chat UI shows.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use whatsapp_rust::prelude::*;
 
@@ -448,15 +449,92 @@ pub fn call_title(video: bool, missed: bool) -> &'static str {
     }
 }
 
+/// The full address of a message, rather than only its id. Pin events and their parents have
+/// different keys, and either side of a LID/PN alias can be the form that arrives first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PinKey {
+    pub remote_jid: String,
+    pub from_me: bool,
+    pub id: String,
+    pub participant: String,
+}
+
+impl PinKey {
+    pub fn new(remote_jid: impl Into<String>, from_me: bool, id: impl Into<String>, participant: impl Into<String>) -> Self {
+        Self { remote_jid: remote_jid.into(), from_me, id: id.into(), participant: participant.into() }
+    }
+
+    pub fn from_wa(key: &wa::MessageKey) -> Self {
+        Self {
+            remote_jid: key.remote_jid.clone().unwrap_or_default(),
+            from_me: key.from_me.unwrap_or(false),
+            id: key.id.clone().unwrap_or_default(),
+            participant: key.participant.clone().unwrap_or_default(),
+        }
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    pub fn from_json(value: &str) -> Option<Self> {
+        serde_json::from_str(value).ok()
+    }
+}
+
+/// The target and metadata carried by a live pin control. Its outer event key is supplied by
+/// the transport envelope, which is not part of `wa::Message` itself.
+#[derive(Clone, Debug)]
+pub struct PinControl {
+    pub parent: PinKey,
+    pub pinned: bool,
+    /// `None` means the sender did not say; `Some(0)` is an explicit Never pin.
+    pub duration: Option<u32>,
+    pub sender_timestamp_ms: i64,
+    pub server_timestamp_ms: i64,
+}
+
+impl PinControl {
+    pub fn with_event(self, event: PinKey) -> PinEvent {
+        let Self { parent, pinned, duration, sender_timestamp_ms, server_timestamp_ms } = self;
+        PinEvent { parent, event, pinned, duration, sender_timestamp_ms, server_timestamp_ms }
+    }
+}
+
+/// One pin or unpin operation, with both the parent message and the operation itself addressed.
+#[derive(Clone, Debug)]
+pub struct PinEvent {
+    pub parent: PinKey,
+    pub event: PinKey,
+    pub pinned: bool,
+    pub duration: Option<u32>,
+    pub sender_timestamp_ms: i64,
+    pub server_timestamp_ms: i64,
+}
+
+impl PinEvent {
+    pub fn new(
+        parent: PinKey,
+        event: PinKey,
+        pinned: bool,
+        duration: Option<u32>,
+        sender_timestamp_ms: i64,
+        server_timestamp_ms: i64,
+    ) -> Self {
+        Self { parent, event, pinned, duration, sender_timestamp_ms, server_timestamp_ms }
+    }
+}
+
 /// Protocol traffic that changes an existing message.
 pub enum Control {
     /// "Delete for everyone": the message with this id is gone.
     Revoke(String),
     /// The message with this id was edited to this content.
     Edit(String, Content),
-    /// A message was pinned (true) or unpinned in the chat: for how long (seconds, 0 not
-    /// said) and when (sender's time, Unix ms; 0 not said).
-    Pin(String, bool, u32, i64),
+    /// A message was pinned or unpinned. The parent key is the target; the event key is added
+    /// by the caller from the outer message envelope or history row.
+    Pin(PinControl),
 }
 
 /// Someone turned disappearing messages on (seconds) or off (0) in a 1:1 chat.
@@ -521,23 +599,33 @@ pub fn control(message: &wa::Message) -> Option<Control> {
         };
     }
     if let Some(pin) = m.pin_in_chat_message.as_option() {
-        let id = pin.key.as_option()?.id.clone().filter(|id| !id.is_empty())?;
-        return match pin.r#type {
-            Some(PinType::PIN_FOR_ALL) => Some(Control::Pin(id, true, pin_duration(message), pin.sender_timestamp_ms.unwrap_or(0))),
-            Some(PinType::UNPIN_FOR_ALL) => Some(Control::Pin(id, false, 0, pin.sender_timestamp_ms.unwrap_or(0))),
-            _ => None,
+        let parent = PinKey::from_wa(pin.key.as_option()?);
+        if parent.id.is_empty() {
+            return None;
+        }
+        let (pinned, duration) = match pin.r#type {
+            Some(PinType::PIN_FOR_ALL) => (true, pin_duration(message)),
+            Some(PinType::UNPIN_FOR_ALL) => (false, None),
+            _ => return None,
         };
+        return Some(Control::Pin(PinControl {
+            parent,
+            pinned,
+            duration,
+            sender_timestamp_ms: pin.sender_timestamp_ms.unwrap_or(0),
+            server_timestamp_ms: 0,
+        }));
     }
     None
 }
 
 /// How long a pin lasts: the pin message's add-on duration (on the message or its wrapper).
-fn pin_duration(message: &wa::Message) -> u32 {
+/// Missing and explicitly zero are different: zero is WhatsApp's Never duration.
+fn pin_duration(message: &wa::Message) -> Option<u32> {
     let of = |m: &wa::Message| m.message_context_info.as_option().and_then(|c| c.message_add_on_duration_in_secs);
     of(message)
         .or_else(|| message.device_sent_message.as_option().and_then(|d| d.message.as_option()).and_then(of))
         .or_else(|| of(base(message)))
-        .unwrap_or(0)
 }
 
 /// The secret a poll's votes are encrypted with; the poll message carries it.

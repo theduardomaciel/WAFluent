@@ -1157,8 +1157,21 @@ async fn send_text(
     }
 }
 
+/// Complete a live pin control from its transport envelope. The body carries the parent key;
+/// the envelope carries the operation time and, for a group, the author when the body omitted it.
+fn fill_pin_envelope(control: &mut extract::Control, is_group: bool, sender: &str, server_timestamp_ms: i64) {
+    if let extract::Control::Pin(pin) = control {
+        if pin.server_timestamp_ms <= 0 {
+            pin.server_timestamp_ms = server_timestamp_ms;
+        }
+        if is_group && pin.parent.participant.is_empty() {
+            pin.parent.participant = sender.to_string();
+        }
+    }
+}
+
 /// Delete-for-everyone, edits and pins arriving as messages.
-fn apply_control(ctx: &Ctx, chat_id: &str, control: extract::Control, who: &str) {
+fn apply_control(ctx: &Ctx, chat_id: &str, control: extract::Control, who: &str, event_key: extract::PinKey) {
     match control {
         extract::Control::Revoke(id) => {
             if ctx.db().set_deleted(chat_id, &id) {
@@ -1172,9 +1185,12 @@ fn apply_control(ctx: &Ctx, chat_id: &str, control: extract::Control, who: &str)
                 send_chat(ctx, chat_id);
             }
         }
-        extract::Control::Pin(id, pinned, duration, at_ms) => {
-            apply_pin(&ctx.db(), chat_id, &id, pinned, duration, at_ms);
-            if pinned {
+        extract::Control::Pin(control) => {
+            let at_ms = control.sender_timestamp_ms;
+            let pinned = control.pinned;
+            let event = control.with_event(event_key);
+            let changed = ctx.db().apply_pin(chat_id, &event);
+            if pinned && changed {
                 // "Abdullah pinned a message", like the phone shows in the chat.
                 add_notice(
                     ctx,
@@ -1186,18 +1202,6 @@ fn apply_control(ctx: &Ctx, chat_id: &str, control: extract::Control, who: &str)
             send_chat(ctx, chat_id);
         }
     }
-}
-
-/// A pin or unpin, from the phone, the other side or history: pins last their duration
-/// (7 days when it isn't said) from when they were made.
-fn apply_pin(db: &store::Store, chat_id: &str, message_id: &str, pinned: bool, duration: u32, at_ms: i64) {
-    if !pinned {
-        db.remove_pin(chat_id, message_id);
-        return;
-    }
-    let at = if at_ms > 0 { at_ms / 1000 } else { store::unix_now() };
-    let duration = if duration > 0 { duration } else { 604_800 };
-    db.add_pin(chat_id, message_id, at, at + i64::from(duration));
 }
 
 pub(crate) fn send_chat(ctx: &Ctx, chat_id: &str) {
@@ -2058,10 +2062,17 @@ fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
         ephemeral_changed(ctx, &chat_id, seconds, &who, info.timestamp.as_secs());
         return;
     }
-    if let Some(control) = extract::control(message) {
+    if let Some(mut control) = extract::control(message) {
+        fill_pin_envelope(&mut control, source.is_group, &source.sender.to_non_ad_string(), info.timestamp.as_millis());
         let chat_id = ctx.db().canonical(&raw_chat);
         let who = if source.is_from_me { "You".to_string() } else { ctx.db().person_label(&source.sender.to_non_ad_string(), &info.push_name) };
-        apply_control(ctx, &chat_id, control, &who);
+        let event_key = extract::PinKey::new(
+            source.chat.to_non_ad_string(),
+            source.is_from_me,
+            info.id.to_string(),
+            if source.is_group { source.sender.to_non_ad_string() } else { String::new() },
+        );
+        apply_control(ctx, &chat_id, control, &who, event_key);
         return;
     }
     if let Some((target, emoji)) = extract::reaction(message) {
@@ -2465,20 +2476,50 @@ fn ingest_conversation(s: &Store, conv: &wa::Conversation, upgraded: &mut Vec<(S
             s.set_reaction(&chat_id, id, &reactor, r.text.as_deref().unwrap_or(""), r.sender_timestamp_ms.unwrap_or(0));
         }
         let msg = wmi.message.as_option();
-        // Pins from history: the pin event itself, or a pin message.
+        // History add-on rows name the parent in the outer key and the operation in the nested
+        // key. This is deliberately different from a live PinInChatMessage, whose nested key is
+        // the parent and whose outer envelope names the operation.
         if let Some(pin) = wmi.pin_in_chat.as_option()
-            && let Some(target) = pin.key.as_option().and_then(|k| k.id.clone())
+            && let Some(event_key) = pin.key.as_option().map(extract::PinKey::from_wa)
         {
             use wa::pin_in_chat::Type as PinType;
-            let duration = pin.message_add_on_context_info.as_option().and_then(|c| c.message_add_on_duration_in_secs).unwrap_or(0);
-            match pin.r#type {
-                Some(PinType::PIN_FOR_ALL) => apply_pin(s, &chat_id, &target, true, duration, pin.sender_timestamp_ms.unwrap_or(0)),
-                Some(PinType::UNPIN_FOR_ALL) => apply_pin(s, &chat_id, &target, false, 0, 0),
-                _ => {}
+            let pinned = match pin.r#type {
+                Some(PinType::PIN_FOR_ALL) => Some(true),
+                Some(PinType::UNPIN_FOR_ALL) => Some(false),
+                _ => None,
+            };
+            if let Some(pinned) = pinned {
+                let mut control = extract::PinControl {
+                    parent: {
+                        let mut parent = extract::PinKey::from_wa(key);
+                        if is_group && parent.participant.is_empty() {
+                            parent.participant = wmi.participant.clone().unwrap_or_default();
+                        }
+                        parent
+                    },
+                    pinned,
+                    duration: if pinned {
+                        pin.message_add_on_context_info.as_option().and_then(|c| c.message_add_on_duration_in_secs)
+                    } else {
+                        None
+                    },
+                    sender_timestamp_ms: pin.sender_timestamp_ms.unwrap_or(0),
+                    server_timestamp_ms: pin.server_timestamp_ms.unwrap_or(0),
+                };
+                if control.server_timestamp_ms <= 0 {
+                    control.server_timestamp_ms = (wmi.message_timestamp.unwrap_or(0) as i64).saturating_mul(1000);
+                }
+                s.apply_pin(&chat_id, &control.with_event(event_key));
             }
         }
-        if let Some(extract::Control::Pin(target, pinned, duration, at_ms)) = msg.and_then(extract::control) {
-            apply_pin(s, &chat_id, &target, pinned, duration, at_ms);
+        if wmi.pin_in_chat.as_option().is_none()
+            && let Some(extract::Control::Pin(mut control)) = msg.and_then(extract::control)
+        {
+            if control.server_timestamp_ms <= 0 {
+                control.server_timestamp_ms = (wmi.message_timestamp.unwrap_or(0) as i64).saturating_mul(1000);
+            }
+            let event = control.with_event(extract::PinKey::from_wa(key));
+            s.apply_pin(&chat_id, &event);
         }
         let from_me = key.from_me.unwrap_or(false);
         // Who got and read your older messages, and when (Message info).
@@ -2853,5 +2894,241 @@ mod tests {
         let p = policy(DownloadWhen::Always, DownloadWhen::Always, false);
         assert!(p.automatic("video", AUTOMATIC_LIMIT));
         assert!(!p.automatic("video", AUTOMATIC_LIMIT + 1));
+    }
+
+    fn test_key(chat_id: &str, id: &str, from_me: bool) -> wa::MessageKey {
+        let mut key = wa::MessageKey::default();
+        key.remote_jid = Some(chat_id.to_string());
+        key.from_me = Some(from_me);
+        key.id = Some(id.to_string());
+        key
+    }
+
+    fn live_pin_message(chat_id: &str, parent_id: &str, sender_timestamp_ms: Option<i64>) -> wa::Message {
+        let mut pin = wa::message::PinInChatMessage::default();
+        pin.r#type = Some(wa::message::pin_in_chat_message::Type::PIN_FOR_ALL);
+        pin.key = MessageField::some(test_key(chat_id, parent_id, false));
+        pin.sender_timestamp_ms = sender_timestamp_ms;
+        let mut message = wa::Message::default();
+        message.pin_in_chat_message = MessageField::some(pin);
+        message.message_context_info = MessageField::some({
+            let mut context = wa::MessageContextInfo::default();
+            context.message_add_on_duration_in_secs = Some(604_800);
+            context
+        });
+        message
+    }
+
+    fn history_live_pin(chat_id: &str, parent_id: &str, event_id: &str, at_ms: i64) -> wa::Conversation {
+        let mut wmi = wa::WebMessageInfo::default();
+        wmi.key = MessageField::some(test_key(chat_id, event_id, true));
+        wmi.message = MessageField::some(live_pin_message(chat_id, parent_id, Some(at_ms)));
+        wmi.message_timestamp = Some((at_ms / 1000).max(0) as u64);
+        let mut history = wa::HistorySyncMsg::default();
+        history.message = MessageField::some(wmi);
+        let mut conversation = wa::Conversation::default();
+        conversation.id = chat_id.to_string();
+        conversation.messages = vec![history];
+        conversation
+    }
+
+    fn parent_message(id: &str, sender: &str, ts: i64) -> StoredMessage {
+        StoredMessage {
+            id: id.to_string(),
+            from_me: false,
+            sender: sender.to_string(),
+            push_name: String::new(),
+            ts,
+            kind: "text".into(),
+            text: "the parent".into(),
+            file_name: String::new(),
+            status: 0,
+        }
+    }
+
+    fn history_pin(chat_id: &str, parent_id: &str, event_id: &str, at_ms: i64) -> wa::Conversation {
+        let key = |id: &str, from_me: bool| {
+            let mut key = wa::MessageKey::default();
+            key.remote_jid = Some(chat_id.to_string());
+            key.from_me = Some(from_me);
+            key.id = Some(id.to_string());
+            key
+        };
+        let mut pin = wa::PinInChat::default();
+        pin.r#type = Some(wa::pin_in_chat::Type::PIN_FOR_ALL);
+        pin.key = MessageField::some(key(event_id, true));
+        pin.sender_timestamp_ms = Some(at_ms);
+        pin.message_add_on_context_info = MessageField::some({
+            let mut context = wa::MessageAddOnContextInfo::default();
+            context.message_add_on_duration_in_secs = Some(604_800);
+            context
+        });
+        let mut wmi = wa::WebMessageInfo::default();
+        wmi.key = MessageField::some(key(parent_id, false));
+        wmi.pin_in_chat = MessageField::some(pin);
+        let mut history = wa::HistorySyncMsg::default();
+        history.message = MessageField::some(wmi);
+        let mut conversation = wa::Conversation::default();
+        conversation.id = chat_id.to_string();
+        conversation.messages = vec![history];
+        conversation
+    }
+
+    #[test]
+    fn history_pin_resolves_the_outer_parent_not_the_nested_event() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let chat_id = "5511999990001@s.whatsapp.net";
+        let parent_id = "PARENT_MESSAGE";
+        let event_id = "PIN_EVENT";
+        db.ensure_chat(chat_id, false);
+        db.insert_message(
+            chat_id,
+            &StoredMessage {
+                id: parent_id.to_string(),
+                from_me: false,
+                sender: chat_id.to_string(),
+                push_name: String::new(),
+                ts: 1_700_000_000,
+                kind: "text".into(),
+                text: "the parent".into(),
+                file_name: String::new(),
+                status: 0,
+            },
+        );
+        let mut upgraded = Vec::new();
+        ingest_conversation(
+            &db,
+            &history_pin(chat_id, parent_id, event_id, store::unix_now() * 1000),
+            &mut upgraded,
+        );
+
+        let pins = db.pins(chat_id);
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[0].id, parent_id, "the pin must point at the parent, not its event");
+        assert_eq!(pins[0].ts, 1_700_000_000);
+        assert_eq!(pins[0].preview.text, "the parent");
+    }
+
+    #[test]
+    fn live_pin_control_keeps_its_target_key() {
+        let mut pin = wa::message::PinInChatMessage::default();
+        pin.r#type = Some(wa::message::pin_in_chat_message::Type::PIN_FOR_ALL);
+        pin.key = MessageField::some({
+            let mut key = wa::MessageKey::default();
+            key.remote_jid = Some("5511999990001@s.whatsapp.net".into());
+            key.from_me = Some(false);
+            key.id = Some("PARENT_MESSAGE".into());
+            key
+        });
+        pin.sender_timestamp_ms = Some(1_700_000_000_000);
+        let mut message = wa::Message::default();
+        message.pin_in_chat_message = MessageField::some(pin);
+        message.message_context_info = MessageField::some({
+            let mut context = wa::MessageContextInfo::default();
+            context.message_add_on_duration_in_secs = Some(604_800);
+            context
+        });
+
+        let Some(extract::Control::Pin(control)) = extract::control(&message) else {
+            panic!("a live pin must remain a pin control");
+        };
+        assert_eq!(control.parent.id, "PARENT_MESSAGE");
+        assert!(control.pinned);
+        assert_eq!(control.duration, Some(604_800));
+        assert_eq!(control.sender_timestamp_ms, 1_700_000_000_000);
+    }
+
+    #[test]
+    fn live_envelope_supplies_missing_timestamp_and_group_author() {
+        let message = live_pin_message("120363000000000001@g.us", "PARENT_MESSAGE", None);
+        let mut control = extract::control(&message).expect("a live pin control");
+        fill_pin_envelope(&mut control, true, "100000000000001@lid", 1_700_000_000_123);
+        let extract::Control::Pin(pin) = control else { panic!("the control remains a pin") };
+        assert_eq!(pin.sender_timestamp_ms, 0);
+        assert_eq!(pin.server_timestamp_ms, 1_700_000_000_123);
+        assert_eq!(pin.parent.participant, "100000000000001@lid");
+    }
+
+    #[test]
+    fn history_live_pin_uses_nested_parent_and_outer_event() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let chat_id = "5511999990002@s.whatsapp.net";
+        db.ensure_chat(chat_id, false);
+        db.insert_message(chat_id, &parent_message("PARENT_MESSAGE", chat_id, 123));
+        let mut upgraded = Vec::new();
+        ingest_conversation(
+            &db,
+            &history_live_pin(chat_id, "PARENT_MESSAGE", "PIN_EVENT", store::unix_now() * 1000),
+            &mut upgraded,
+        );
+        let pins = db.pins(chat_id);
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[0].id, "PARENT_MESSAGE");
+    }
+
+    #[test]
+    fn dual_history_pin_fields_do_not_apply_opposite_key_roles() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let chat_id = "5511999990003@s.whatsapp.net";
+        db.ensure_chat(chat_id, false);
+        db.insert_message(chat_id, &parent_message("PARENT_MESSAGE", chat_id, 123));
+        db.insert_message(chat_id, &parent_message("OTHER_PARENT", chat_id, 124));
+        let mut conversation = history_pin(chat_id, "PARENT_MESSAGE", "PIN_EVENT", store::unix_now() * 1000);
+        conversation.messages[0]
+            .message
+            .as_option_mut()
+            .expect("the history row")
+            .message = MessageField::some(live_pin_message(chat_id, "OTHER_PARENT", Some(store::unix_now() * 1000)));
+        let mut upgraded = Vec::new();
+        ingest_conversation(&db, &conversation, &mut upgraded);
+        let pins = db.pins(chat_id);
+        assert_eq!(pins.len(), 1, "the live-shaped field must not add a second parent");
+        assert_eq!(pins[0].id, "PARENT_MESSAGE");
+    }
+
+    #[test]
+    fn history_addon_uses_the_outer_participant_for_a_group_parent() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let group = "120363000000000002@g.us";
+        let author = "100000000000002@lid";
+        db.ensure_chat(group, true);
+        db.insert_message(group, &parent_message("PARENT_MESSAGE", author, 123));
+        let mut conversation = history_pin(group, "PARENT_MESSAGE", "PIN_EVENT", store::unix_now() * 1000);
+        conversation.messages[0]
+            .message
+            .as_option_mut()
+            .expect("the history row")
+            .participant = Some(author.to_string());
+        let mut upgraded = Vec::new();
+        ingest_conversation(&db, &conversation, &mut upgraded);
+        let pins = db.pins(group);
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[0].id, "PARENT_MESSAGE");
+    }
+
+    #[test]
+    fn history_addon_falls_back_to_the_row_timestamp() {
+        let db = Store::open(std::path::Path::new(":memory:")).expect("an in-memory store");
+        let chat_id = "5511999990004@s.whatsapp.net";
+        db.ensure_chat(chat_id, false);
+        db.insert_message(chat_id, &parent_message("PARENT_MESSAGE", chat_id, 123));
+        let now = store::unix_now();
+        let mut conversation = history_pin(chat_id, "PARENT_MESSAGE", "PIN_EVENT", now * 1000);
+        {
+            let wmi = conversation.messages[0].message.as_option_mut().expect("the history row");
+            wmi.message_timestamp = Some((now - 10) as u64);
+            let pin = wmi.pin_in_chat.as_option_mut().expect("the history pin");
+            pin.sender_timestamp_ms = None;
+            pin.server_timestamp_ms = None;
+            pin.message_add_on_context_info
+                .as_option_mut()
+                .expect("the pin duration")
+                .message_add_on_duration_in_secs = Some(1);
+        }
+        let mut upgraded = Vec::new();
+        ingest_conversation(&db, &conversation, &mut upgraded);
+
+        assert!(db.pins(chat_id).is_empty(), "the row time must make this one-second pin expire");
+        assert!(db.expire_pins(now).contains(&chat_id.to_string()));
     }
 }

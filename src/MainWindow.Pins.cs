@@ -9,7 +9,7 @@ using WhatsAppNative.Models;
 namespace WhatsAppNative;
 
 /// <summary>
-/// Pinned messages, like WhatsApp: up to four per chat, each for 24 hours, 7 days or 30 days
+/// Pinned messages, like WhatsApp: up to four per chat, each for 24 hours, 7 days, 30 days or Never
 /// (picked when pinning; a fifth replaces the oldest, after asking). The banner under the header shows one
 /// at a time with a bar per pin on its left, the one shown lit; clicking it goes to that
 /// message (loading back to it) and moves on to the next. Right-click: go to it, or unpin.
@@ -81,11 +81,11 @@ public sealed partial class MainWindow
         else menu.ShowAt(PinnedBanner);
     }
 
-    /// <summary>"Choose how long your pin lasts": 24 hours, 7 days (picked) or 30 days, like WhatsApp.</summary>
+    /// <summary>"Choose how long your pin lasts": 24 hours, 7 days (picked), 30 days or Never.</summary>
     private async Task ChoosePinAsync(Message m)
     {
         var choices = new RadioButtons { SelectedIndex = 1, Margin = new Thickness(0, 6, 0, 0) };
-        foreach (var text in new[] { Helpers.Loc.T("text.twentyFourHours"), Helpers.Loc.T("text.sevenDays"), Helpers.Loc.T("text.thirtyDays") }) choices.Items.Add(text);
+        foreach (var text in new[] { Helpers.Loc.T("text.twentyFourHours"), Helpers.Loc.T("text.sevenDays"), Helpers.Loc.T("text.thirtyDays"), Helpers.Loc.T("text.never") }) choices.Items.Add(text);
         var content = new StackPanel { Spacing = 8 };
         content.Children.Add(new TextBlock { Text = Helpers.Loc.T("text.youCanUnpinAtAnyTime"), TextWrapping = TextWrapping.Wrap });
         content.Children.Add(choices);
@@ -113,7 +113,7 @@ public sealed partial class MainWindow
             };
             if (await replace.ShowAsync() != ContentDialogResult.Primary) return;
         }
-        int[] seconds = [86_400, 604_800, 2_592_000];
+        int[] seconds = [86_400, 604_800, 2_592_000, 0];
         ViewModel.PinMessage(m, true, seconds[Math.Max(0, choices.SelectedIndex)]);
     }
 }

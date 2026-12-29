@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
-use crate::extract::{Media, Quote};
+use crate::extract::{Media, PinEvent, PinKey, Quote};
 use crate::protocol::{CallLogDto, ChatDto, ContactDto, ExportLineDto, MediaDto, MessageDto, PhoneDto, PinnedDto, PreviewDto, ReplyDto, StarredDto};
 
 pub struct Store {
@@ -513,6 +513,12 @@ impl Store {
         // messages are being stored beside it, and a refused write here is a contact that stays a
         // number (or a message that never appears) with nothing said about it.
         db.busy_timeout(std::time::Duration::from_secs(10))?;
+        // This app has no deployed users. Version 1 deliberately replaces the old single-ID
+        // pin table once; later opens keep the new table and its events across restarts.
+        let reset_pins = db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 1;
+        if reset_pins {
+            db.execute_batch("DROP TABLE IF EXISTS pins;")?;
+        }
         db.execute_batch(SCHEMA)?;
         // Columns added later; "duplicate column" once they exist is fine.
         for sql in [
@@ -530,12 +536,15 @@ impl Store {
             // Everyone you've blocked, whether or not there's a chat with them (New chat marks them).
             "CREATE TABLE IF NOT EXISTS blocklist(id TEXT PRIMARY KEY)",
             "INSERT OR IGNORE INTO blocklist SELECT id FROM chats WHERE blocked = 1",
-            // Pinned messages: up to three per chat, each until it runs out (WhatsApp's 2024 pins).
-            "CREATE TABLE IF NOT EXISTS pins(chat_id TEXT NOT NULL, message_id TEXT NOT NULL, pinned_at INTEGER NOT NULL,
-                                             expires_at INTEGER NOT NULL, PRIMARY KEY(chat_id, message_id))",
-            "INSERT OR IGNORE INTO pins SELECT id, pinned_msg, CAST(strftime('%s','now') AS INTEGER),
-                                               CAST(strftime('%s','now') AS INTEGER) + 604800 FROM chats WHERE pinned_msg != ''",
-            "UPDATE chats SET pinned_msg = '' WHERE pinned_msg != ''",
+            // Pinned messages: the parent and the pin operation are different keys. UNPIN and
+            // expiry are timestamped tombstones, so an older replay cannot resurrect a pin.
+            "CREATE TABLE IF NOT EXISTS pins(
+                chat_id TEXT NOT NULL, message_id TEXT NOT NULL,
+                event_id TEXT NOT NULL DEFAULT '', parent_key TEXT NOT NULL DEFAULT '', event_key TEXT NOT NULL DEFAULT '',
+                pin_type INTEGER NOT NULL DEFAULT 1, pinned_at INTEGER NOT NULL, expires_at INTEGER NOT NULL DEFAULT 0,
+                duration_seconds INTEGER, sender_timestamp_ms INTEGER NOT NULL DEFAULT 0,
+                server_timestamp_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(chat_id, message_id))",
+            "CREATE INDEX IF NOT EXISTS pins_by_chat_state ON pins(chat_id, pin_type, pinned_at DESC)",
             // The call history: from the phone (history sync, app state) and calls made here.
             // `peers`: everyone else in the call, comma-separated JIDs.
             "CREATE TABLE IF NOT EXISTS call_log(id TEXT PRIMARY KEY, ts INTEGER NOT NULL, duration INTEGER NOT NULL DEFAULT 0,
@@ -554,6 +563,9 @@ impl Store {
             "DELETE FROM receipts WHERE chat_id LIKE '%@g.us' AND user = chat_id",
         ] {
             let _ = db.execute(sql, []);
+        }
+        if reset_pins {
+            db.pragma_update(None, "user_version", 1)?;
         }
         let store = Self { db, me: Vec::new(), present: std::sync::Mutex::new(HashSet::new()) };
         store.merge_split_chats();
@@ -614,6 +626,7 @@ impl Store {
         }
         let _ = self.db.execute("UPDATE OR IGNORE messages SET chat_id = ?2 WHERE chat_id = ?1", [from, into]);
         let _ = self.db.execute("DELETE FROM messages WHERE chat_id = ?1", [from]);
+        self.merge_pins(from, into);
         let _ = self.db.execute(
             "UPDATE chats SET
                 last_ts = MAX(chats.last_ts, f.last_ts),
@@ -627,6 +640,63 @@ impl Store {
         let _ = self.db.execute("DELETE FROM chats WHERE id = ?1", [from]);
         let _ = self.db.execute("UPDATE aliases SET chat_id = ?2 WHERE chat_id = ?1", [from, into]);
         let _ = self.db.execute("DELETE FROM aliases WHERE alt = chat_id", []);
+    }
+
+    /// Merge pin rows by their operation ordering, not by which alias happened to win a SQL
+    /// conflict. The complete row is retained, including its tombstone and original expiry.
+    fn merge_pins(&self, from: &str, into: &str) {
+        let rows: Vec<(String, String, String, String, i64, i64, i64, Option<i64>, i64, i64)> = self
+            .db
+            .prepare(
+                "SELECT message_id, event_id, parent_key, event_key, pin_type, pinned_at, expires_at,
+                        duration_seconds, sender_timestamp_ms, server_timestamp_ms FROM pins WHERE chat_id = ?1",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map([from], |r| {
+                    Ok((
+                        r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?,
+                        r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?,
+                    ))
+                })?.collect()
+            })
+            .unwrap_or_default();
+        for (message_id, event_id, parent_key, event_key, pin_type, pinned_at, expires_at, duration, sender, server) in rows {
+            let existing = self
+                .db
+                .query_row(
+                    "SELECT event_key, sender_timestamp_ms, server_timestamp_ms FROM pins WHERE chat_id = ?1 AND message_id = ?2",
+                    params![into, message_id.as_str()],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            let replace = match existing {
+                None => true,
+                Some((into_key, into_sender, into_server)) => {
+                    let from_order = if sender > 0 { sender } else { server };
+                    let into_order = if into_sender > 0 { into_sender } else { into_server };
+                    from_order > into_order || (from_order == into_order && event_key.as_str() > into_key.as_str())
+                }
+            };
+            if replace {
+                let _ = self.db.execute(
+                    "INSERT OR REPLACE INTO pins(
+                        chat_id, message_id, event_id, parent_key, event_key, pin_type, pinned_at, expires_at,
+                        duration_seconds, sender_timestamp_ms, server_timestamp_ms)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![
+                        into, message_id.as_str(), event_id.as_str(), parent_key.as_str(), event_key.as_str(),
+                        pin_type, pinned_at, expires_at, duration, sender, server
+                    ],
+                );
+            }
+            let _ = self.db.execute(
+                "DELETE FROM pins WHERE chat_id = ?1 AND message_id = ?2",
+                params![from, message_id.as_str()],
+            );
+        }
+        let _ = self.trim_pins(into);
     }
 
     /// Chats split before merging existed (an alias whose other half still has a chat row).
@@ -883,57 +953,186 @@ impl Store {
         keys
     }
 
-    /// Pins a message until `expires_at`; a chat keeps its four newest pins, like WhatsApp.
-    pub fn add_pin(&self, chat_id: &str, message_id: &str, pinned_at: i64, expires_at: i64) {
-        let _ = self.db.execute(
-            "INSERT OR REPLACE INTO pins(chat_id, message_id, pinned_at, expires_at) VALUES(?1, ?2, ?3, ?4)",
-            params![chat_id, message_id, pinned_at, expires_at],
-        );
-        let _ = self.db.execute(
-            "DELETE FROM pins WHERE chat_id = ?1 AND message_id NOT IN
-                 (SELECT message_id FROM pins WHERE chat_id = ?1 ORDER BY pinned_at DESC LIMIT 4)",
-            [chat_id],
-        );
-    }
-
-    pub fn remove_pin(&self, chat_id: &str, message_id: &str) {
-        let _ = self.db.execute("DELETE FROM pins WHERE chat_id = ?1 AND message_id = ?2", [chat_id, message_id]);
-    }
-
-    /// A chat's pins, newest first, with what each message says — in the same shape a chat's own
-    /// preview comes in (kind and label flag along with the line), since a label is the app's to
-    /// word and a pin shows one whenever the message pinned is a photo, a call, a sticker.
-    pub fn pins(&self, chat_id: &str) -> Vec<PinnedDto> {
-        let Ok(mut stmt) = self
+    /// Apply one pin operation. The newest sender timestamp wins; UNPIN and trimming leave a
+    /// tombstone so an older history replay cannot bring the pin back.
+    pub fn apply_pin(&self, chat_id: &str, event: &PinEvent) -> bool {
+        let chat_id = self.canonical(chat_id);
+        if event.parent.id.is_empty() || event.parent.remote_jid.is_empty() || event.event.id.is_empty() {
+            return false;
+        }
+        let now = unix_now();
+        let order_ms = pin_order_ms(event);
+        let pinned_at = if order_ms > 0 { order_ms / 1000 } else { now };
+        let expires_at = pin_expires_at(event, now);
+        let parent_key = event.parent.to_json();
+        let event_key = event.event.to_json();
+        let existing = self
             .db
-            .prepare("SELECT message_id, expires_at FROM pins WHERE chat_id = ?1 AND expires_at > ?2 ORDER BY pinned_at DESC LIMIT 4")
-        else {
+            .query_row(
+                "SELECT event_id, sender_timestamp_ms, server_timestamp_ms, event_key, pin_type, duration_seconds
+                 FROM pins WHERE chat_id = ?1 AND message_id = ?2",
+                params![chat_id.as_str(), event.parent.id.as_str()],
+                |r| Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                )),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        if let Some((previous_id, sender, server, previous_key, pin_type, duration)) = existing {
+            // The operation id is stable even when its echo arrives under the other LID/PN form.
+            if previous_id.as_str() == event.event.id.as_str() {
+                // A send result has no server envelope time. An echo may fill or advance that
+                // metadata, but it is still the same operation and must not emit another change.
+                if event.server_timestamp_ms > 0 && (server <= 0 || event.server_timestamp_ms > server) {
+                    let order_ms = pin_timestamp_ms(sender, event.server_timestamp_ms);
+                    let pinned_at = if order_ms > 0 { order_ms / 1000 } else { now };
+                    let expires_at = pin_expiry(
+                        pin_type == 1,
+                        duration.and_then(|seconds| u32::try_from(seconds).ok()),
+                        sender,
+                        event.server_timestamp_ms,
+                        now,
+                    );
+                    let updated = self
+                        .db
+                        .execute(
+                            "UPDATE pins SET server_timestamp_ms = ?3, pinned_at = ?4, expires_at = ?5
+                             WHERE chat_id = ?1 AND message_id = ?2",
+                            params![
+                                chat_id.as_str(),
+                                event.parent.id.as_str(),
+                                event.server_timestamp_ms,
+                                pinned_at,
+                                expires_at
+                            ],
+                        )
+                        .unwrap_or(0)
+                        > 0;
+                    if updated {
+                        let _ = self.trim_pins(&chat_id);
+                    }
+                }
+                return false;
+            }
+            let previous_order = pin_timestamp_ms(sender, server);
+            if previous_order > order_ms || (previous_order == order_ms && previous_key.as_str() >= event_key.as_str()) {
+                return false;
+            }
+        }
+        let changed = self
+            .db
+            .execute(
+                "INSERT OR REPLACE INTO pins(
+                    chat_id, message_id, event_id, parent_key, event_key, pin_type, pinned_at, expires_at,
+                    duration_seconds, sender_timestamp_ms, server_timestamp_ms)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    chat_id.as_str(), event.parent.id.as_str(), event.event.id.as_str(), parent_key, event_key,
+                    if event.pinned { 1 } else { 2 }, pinned_at, expires_at, event.duration.map(i64::from),
+                    event.sender_timestamp_ms, event.server_timestamp_ms
+                ],
+            )
+            .unwrap_or(0)
+            > 0;
+        let trimmed = self.trim_pins(&chat_id);
+        changed || trimmed
+    }
+
+    /// WhatsApp keeps four active pins. The displaced row remains as an UNPIN tombstone.
+    fn trim_pins(&self, chat_id: &str) -> bool {
+        self.db
+            .execute(
+                "UPDATE pins SET pin_type = 2 WHERE chat_id = ?1 AND pin_type = 1 AND message_id NOT IN(
+                    SELECT message_id FROM pins WHERE chat_id = ?1 AND pin_type = 1
+                    ORDER BY pinned_at DESC, (CASE WHEN sender_timestamp_ms > 0 THEN sender_timestamp_ms ELSE server_timestamp_ms END) DESC, event_id DESC LIMIT 4)",
+                [chat_id],
+            )
+            .unwrap_or(0)
+            > 0
+    }
+
+    /// Find the parent through the chat's LID/PN aliases and verify the rest of its full key.
+    fn message_for_pin(&self, chat_id: &str, parent: &PinKey) -> Option<StoredMessage> {
+        let canonical = self.canonical(chat_id);
+        if parent.remote_jid.is_empty() || self.canonical(&parent.remote_jid) != canonical {
+            return None;
+        }
+        let mut addresses = vec![canonical.clone()];
+        addresses.extend(self.chat_jids(&canonical));
+        addresses.push(parent.remote_jid.clone());
+        addresses.push(self.canonical(&parent.remote_jid));
+        let mut seen = HashSet::new();
+        for address in addresses {
+            if !seen.insert(address.clone()) {
+                continue;
+            }
+            let Some(message) = self.message(&address, &parent.id) else { continue };
+            if message.from_me != parent.from_me {
+                continue;
+            }
+            if canonical.ends_with("@g.us") && !message.from_me {
+                if parent.participant.is_empty() {
+                    continue;
+                }
+                let sender = self.canonical(&message.sender);
+                let participant = self.canonical(&parent.participant);
+                if sender != participant && bare_jid(&message.sender) != bare_jid(&parent.participant) {
+                    continue;
+                }
+            }
+            return Some(message);
+        }
+        None
+    }
+
+    /// A chat's resolved pins, newest first. An event whose parent has not arrived remains an
+    /// orphan in the table and becomes visible when that parent is inserted; it is not rendered
+    /// as a misleading generic message in the meantime.
+    pub fn pins(&self, chat_id: &str) -> Vec<PinnedDto> {
+        let chat_id = self.canonical(chat_id);
+        let Ok(mut stmt) = self.db.prepare(
+            "SELECT message_id, parent_key, expires_at FROM pins
+             WHERE chat_id = ?1 AND pin_type = 1 AND (expires_at = 0 OR expires_at > ?2)
+             ORDER BY pinned_at DESC, (CASE WHEN sender_timestamp_ms > 0 THEN sender_timestamp_ms ELSE server_timestamp_ms END) DESC, event_id DESC",
+        ) else {
             return Vec::new();
         };
-        let rows: Vec<(String, i64)> =
-            stmt.query_map(params![chat_id, unix_now()], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.flatten().collect()).unwrap_or_default();
-        rows.into_iter()
-            .map(|(id, expires_at)| {
-                let m = self.message(chat_id, &id);
-                // A pin whose message is gone still says something, and "Message" is ours to word.
-                let preview = match m.as_ref() {
-                    Some(m) => preview(&m.kind, &plain_mentions(&self.render_mentions(&m.text)), &m.file_name),
-                    None => PreviewDto { text: "Message".into(), label: true, ..Default::default() },
-                };
-                PinnedDto { preview, ts: m.map(|m| m.ts).unwrap_or(0), id, expires_at }
-            })
-            .collect()
+        let rows: Vec<(String, String, i64)> = stmt
+            .query_map(params![chat_id.as_str(), unix_now()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for (id, key, expires_at) in rows {
+            let Some(parent) = PinKey::from_json(&key) else { continue };
+            let Some(message) = self.message_for_pin(&chat_id, &parent) else { continue };
+            let preview = preview(&message.kind, &plain_mentions(&self.render_mentions(&message.text)), &message.file_name);
+            out.push(PinnedDto { preview, ts: message.ts, id, expires_at });
+            if out.len() == 4 {
+                break;
+            }
+        }
+        out
     }
 
-    /// Pins that ran out are removed; returns the chats that changed.
+    /// Pins that ran out become tombstones; their event and parent keys remain available for
+    /// ordering and for a later, genuinely newer pin operation.
     pub fn expire_pins(&self, now: i64) -> Vec<String> {
         let chats: Vec<String> = self
             .db
-            .prepare("SELECT DISTINCT chat_id FROM pins WHERE expires_at <= ?1")
+            .prepare("SELECT DISTINCT chat_id FROM pins WHERE pin_type = 1 AND expires_at > 0 AND expires_at <= ?1")
             .and_then(|mut s| s.query_map([now], |r| r.get(0)).map(|r| r.flatten().collect()))
             .unwrap_or_default();
         if !chats.is_empty() {
-            let _ = self.db.execute("DELETE FROM pins WHERE expires_at <= ?1", [now]);
+            let _ = self.db.execute(
+                "UPDATE pins SET pin_type = 2 WHERE pin_type = 1 AND expires_at > 0 AND expires_at <= ?1",
+                [now],
+            );
         }
         chats
     }
@@ -985,9 +1184,10 @@ impl Store {
             > 0
     }
 
-    /// "Delete for me": gone from this device.
+    /// "Delete for me": gone from this device. Its pin stays as an orphan so a later copy can
+    /// resolve it instead of losing the operation's identity.
     pub fn delete_message(&self, chat_id: &str, message_id: &str) -> bool {
-        for table in ["media", "quotes", "reactions", "extras", "polls", "poll_votes", "pins"] {
+        for table in ["media", "quotes", "reactions", "extras", "polls", "poll_votes"] {
             let _ = self.db.execute(&format!("DELETE FROM {table} WHERE chat_id = ?1 AND message_id = ?2"), [chat_id, message_id]);
         }
         self.db.execute("DELETE FROM messages WHERE chat_id = ?1 AND id = ?2", [chat_id, message_id]).unwrap_or(0) > 0
@@ -1759,7 +1959,7 @@ impl Store {
     /// Forget everything (after logging out).
     pub fn clear(&self) {
         let _ = self.db.execute_batch(
-            "DELETE FROM messages; DELETE FROM chats; DELETE FROM names; DELETE FROM aliases; DELETE FROM avatars; DELETE FROM media; DELETE FROM quotes; DELETE FROM reactions; DELETE FROM numbers; DELETE FROM extras; DELETE FROM polls; DELETE FROM poll_votes; DELETE FROM status_seen; DELETE FROM channels;",
+            "DELETE FROM messages; DELETE FROM chats; DELETE FROM names; DELETE FROM aliases; DELETE FROM avatars; DELETE FROM media; DELETE FROM quotes; DELETE FROM reactions; DELETE FROM numbers; DELETE FROM extras; DELETE FROM polls; DELETE FROM poll_votes; DELETE FROM pins; DELETE FROM status_seen; DELETE FROM channels;",
         );
     }
 
@@ -2946,6 +3146,48 @@ impl Store {
     }
 }
 
+fn pin_timestamp_ms(sender_timestamp_ms: i64, server_timestamp_ms: i64) -> i64 {
+    if sender_timestamp_ms > 0 { sender_timestamp_ms } else { server_timestamp_ms }
+}
+
+fn pin_order_ms(event: &PinEvent) -> i64 {
+    pin_timestamp_ms(event.sender_timestamp_ms, event.server_timestamp_ms)
+}
+
+fn pin_expires_at(event: &PinEvent, now: i64) -> i64 {
+    pin_expiry(
+        event.pinned,
+        event.duration,
+        event.sender_timestamp_ms,
+        event.server_timestamp_ms,
+        now,
+    )
+}
+
+fn pin_expiry(
+    pinned: bool,
+    duration: Option<u32>,
+    sender_timestamp_ms: i64,
+    server_timestamp_ms: i64,
+    now: i64,
+) -> i64 {
+    if !pinned {
+        return 0;
+    }
+    let duration = duration.unwrap_or(604_800);
+    if duration == 0 {
+        return 0;
+    }
+    let base_ms = if server_timestamp_ms > 0 {
+        server_timestamp_ms
+    } else if sender_timestamp_ms > 0 {
+        sender_timestamp_ms
+    } else {
+        now.saturating_mul(1000)
+    };
+    (base_ms / 1000).saturating_add(i64::from(duration))
+}
+
 /// A sticker with sound is two files, and an attachment row is one file keyed by its message: the
 /// track is filed under the message's own id plus this suffix, so asking for it is asking for an
 /// attachment like any other and neither file can take the other's place.
@@ -3103,6 +3345,29 @@ mod tests {
         ChatMeta { id, name, is_group, unread: 0, pinned: 0, archived: false, mute_end: 0 }
     }
 
+    fn apply_test_pin(
+        s: &Store,
+        chat_id: &str,
+        parent: &str,
+        event: &str,
+        pinned: bool,
+        duration: Option<u32>,
+        at_ms: i64,
+    ) -> bool {
+        let parent = PinKey::new(chat_id, false, parent, "");
+        let event = PinKey::new(chat_id, true, event, "");
+        s.apply_pin(chat_id, &PinEvent::new(parent, event, pinned, duration, at_ms, 0))
+    }
+
+    fn pin_row(s: &Store, chat_id: &str, parent: &str) -> (i64, String, i64) {
+        s.db.query_row(
+            "SELECT pin_type, event_id, expires_at FROM pins WHERE chat_id = ?1 AND message_id = ?2",
+            [chat_id, parent],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("the pin row")
+    }
+
     /// A sticker message with its attachment, as it comes in or goes out.
     fn sticker(s: &Store, chat_id: &str, id: &str, from_me: bool, ts: i64, enc: &str) {
         let mut m = message(id, "5511999990001@s.whatsapp.net", ts);
@@ -3223,8 +3488,8 @@ mod tests {
         let mut call = message("C1", chat_id, 20);
         (call.kind, call.text) = ("call".into(), "Missed voice call".into());
         s.insert_message(chat_id, &call);
-        s.add_pin(chat_id, "P1", 100, unix_now() + 3_600);
-        s.add_pin(chat_id, "C1", 200, unix_now() + 3_600);
+        apply_test_pin(&s, chat_id, "P1", "E1", true, Some(3_600), unix_now() * 1000);
+        apply_test_pin(&s, chat_id, "C1", "E2", true, Some(3_600), unix_now() * 1000 + 1000);
 
         let pins = s.pins(chat_id);
         assert_eq!(pins.len(), 2);
@@ -3238,6 +3503,328 @@ mod tests {
             (call_pin.preview.text.as_str(), call_pin.preview.kind.as_str(), call_pin.preview.label),
             ("Missed voice call", "call", false)
         );
+    }
+
+    #[test]
+    fn a_pin_waits_for_its_parent_and_then_resolves() {
+        let s = store();
+        let chat_id = "5511999990020@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        assert!(apply_test_pin(&s, chat_id, "P1", "E1", true, Some(604_800), unix_now() * 1000));
+        assert!(s.pins(chat_id).is_empty(), "an orphan is not a generic message preview");
+
+        s.insert_message(chat_id, &message("P1", chat_id, 123));
+        let pins = s.pins(chat_id);
+        assert_eq!(pins.len(), 1);
+        assert_eq!((pins[0].id.as_str(), pins[0].ts, pins[0].preview.text.as_str()), ("P1", 123, "hello"));
+    }
+
+    #[test]
+    fn an_older_pin_replay_cannot_overwrite_a_newer_unpin() {
+        let s = store();
+        let chat_id = "5511999990021@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        s.insert_message(chat_id, &message("P1", chat_id, 123));
+        let now = unix_now() * 1000;
+        apply_test_pin(&s, chat_id, "P1", "E1", true, Some(604_800), now + 1000);
+        apply_test_pin(&s, chat_id, "P1", "E2", false, None, now + 2000);
+        assert!(!apply_test_pin(&s, chat_id, "P1", "E0", true, Some(604_800), now + 500));
+        assert_eq!(pin_row(&s, chat_id, "P1").1, "E2");
+        assert_eq!(pin_row(&s, chat_id, "P1").0, 2);
+        assert!(s.pins(chat_id).is_empty());
+
+        apply_test_pin(&s, chat_id, "P1", "E3", true, Some(604_800), now + 3000);
+        assert_eq!(s.pins(chat_id).len(), 1, "a genuinely newer pin can reactivate the parent");
+    }
+
+    #[test]
+    fn never_and_an_omitted_duration_are_not_the_same_expiry() {
+        let s = store();
+        let chat_id = "5511999990022@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        let now = unix_now();
+        apply_test_pin(&s, chat_id, "NEVER", "E1", true, Some(0), now * 1000);
+        apply_test_pin(&s, chat_id, "DEFAULT", "E2", true, None, now * 1000 + 1000);
+        assert_eq!(pin_row(&s, chat_id, "NEVER").2, 0);
+        assert!(pin_row(&s, chat_id, "DEFAULT").2 > now);
+    }
+
+    #[test]
+    fn expiry_leaves_a_tombstone_instead_of_deleting_the_event() {
+        let s = store();
+        let chat_id = "5511999990023@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        s.insert_message(chat_id, &message("P1", chat_id, 123));
+        let now = unix_now();
+        apply_test_pin(&s, chat_id, "P1", "E1", true, Some(1), (now - 10) * 1000);
+        assert!(s.pins(chat_id).is_empty());
+        assert!(s.expire_pins(now).contains(&chat_id.to_string()));
+        assert_eq!(pin_row(&s, chat_id, "P1").0, 2);
+        let count: i64 = s.db.query_row("SELECT COUNT(*) FROM pins WHERE chat_id = ?1", [chat_id], |r| r.get(0)).unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn a_pin_resolves_its_parent_through_a_lid_pn_alias() {
+        let s = store();
+        let lid = "100000000000020@lid";
+        let pn = "5511999990024@s.whatsapp.net";
+        s.ensure_chat(lid, false);
+        s.add_alias(pn, lid);
+        s.insert_message(lid, &message("P1", lid, 123));
+        let parent = PinKey::new(pn, false, "P1", "");
+        let event = PinKey::new(pn, true, "E1", "");
+        assert!(s.apply_pin(pn, &PinEvent::new(parent, event, true, Some(604_800), unix_now() * 1000, 0)));
+        let pins = s.pins(lid);
+        assert_eq!(pins.len(), 1);
+        assert_eq!((pins[0].id.as_str(), pins[0].ts), ("P1", 123));
+    }
+
+    #[test]
+    fn a_fifth_pin_trims_the_oldest_to_a_tombstone() {
+        let s = store();
+        let chat_id = "5511999990025@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        let now = unix_now() * 1000;
+        for i in 0..5 {
+            let parent = format!("P{i}");
+            let event = format!("E{i}");
+            s.insert_message(chat_id, &message(&parent, chat_id, i));
+            apply_test_pin(&s, chat_id, &parent, &event, true, Some(604_800), now + i * 1000);
+        }
+        assert_eq!(s.pins(chat_id).len(), 4);
+        assert!(!s.pins(chat_id).iter().any(|pin| pin.id == "P0"));
+        assert_eq!(pin_row(&s, chat_id, "P0").0, 2);
+        let count: i64 = s.db.query_row("SELECT COUNT(*) FROM pins WHERE chat_id = ?1", [chat_id], |r| r.get(0)).unwrap();
+        assert_eq!(count, 5, "the displaced event remains as a tombstone");
+    }
+
+    #[test]
+    fn a_group_pin_rejects_a_same_id_from_another_participant() {
+        let s = store();
+        let group = "120363000000000003@g.us";
+        let author = "100000000000003@lid";
+        let other = "100000000000004@lid";
+        s.ensure_chat(group, true);
+        s.insert_message(group, &message("P1", author, 123));
+        let parent = PinKey::new(group, false, "P1", other);
+        let event = PinKey::new(group, true, "E1", other);
+        assert!(s.apply_pin(group, &PinEvent::new(parent, event, true, Some(604_800), unix_now() * 1000, 0)));
+        assert!(s.pins(group).is_empty(), "the id matches but the author does not");
+    }
+
+    #[test]
+    fn the_same_operation_id_is_idempotent_across_alias_forms() {
+        let s = store();
+        let lid = "100000000000005@lid";
+        let pn = "5511999990027@s.whatsapp.net";
+        s.ensure_chat(lid, false);
+        s.add_alias(pn, lid);
+        s.insert_message(lid, &message("P1", lid, 123));
+        let at = unix_now() * 1000;
+        let first = PinEvent::new(PinKey::new(pn, false, "P1", ""), PinKey::new(pn, true, "E1", ""), true, Some(604_800), at, 0);
+        let echo = PinEvent::new(PinKey::new(lid, false, "P1", ""), PinKey::new(lid, true, "E1", ""), true, Some(604_800), at, 0);
+        assert!(s.apply_pin(pn, &first));
+        assert!(!s.apply_pin(lid, &echo));
+        let count: i64 = s.db.query_row("SELECT COUNT(*) FROM pins WHERE chat_id = ?1", [lid], |r| r.get(0)).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(s.pins(lid).len(), 1);
+    }
+
+    #[test]
+    fn server_time_orders_an_event_whose_sender_time_is_missing() {
+        let s = store();
+        let chat_id = "5511999990028@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        s.insert_message(chat_id, &message("P1", chat_id, 123));
+        let now = unix_now() * 1000;
+        let first = PinEvent::new(PinKey::new(chat_id, false, "P1", ""), PinKey::new(chat_id, true, "E1", ""), true, Some(604_800), 0, now + 1000);
+        let second = PinEvent::new(PinKey::new(chat_id, false, "P1", ""), PinKey::new(chat_id, true, "E2", ""), false, None, 0, now + 2000);
+        assert!(s.apply_pin(chat_id, &first));
+        assert!(s.apply_pin(chat_id, &second));
+        assert_eq!(pin_row(&s, chat_id, "P1").1, "E2");
+        assert!(s.pins(chat_id).is_empty());
+    }
+
+    #[test]
+    fn equal_timestamps_have_a_stable_winner_and_duplicates_are_ignored() {
+        let run = |first: &str, second: &str| -> String {
+            let s = store();
+            let chat_id = "5511999990029@s.whatsapp.net";
+            s.ensure_chat(chat_id, false);
+            let at = unix_now() * 1000;
+            apply_test_pin(&s, chat_id, "P1", first, true, Some(604_800), at);
+            apply_test_pin(&s, chat_id, "P1", second, true, Some(604_800), at);
+            assert!(!apply_test_pin(&s, chat_id, "P1", second, true, Some(604_800), at));
+            pin_row(&s, chat_id, "P1").1
+        };
+        assert_eq!(run("E1", "E2"), run("E2", "E1"));
+    }
+
+    #[test]
+    fn merging_aliases_keeps_the_newer_unpin_tombstone() {
+        let s = store();
+        let from = "5511999990030@s.whatsapp.net";
+        let into = "100000000000006@lid";
+        s.ensure_chat(from, false);
+        s.ensure_chat(into, false);
+        s.insert_message(from, &message("P1", from, 123));
+        s.insert_message(into, &message("P1", into, 123));
+        let now = unix_now() * 1000;
+        apply_test_pin(&s, from, "P1", "E1", true, Some(604_800), now + 1000);
+        apply_test_pin(&s, into, "P1", "E2", false, None, now + 2000);
+        s.add_alias(from, into);
+        assert_eq!(pin_row(&s, into, "P1").1, "E2");
+        assert_eq!(pin_row(&s, into, "P1").0, 2);
+        assert!(s.pins(into).is_empty(), "the older active row must not resurrect the pin");
+    }
+
+    #[test]
+    fn server_time_breaks_same_second_ties_for_display_and_trimming() {
+        let s = store();
+        let chat_id = "5511999990031@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        let second = unix_now();
+        for i in 0..5_i64 {
+            let parent = format!("P{i}");
+            // Reverse the ids so an id-only tie-break chooses the oldest row.
+            let event = format!("E{}", 4 - i);
+            s.insert_message(chat_id, &message(&parent, chat_id, i));
+            let parent_key = PinKey::new(chat_id, false, parent.as_str(), "");
+            let event_key = PinKey::new(chat_id, true, event.as_str(), "");
+            let at_ms = second * 1000 + 100 + i;
+            assert!(s.apply_pin(
+                chat_id,
+                &PinEvent::new(parent_key, event_key, true, Some(604_800), 0, at_ms),
+            ));
+        }
+
+        let pins = s.pins(chat_id);
+        assert_eq!(pins.len(), 4);
+        assert_eq!(pins[0].id, "P4", "the newest server timestamp leads the banner");
+        assert_eq!(pin_row(&s, chat_id, "P0").0, 2, "the oldest pin is trimmed");
+        assert_eq!(pin_row(&s, chat_id, "P4").0, 1, "the newest pin survives");
+    }
+
+    #[test]
+    fn mixed_timestamp_rows_use_operation_recency_for_display_and_trimming() {
+        let s = store();
+        let chat_id = "5511999990035@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        let second = unix_now();
+        for i in 0..5_i64 {
+            let parent = format!("P{i}");
+            let event = format!("E{i}");
+            s.insert_message(chat_id, &message(&parent, chat_id, i));
+            let (sender, server) = if i < 4 {
+                (second * 1000 + 100 + i * 100, 0)
+            } else {
+                (0, second * 1000 + 900)
+            };
+            assert!(s.apply_pin(
+                chat_id,
+                &PinEvent::new(
+                    PinKey::new(chat_id, false, parent.as_str(), ""),
+                    PinKey::new(chat_id, true, event.as_str(), ""),
+                    true,
+                    Some(604_800),
+                    sender,
+                    server,
+                ),
+            ));
+        }
+
+        let pins = s.pins(chat_id);
+        assert_eq!(pins.len(), 4);
+        assert_eq!(pins[0].id, "P4", "sender-else-server time decides recency");
+        assert_eq!(pin_row(&s, chat_id, "P0").0, 2);
+        assert_eq!(pin_row(&s, chat_id, "P4").0, 1, "the newer server-only row is not trimmed");
+    }
+
+    #[test]
+    fn an_echo_corrects_server_metadata_without_reapplying_the_operation() {
+        let s = store();
+        let chat_id = "5511999990032@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        s.insert_message(chat_id, &message("P1", chat_id, 123));
+        let sent_at = unix_now() * 1000;
+        let parent = PinKey::new(chat_id, false, "P1", "");
+        let event = PinKey::new(chat_id, true, "E1", "");
+        assert!(s.apply_pin(
+            chat_id,
+            &PinEvent::new(parent.clone(), event.clone(), true, Some(60), sent_at, 0),
+        ));
+
+        let echoed_at = sent_at + 5000;
+        assert!(!s.apply_pin(
+            chat_id,
+            &PinEvent::new(parent, event, true, Some(60), sent_at, echoed_at),
+        ));
+        let (server, expires_at): (i64, i64) = s
+            .db
+            .query_row(
+                "SELECT server_timestamp_ms, expires_at FROM pins WHERE chat_id = ?1 AND message_id = ?2",
+                params![chat_id, "P1"],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("the corrected pin row");
+        assert_eq!(server, echoed_at);
+        assert_eq!(expires_at, echoed_at / 1000 + 60);
+        assert_eq!(s.pins(chat_id).len(), 1);
+        let count: i64 = s.db.query_row("SELECT COUNT(*) FROM pins WHERE chat_id = ?1", [chat_id], |r| r.get(0)).unwrap();
+        assert_eq!(count, 1, "the echo is metadata, not a second operation");
+    }
+
+    #[test]
+    fn a_parent_without_a_chat_jid_is_not_a_resolvable_identity() {
+        let s = store();
+        let chat_id = "5511999990033@s.whatsapp.net";
+        s.ensure_chat(chat_id, false);
+        let parent = PinKey::new("", false, "P1", "");
+        let event = PinKey::new(chat_id, true, "E1", "");
+        assert!(!s.apply_pin(chat_id, &PinEvent::new(parent, event, true, Some(604_800), unix_now() * 1000, 0)));
+        let count: i64 = s.db.query_row("SELECT COUNT(*) FROM pins WHERE chat_id = ?1", [chat_id], |r| r.get(0)).unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn the_pin_schema_reset_happens_once_and_new_rows_survive_reopen() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("wafluent-pin-schema-{}-{unique}.db", std::process::id()));
+        let chat_id = "5511999990034@s.whatsapp.net";
+        {
+            let db = rusqlite::Connection::open(&path).expect("the legacy database");
+            db.execute_batch(
+                "CREATE TABLE pins(chat_id TEXT NOT NULL, message_id TEXT NOT NULL, pinned_at INTEGER NOT NULL,
+                                   expires_at INTEGER NOT NULL, PRIMARY KEY(chat_id, message_id));
+                 INSERT INTO pins VALUES('legacy-chat', 'legacy-message', 1, 2);
+                 PRAGMA user_version = 0;",
+            )
+            .expect("the legacy pin table");
+        }
+        {
+            let s = Store::open(&path).expect("the reset database");
+            let old_rows: i64 = s.db.query_row("SELECT COUNT(*) FROM pins", [], |r| r.get(0)).unwrap();
+            assert_eq!(old_rows, 0, "the old single-id rows are discarded once");
+            let version: i64 = s.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+            assert_eq!(version, 1);
+            s.ensure_chat(chat_id, false);
+            s.insert_message(chat_id, &message("P1", chat_id, 123));
+            assert!(apply_test_pin(&s, chat_id, "P1", "E1", true, Some(604_800), unix_now() * 1000));
+        }
+        {
+            let s = Store::open(&path).expect("the reopened database");
+            assert_eq!(s.pins(chat_id).len(), 1, "version 1 keeps the new pin table");
+            assert_eq!(pin_row(&s, chat_id, "P1").1, "E1");
+            let version: i64 = s.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+            assert_eq!(version, 1, "reopening must not reset the table again");
+        }
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
 
     /// The media panel and search read their rows the way a page does: the same parts, from one

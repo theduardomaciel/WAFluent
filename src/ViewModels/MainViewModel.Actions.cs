@@ -450,15 +450,16 @@ public sealed partial class MainViewModel
     }
 
     /// <summary>
-    /// Pin for <paramref name="seconds"/> (24 hours, 7 days or 30 days), or unpin. Shown at once;
-    /// a chat keeps four pins, so a fifth replaces the oldest, like WhatsApp.
+    /// Pin for <paramref name="seconds"/> (24 hours, 7 days, 30 days or 0 for Never), or unpin.
+    /// Shown at once; a chat keeps four pins, so a fifth replaces the oldest, like WhatsApp.
     /// </summary>
     public void PinMessage(Message m, bool pin, int seconds = 604_800)
     {
         if (_selectedChat is not { } chat) return;
         var others = chat.Pins.Where(p => p.Id != m.Id);
+        var expires = seconds == 0 ? 0 : DateTimeOffset.Now.ToUnixTimeSeconds() + seconds;
         chat.Pins = pin
-            ? [new PinnedDto(m.Id, Format.PreviewOf(m), m.UnixTs, DateTimeOffset.Now.ToUnixTimeSeconds() + seconds), .. others.Take(3)]
+            ? [new PinnedDto(m.Id, Format.PreviewOf(m), m.UnixTs, expires), .. others.Take(3)]
             : [.. others];
         if (pin) chat.PinIndex = 0;
         if (_core is not null && chat.Id.Length > 0) _core.PinMessage(chat.Id, m.Id, pin, seconds);

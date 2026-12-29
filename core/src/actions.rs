@@ -450,31 +450,53 @@ pub async fn forward(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_i
     }
 }
 
-/// Pin for 24 hours, 7 days or 30 days (like the phone), or unpin; synced to everyone.
+/// Pin for 24 hours, 7 days, 30 days or Never (zero), or unpin; synced to everyone.
 pub async fn pin_message(ctx: &Ctx, client: &Arc<Client>, chat_id: String, message_id: String, pin: bool, duration: Option<u32>) {
     use whatsapp_rust::send::PinDuration;
-    let Some((jid, m)) = lookup(ctx, &chat_id, &message_id) else { return };
+    let Some((jid, m)) = lookup(ctx, &chat_id, &message_id) else {
+        send_chat(ctx, &chat_id);
+        return;
+    };
     let who = participant(&chat_id, &m);
-    let Some(target) = msg_ref(&jid, &message_id, who.as_ref(), m.from_me) else { return };
+    let Some(target) = msg_ref(&jid, &message_id, who.as_ref(), m.from_me) else {
+        send_chat(ctx, &chat_id);
+        return;
+    };
     let (length, secs) = match duration {
-        Some(86_400) => (PinDuration::Hours24, 86_400),
-        Some(2_592_000) => (PinDuration::Days30, 2_592_000),
-        _ => (PinDuration::Days7, 604_800),
+        Some(86_400) => (PinDuration::Hours24, Some(86_400)),
+        Some(2_592_000) => (PinDuration::Days30, Some(2_592_000)),
+        Some(0) => (PinDuration::Always, Some(0)),
+        _ => (PinDuration::Days7, Some(604_800)),
     };
     let result = if pin { client.pin_message(&target, length).await } else { client.unpin_message(&target).await };
     match result {
-        Ok(_) => {
-            {
-                let db = ctx.db();
-                let now = store::unix_now();
-                if pin { db.add_pin(&chat_id, &message_id, now, now + secs) } else { db.remove_pin(&chat_id, &message_id) }
-            }
-            if pin {
+        Ok(result) => {
+            let body = result.message.pin_in_chat_message.as_option();
+            let parent = body
+                .and_then(|pin| pin.key.as_option())
+                .map(extract::PinKey::from_wa)
+                .unwrap_or_else(|| extract::PinKey::from_wa(&target.to_raw_key()));
+            let event_key = extract::PinKey::new(
+                result.to.to_non_ad_string(),
+                true,
+                result.message_id.to_string(),
+                if is_group(&chat_id) {
+                    own_jid(client.as_ref(), &jid).map(|jid| jid.to_non_ad_string()).unwrap_or_default()
+                } else {
+                    String::new()
+                },
+            );
+            let at_ms = body.and_then(|pin| pin.sender_timestamp_ms).unwrap_or_else(|| store::unix_now() * 1000);
+            // A send result has no server envelope timestamp. Leave it unset so the real echo can
+            // supply it; the local clock must not become an authoritative server time.
+            let event = extract::PinEvent::new(parent, event_key, pin, if pin { secs } else { None }, at_ms, 0);
+            let changed = ctx.db().apply_pin(&chat_id, &event);
+            if pin && changed {
                 crate::add_notice(
                     ctx,
                     &chat_id,
                     extract::notice("notice.pinned", json!({ "who": extract::SELF })),
-                    store::unix_now(),
+                    if at_ms > 0 { at_ms / 1000 } else { store::unix_now() },
                 );
             }
             send_chat(ctx, &chat_id);
@@ -482,6 +504,7 @@ pub async fn pin_message(ctx: &Ctx, client: &Arc<Client>, chat_id: String, messa
         Err(e) => {
             warn!("pin in {chat_id} failed: {e}");
             notice(ctx, false, "toast.couldNotPinMessage", &[("action", if pin { "message.pin" } else { "message.unpin" })]);
+            send_chat(ctx, &chat_id);
         }
     }
 }
