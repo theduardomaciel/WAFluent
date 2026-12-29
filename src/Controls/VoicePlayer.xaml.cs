@@ -103,6 +103,8 @@ public sealed partial class VoicePlayer : UserControl
     /// is measured on. Left at a fixed 3 px they stopped short of it — the row was laid out
     /// narrower than the space it was given — so the dot ran off the end of the waveform as the
     /// note neared its close, and sat ahead of the bars changing colour all the way through.
+    /// Because the width is whatever is left over, how thin the bars read is set by the gap
+    /// between them, not by a width of their own.
     /// </summary>
     private void SizeBars()
     {
