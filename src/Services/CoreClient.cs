@@ -435,7 +435,13 @@ public sealed class CoreClient : IDisposable
         while (await stdout.ReadLineAsync() is { } line)
         {
             try { Dispatch(line); }
-            catch (Exception e) { Debug.WriteLine($"wafluent-core: bad event {line}: {e.Message}"); }
+            catch (Exception e)
+            {
+                // An event the app can't read is a chat that never fills: it is written down, with
+                // the line's first characters, because nothing else would ever say why.
+                Helpers.AppLog.Write($"core event the app couldn't read ({line.Length} chars, {line[..Math.Min(120, line.Length)]}): {e.Message}", e);
+                Debug.WriteLine($"wafluent-core: bad event {line}: {e.Message}");
+            }
         }
         if (_disposed) return;
         // Logged out: the core ends itself (its WhatsApp client can't link again). The old session goes,

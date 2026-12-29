@@ -452,6 +452,9 @@ public sealed partial class MainViewModel : Observable
 
     public bool HasSelection => _selectedChat is not null;
 
+    /// <summary>Chat ids a page has arrived for that the list didn't know (the log says so once).</summary>
+    private readonly HashSet<string> _unknownChatPages = [];
+
     private Chat? _infoPerson;
 
     /// <summary>
@@ -627,7 +630,14 @@ public sealed partial class MainViewModel : Observable
 
     private void OnMessages(string chatId, IReadOnlyList<MessageDto> messages)
     {
-        if (!_byId.TryGetValue(chatId, out var chat)) return;
+        if (!_byId.TryGetValue(chatId, out var chat))
+        {
+            // A page that names a chat the list doesn't have is a page nobody sees: said once per
+            // chat, so a chat id that never matches can't fill the log.
+            if (_unknownChatPages.Add(chatId))
+                Helpers.AppLog.Write($"a page of {messages.Count} messages for {chatId}, which isn't in the list");
+            return;
+        }
         chat.Messages.ReplaceAll(WithDays(messages.Select(dto => Format.ToMessage(dto, chat.IsGroup))));
         chat.MessagesLoaded = true;
         if (chat == _selectedChat) PlaceUnreadDivider(chat);
