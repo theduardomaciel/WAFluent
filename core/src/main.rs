@@ -358,7 +358,7 @@ async fn run(dir: PathBuf) {
                     if let Some(vote) = extract::poll_vote(&m.message) {
                         poll_vote(&ctx, &m.client, &m.info, vote).await;
                     } else {
-                        on_message(&ctx, &m.message, &m.info);
+                        on_message(&ctx, &m.client, &m.message, &m.info);
                         let chat_id = m.info.source.chat.to_non_ad_string();
                         // Settings › Download attachments: its file is saved now, when its kind says so.
                         auto_download(&ctx, &chat_id, &m.info.id);
@@ -1161,7 +1161,7 @@ async fn send_text(
 }
 
 /// Delete-for-everyone, edits and pins arriving as messages.
-fn apply_control(ctx: &Ctx, chat_id: &str, control: extract::Control, who: &str) {
+fn apply_control(ctx: &Ctx, client: &Arc<Client>, chat_id: &str, control: extract::Control, who: &str) {
     match control {
         extract::Control::Revoke(id) => {
             if ctx.db().set_deleted(chat_id, &id) {
@@ -1187,6 +1187,10 @@ fn apply_control(ctx: &Ctx, chat_id: &str, control: extract::Control, who: &str)
                 );
             }
             send_chat(ctx, chat_id);
+            if pinned {
+                // A pin can name a message this PC never received: it fills in from the phone.
+                fetch_missing_pins(ctx, client, chat_id);
+            }
         }
     }
 }
@@ -2041,7 +2045,7 @@ fn is_hidden_chat(jid: &str) -> bool {
     jid.ends_with("@broadcast") || jid.ends_with("@newsletter")
 }
 
-fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
+fn on_message(ctx: &Ctx, client: &Arc<Client>, message: &wa::Message, info: &MessageInfo) {
     let source = &info.source;
     let raw_chat = source.chat.to_non_ad_string();
     if channels::is_channel(&raw_chat) {
@@ -2064,7 +2068,7 @@ fn on_message(ctx: &Ctx, message: &wa::Message, info: &MessageInfo) {
     if let Some(control) = extract::control(message) {
         let chat_id = ctx.db().canonical(&raw_chat);
         let who = if source.is_from_me { "You".to_string() } else { ctx.db().person_label(&source.sender.to_non_ad_string(), &info.push_name) };
-        apply_control(ctx, &chat_id, control, &who);
+        apply_control(ctx, client, &chat_id, control, &who);
         return;
     }
     if let Some((target, emoji)) = extract::reaction(message) {
