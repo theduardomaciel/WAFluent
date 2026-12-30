@@ -1830,7 +1830,7 @@
                             <!-- About (MainWindow.Updates.cs): the version this copy is, what the fork has
                                  published since, and the update itself. What a check finds fills these in:
                                  the button that installs, the notes, and the dot on Settings. -->
-                            <toolkit:SettingsExpander Header="WAFluent" Description="{x:Bind helpers:Loc.T('settings.about.tagline')}">
+                            <toolkit:SettingsExpander x:Name="AboutExpander" Header="WAFluent" Description="{x:Bind helpers:Loc.T('settings.about.tagline')}">
                                 <toolkit:SettingsExpander.Resources>
                                     <!-- This header keeps the toolkit's default wrap thresholds, so its version
                                          text sits below the name in the narrow pane as before; the panel's zero

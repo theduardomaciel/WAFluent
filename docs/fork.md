@@ -80,6 +80,11 @@ Two things follow from that, both of them deliberate:
 The app asks once by itself at most every six hours (the time is kept in `ui.json`, as
 `UpdatesCheckedAt`) and puts a dot on Settings when something is waiting. The button always asks.
 
+`WAFLUENT_SELFTEST=update` tries the flow without a real release: a fabricated one (one patch
+above this copy, no installer attached) fills Settings › About — the install button, the dot on
+the rail, the status line — and the notes dialog opens once. Nothing is downloaded and nothing
+runs; the automatic check stands down for the run, and the manual button still asks GitHub.
+
 ## Sending changes back
 
 Changes worth having upstream go as pull requests against the parent repository:

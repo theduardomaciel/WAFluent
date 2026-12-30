@@ -38,6 +38,50 @@ public sealed partial class MainWindow
             timer.Tick += async (_, _) => await CheckForUpdatesAsync(manual: false);
             timer.Start();
         };
+        SetupUpdateSelfTest();
+    }
+
+    /// <summary>
+    /// WAFLUENT_SELFTEST=update: the update flow on a fabricated release, so it can be tried
+    /// without waiting for a real one. Settings › About shows what a waiting update looks like —
+    /// the install button, the dot on the Settings rail, the status line, the release-notes
+    /// card — with the About expander opened and scrolled into view, and the notes dialog opens
+    /// once on its own; the buttons keep working afterwards. The release carries no installer,
+    /// so the dialog only reads: nothing is downloaded and nothing runs. The automatic check
+    /// stands down for the run (its timestamp is touched now, in memory only, before the window
+    /// loads), so the fabricated state is what the page shows; the manual button still asks
+    /// GitHub for real and replaces it with the real answer.
+    /// </summary>
+    private void SetupUpdateSelfTest()
+    {
+        if (Environment.GetEnvironmentVariable("WAFLUENT_SELFTEST") != "update") return;
+        _ui.UpdatesCheckedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        // One patch above this copy: the state a real check would find when one is waiting.
+        var version = new Version(Updater.CurrentVersion.Major, Updater.CurrentVersion.Minor, Math.Max(0, Updater.CurrentVersion.Build) + 1);
+        var release = new Release
+        {
+            Tag = $"v{version}",
+            Version = version,
+            Title = $"WAFluent {version.ToString(3)} (self-test)",
+            Notes = "A fabricated release, made up for trying the update flow.\n\n"
+                + "- A sample change\n- Another sample change, with **bold** text\n\n"
+                + "No installer is attached, so the dialog only reads: nothing is downloaded and nothing runs.",
+            PublishedAt = DateTimeOffset.UtcNow,
+        };
+        Root.Loaded += async (_, _) =>
+        {
+            _update = new UpdateCheck { Newer = new[] { release }, Latest = release };
+            ApplyUpdate(_update);
+            await Task.Delay(2000);
+            // The Settings page, and within it the About expander, opened and brought into view.
+            Nav.SelectedItem = Nav.MenuItems.Concat(Nav.FooterMenuItems).OfType<NavigationViewItem>()
+                .First(item => item.Tag as string == "Settings");
+            await Task.Delay(1200);
+            AboutExpander.IsExpanded = true;
+            AboutExpander.StartBringIntoView();
+            await Task.Delay(1500);
+            await ShowNotesAsync(new[] { release }, install: true);
+        };
     }
 
     /// <summary>
