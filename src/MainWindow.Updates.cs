@@ -50,7 +50,7 @@ public sealed partial class MainWindow
         var newest = check is { Newer.Count: > 0 } ? check.Newer[0] : null;
         InstallUpdateButton.Visibility = Helpers.Ui.Visible(newest is not null);
         if (newest is not null) InstallUpdateButton.Content = Helpers.Loc.T("settings.about.update", newest.VersionText);
-        ReleaseNotesLink.Visibility = Helpers.Ui.Visible(check?.Latest is not null);
+        ReleaseNotesCard.Visibility = Helpers.Ui.Visible(check?.Latest is not null);
         // A dot on Settings, where the version lives: an update waiting is worth noticing without
         // opening the panel to find out.
         SettingsNavItem.InfoBadge = newest is null ? null : new InfoBadge();
@@ -111,6 +111,20 @@ public sealed partial class MainWindow
             : _update?.Latest is { } latest ? [latest] : [];
         if (releases.Length == 0) return;
         await ShowNotesAsync(releases, install: _update?.UpdateAvailable == true);
+    }
+
+    /// <summary>Settings › About › Source code: the fork's repository on GitHub (Services/Updater.cs).</summary>
+    private async void SourceCode_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await Windows.System.Launcher.LaunchUriAsync(new Uri(Updater.SourcePage));
+        }
+        catch (Exception ex)
+        {
+            Helpers.AppLog.Write("opening the source code page failed", ex);
+            ShowToast(false, Helpers.Loc.T("text.couldntOpenLink", ex.Message));
+        }
     }
 
     /// <summary>

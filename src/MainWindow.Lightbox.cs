@@ -737,8 +737,11 @@ public sealed partial class MainWindow
 
     private void FollowMotionSetting()
     {
-        SmoothZoomSwitch.IsEnabled = MotionAllowed();
-        SmoothZoomSwitch.IsOn = _ui.SmoothZoom && SmoothZoomSwitch.IsEnabled;
+        var allowed = MotionAllowed();
+        SmoothZoomSwitch.IsEnabled = allowed;
+        SmoothZoomSwitch.IsOn = _ui.SmoothZoom && allowed;
+        // The reason the switch is out of reach is said on its card, only while it is.
+        SmoothZoomHint.Visibility = Helpers.Ui.Collapsed(allowed);
         ApplyZoomMotion();
     }
 

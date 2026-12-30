@@ -202,6 +202,23 @@ public sealed partial class MainWindow
         Helpers.AppColors.Apply(_ui.UseSystemAccent);
     }
 
+    /// <summary>
+    /// Settings › Customization › Theme: Windows' own color settings, where the default app mode
+    /// the "use system setting" choice follows is changed (ms-settings:colors).
+    /// </summary>
+    private async void WindowsColorSettings_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:colors"));
+        }
+        catch (Exception ex)
+        {
+            Helpers.AppLog.Write("opening Windows color settings failed", ex);
+            ShowToast(false, Helpers.Loc.T("text.couldntOpenLink", ex.Message));
+        }
+    }
+
     /// <summary>Settings › Customization › Coloured names: a sender's name in their own colour, or the app's.</summary>
     private void ColouredNames_Toggled(object sender, RoutedEventArgs e)
     {

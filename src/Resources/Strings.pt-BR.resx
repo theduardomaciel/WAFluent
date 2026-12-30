@@ -76,14 +76,23 @@
   <data name="settings.about.releaseNotes" xml:space="preserve">
     <value>Notas da versão</value>
   </data>
+  <data name="settings.about.sourceCode" xml:space="preserve">
+    <value>Código-fonte</value>
+  </data>
+  <data name="settings.about.tagline" xml:space="preserve">
+    <value>Um cliente nativo do WhatsApp para Windows.</value>
+  </data>
   <data name="settings.about.update" xml:space="preserve">
     <value>Atualizar para {0}</value>
+  </data>
+  <data name="settings.about.updates" xml:space="preserve">
+    <value>Atualizações</value>
   </data>
   <data name="settings.about.upToDate" xml:space="preserve">
     <value>O WAFluent está atualizado.</value>
   </data>
   <data name="settings.about.version" xml:space="preserve">
-    <value>WAFluent {0}</value>
+    <value>Versão {0}</value>
   </data>
   <data name="settings.accent" xml:space="preserve">
     <value>Usar a cor de destaque do Windows</value>
@@ -99,6 +108,9 @@
   </data>
   <data name="settings.downloads.always" xml:space="preserve">
     <value>Assim que chegarem</value>
+  </data>
+  <data name="settings.downloads.description" xml:space="preserve">
+    <value>Escolha quando cada tipo de anexo é salvo neste PC.</value>
   </data>
   <data name="settings.downloads.documents" xml:space="preserve">
     <value>Documentos</value>
@@ -149,7 +161,7 @@
     <value>Ativado</value>
   </data>
   <data name="settings.playback" xml:space="preserve">
-    <value>Mensagens de voz</value>
+    <value>Reprodução de mensagens de voz</value>
   </data>
   <data name="settings.playback.install" xml:space="preserve">
     <value>Obter o Web Media Extensions</value>
@@ -184,6 +196,9 @@
   <data name="settings.smoothZoom" xml:space="preserve">
     <value>Zoom suave</value>
   </data>
+  <data name="settings.smoothZoom.windowsMotion" xml:space="preserve">
+    <value>O Windows está com as animações desativadas, então o zoom é sempre instantâneo.</value>
+  </data>
   <data name="settings.theme" xml:space="preserve">
     <value>Tema</value>
   </data>
@@ -194,7 +209,10 @@
     <value>Claro</value>
   </data>
   <data name="settings.theme.system" xml:space="preserve">
-    <value>Sistema (padrão)</value>
+    <value>Usar configuração do sistema</value>
+  </data>
+  <data name="settings.theme.windowsColorSettings" xml:space="preserve">
+    <value>Configurações de cores do Windows</value>
   </data>
   <data name="settings.use24Hour" xml:space="preserve">
     <value>Usar horário de 24 horas</value>
@@ -498,6 +516,9 @@
   </data>
   <data name="text.couldntLoadThisSticker" xml:space="preserve">
     <value>Não foi possível carregar esta figurinha</value>
+  </data>
+  <data name="text.couldntOpenLink" xml:space="preserve">
+    <value>Não foi possível abrir o link: {0}</value>
   </data>
   <data name="text.couldntOpenTheStore" xml:space="preserve">
     <value>Não foi possível abrir a Microsoft Store</value>

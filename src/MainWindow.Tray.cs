@@ -19,7 +19,8 @@ public sealed partial class MainWindow
 {
     // ───────────── Theme ─────────────
 
-    private static readonly string[] Themes = ["System", "Light", "Dark"];
+    // The order the settings card shows them: Light, Dark, Use system setting (the Windows guidelines' order).
+    private static readonly string[] Themes = ["Light", "Dark", "System"];
 
     /// <summary>`--theme light|dark` on the command line wins over the setting.</summary>
     private bool _themeFromArgs;
@@ -28,9 +29,9 @@ public sealed partial class MainWindow
     {
         ThemeBox.ItemsSource = new[]
         {
-            Helpers.Loc.T("settings.theme.system"),
             Helpers.Loc.T("settings.theme.light"),
             Helpers.Loc.T("settings.theme.dark"),
+            Helpers.Loc.T("settings.theme.system"),
         };
         ThemeBox.SelectedIndex = Math.Max(0, Array.IndexOf(Themes, _ui.Theme));
         ThemeBox.SelectionChanged += (_, _) =>
@@ -142,7 +143,7 @@ public sealed partial class MainWindow
 
         var theme = new MenuFlyoutSubItem { Text = Helpers.Loc.T("settings.theme"), Icon = new FontIcon { Glyph = "\uE790" } };
         _trayThemeItems.Clear();
-        foreach (var (key, text) in new[] { ("System", "System"), ("Light", "Light"), ("Dark", "Dark") })
+        foreach (var (key, text) in new[] { ("Light", "Light"), ("Dark", "Dark"), ("System", "System") })
         {
             var option = new RadioMenuFlyoutItem { Text = text, GroupName = "tray-theme", Tag = key, IsChecked = _ui.Theme == key };
             option.Click += (_, _) => ThemeBox.SelectedIndex = Array.IndexOf(Themes, key);   // the dropdown saves and applies

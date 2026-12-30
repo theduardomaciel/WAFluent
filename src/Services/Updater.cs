@@ -75,6 +75,9 @@ public static class Updater
 
     public static string ReleasesPage => $"https://github.com/{Repository}/releases";
 
+    /// <summary>The fork's repository page (Settings › About › Source code).</summary>
+    public static string SourcePage => $"https://github.com/{Repository}";
+
     private static string Api => $"https://api.github.com/repos/{Repository}/releases?per_page=30";
 
     /// <summary>The version this copy reports: the one it was built with (-p:Version=0.2.0 in a release).</summary>

@@ -77,14 +77,23 @@
   <data name="settings.about.releaseNotes" xml:space="preserve">
     <value>Release notes</value>
   </data>
+  <data name="settings.about.sourceCode" xml:space="preserve">
+    <value>Source code</value>
+  </data>
+  <data name="settings.about.tagline" xml:space="preserve">
+    <value>A native WhatsApp client for Windows.</value>
+  </data>
   <data name="settings.about.update" xml:space="preserve">
     <value>Update to {0}</value>
+  </data>
+  <data name="settings.about.updates" xml:space="preserve">
+    <value>Updates</value>
   </data>
   <data name="settings.about.upToDate" xml:space="preserve">
     <value>WAFluent is up to date.</value>
   </data>
   <data name="settings.about.version" xml:space="preserve">
-    <value>WAFluent {0}</value>
+    <value>Version {0}</value>
   </data>
   <data name="settings.accent" xml:space="preserve">
     <value>Use Windows accent colour</value>
@@ -100,6 +109,9 @@
   </data>
   <data name="settings.downloads.always" xml:space="preserve">
     <value>As they arrive</value>
+  </data>
+  <data name="settings.downloads.description" xml:space="preserve">
+    <value>Choose when each kind of attachment is saved to this PC.</value>
   </data>
   <data name="settings.downloads.documents" xml:space="preserve">
     <value>Documents</value>
@@ -150,7 +162,7 @@
     <value>On</value>
   </data>
   <data name="settings.playback" xml:space="preserve">
-    <value>Voice messages</value>
+    <value>Voice message playback</value>
   </data>
   <data name="settings.playback.install" xml:space="preserve">
     <value>Get Web Media Extensions</value>
@@ -185,6 +197,9 @@
   <data name="settings.smoothZoom" xml:space="preserve">
     <value>Smooth zoom</value>
   </data>
+  <data name="settings.smoothZoom.windowsMotion" xml:space="preserve">
+    <value>Windows has animations turned off, so zoom is always instant.</value>
+  </data>
   <data name="settings.theme" xml:space="preserve">
     <value>Theme</value>
   </data>
@@ -195,7 +210,10 @@
     <value>Light</value>
   </data>
   <data name="settings.theme.system" xml:space="preserve">
-    <value>System (default)</value>
+    <value>Use system setting</value>
+  </data>
+  <data name="settings.theme.windowsColorSettings" xml:space="preserve">
+    <value>Windows color settings</value>
   </data>
   <data name="settings.use24Hour" xml:space="preserve">
     <value>Use 24-hour time</value>
@@ -499,6 +517,9 @@
   </data>
   <data name="text.couldntLoadThisSticker" xml:space="preserve">
     <value>Couldn't load this sticker</value>
+  </data>
+  <data name="text.couldntOpenLink" xml:space="preserve">
+    <value>Couldn't open the link: {0}</value>
   </data>
   <data name="text.couldntOpenTheStore" xml:space="preserve">
     <value>Couldn't open the Microsoft Store</value>
