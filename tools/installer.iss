@@ -76,4 +76,4 @@ Filename: "{app}\WAFluent.exe"; Flags: nowait; Check: RelaunchAfterUpdate
 function RelaunchAfterUpdate: Boolean;
 begin
   Result := WizardSilent;
-end.
+end;
