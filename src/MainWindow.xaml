@@ -1548,15 +1548,34 @@
                     <ScrollViewer x:Name="SettingsPanel" Grid.Row="1" Grid.RowSpan="3" Visibility="Collapsed" Padding="16,4,16,0">
                         <StackPanel Spacing="4" Margin="0,0,0,16">
                             <StackPanel.Resources>
-                                <!-- A section header: BodyStrong with room above it, as the gallery settings pages do. -->
-                                <Style x:Key="SettingsSectionHeaderStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
-                                    <Setter Property="Margin" Value="1,30,0,6" />
-                                </Style>
-                                <!-- One-row cards: the toolkit wraps a card's content under its header below
-                                     these widths, which staircases and clips in this pane. Zero disables both
-                                     wrap triggers (MaxWidth is exclusive, so nothing ever qualifies). -->
-                                <x:Double x:Key="SettingsCardWrapThreshold">0</x:Double>
-                                <x:Double x:Key="SettingsCardWrapNoIconThreshold">0</x:Double>
+                                <ResourceDictionary>
+                                    <ResourceDictionary.ThemeDictionaries>
+                                        <!-- An expander's body paints ExpanderContentBackground, which is darker
+                                             than the cards in the dark theme, so an expanded expander read as a
+                                             light header over a dark body. Give the body the cards' own brush. -->
+                                        <ResourceDictionary x:Key="Default">
+                                            <StaticResource x:Key="ExpanderContentBackground" ResourceKey="CardBackgroundFillColorDefaultBrush" />
+                                        </ResourceDictionary>
+                                        <ResourceDictionary x:Key="Light">
+                                            <StaticResource x:Key="ExpanderContentBackground" ResourceKey="CardBackgroundFillColorDefaultBrush" />
+                                        </ResourceDictionary>
+                                        <ResourceDictionary x:Key="Dark">
+                                            <StaticResource x:Key="ExpanderContentBackground" ResourceKey="CardBackgroundFillColorDefaultBrush" />
+                                        </ResourceDictionary>
+                                        <ResourceDictionary x:Key="HighContrast">
+                                            <StaticResource x:Key="ExpanderContentBackground" ResourceKey="SystemColorButtonFaceColorBrush" />
+                                        </ResourceDictionary>
+                                    </ResourceDictionary.ThemeDictionaries>
+                                    <!-- A section header: BodyStrong with room above it, as the gallery settings pages do. -->
+                                    <Style x:Key="SettingsSectionHeaderStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+                                        <Setter Property="Margin" Value="1,30,0,6" />
+                                    </Style>
+                                    <!-- One-row cards: the toolkit wraps a card's content under its header below
+                                         these widths, which staircases and clips in this pane. Zero disables both
+                                         wrap triggers (MaxWidth is exclusive, so nothing ever qualifies). -->
+                                    <x:Double x:Key="SettingsCardWrapThreshold">0</x:Double>
+                                    <x:Double x:Key="SettingsCardWrapNoIconThreshold">0</x:Double>
+                                </ResourceDictionary>
                             </StackPanel.Resources>
 
                             <!-- ───── Customization ───── -->
@@ -1568,11 +1587,14 @@
                                     <FontIcon Glyph="&#xE790;" />
                                 </toolkit:SettingsExpander.HeaderIcon>
                                 <toolkit:SettingsExpander.ItemsHeader>
-                                    <StackPanel Padding="16,12,16,16" Spacing="8">
-                                        <ComboBox x:Name="ThemeBox" MinWidth="200" HorizontalAlignment="Left" />
-                                        <HyperlinkButton Content="{x:Bind helpers:Loc.T('settings.theme.windowsColorSettings')}"
-                                                         Padding="0" HorizontalAlignment="Left" Click="WindowsColorSettings_Click" />
-                                    </StackPanel>
+                                    <!-- The body paints the cards' own brush, so header and body read as one block. -->
+                                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="0,0,8,8">
+                                        <StackPanel Padding="16,12,16,16" Spacing="8">
+                                            <ComboBox x:Name="ThemeBox" MinWidth="200" HorizontalAlignment="Left" />
+                                            <HyperlinkButton Content="{x:Bind helpers:Loc.T('settings.theme.windowsColorSettings')}"
+                                                             Padding="0" HorizontalAlignment="Left" Click="WindowsColorSettings_Click" />
+                                        </StackPanel>
+                                    </Border>
                                 </toolkit:SettingsExpander.ItemsHeader>
                             </toolkit:SettingsExpander>
 
@@ -1581,12 +1603,14 @@
                                     <FontIcon Glyph="&#xE774;" />
                                 </toolkit:SettingsExpander.HeaderIcon>
                                 <toolkit:SettingsExpander.ItemsHeader>
-                                    <StackPanel Padding="16,12,16,16" Spacing="8">
-                                        <ComboBox x:Name="LanguageBox" MinWidth="200" HorizontalAlignment="Left" />
-                                        <!-- Shown once a language is picked: the labels on screen were made at startup. -->
-                                        <TextBlock x:Name="LanguageRestartHint" Text="{x:Bind helpers:Loc.T('settings.language.restart')}"
-                                                   Style="{StaticResource MetaTextStyle}" TextWrapping="Wrap" Visibility="Collapsed" />
-                                    </StackPanel>
+                                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="0,0,8,8">
+                                        <StackPanel Padding="16,12,16,16" Spacing="8">
+                                            <ComboBox x:Name="LanguageBox" MinWidth="200" HorizontalAlignment="Left" />
+                                            <!-- Shown once a language is picked: the labels on screen were made at startup. -->
+                                            <TextBlock x:Name="LanguageRestartHint" Text="{x:Bind helpers:Loc.T('settings.language.restart')}"
+                                                       Style="{StaticResource MetaTextStyle}" TextWrapping="Wrap" Visibility="Collapsed" />
+                                        </StackPanel>
+                                    </Border>
                                 </toolkit:SettingsExpander.ItemsHeader>
                             </toolkit:SettingsExpander>
 
@@ -1669,12 +1693,14 @@
                                     <FontIcon Glyph="&#xEB51;" />
                                 </toolkit:SettingsExpander.HeaderIcon>
                                 <toolkit:SettingsExpander.ItemsHeader>
-                                    <StackPanel Padding="16,12,16,16" Spacing="8">
-                                        <!-- Wraps to a second row instead of clipping in a narrow pane. -->
-                                        <controls:WrapPanel x:Name="QuickReactionSlots" HorizontalSpacing="6" VerticalSpacing="6" />
-                                        <HyperlinkButton Content="{x:Bind helpers:Loc.T('settings.quickReactions.reset')}" Padding="0"
-                                                         HorizontalAlignment="Left" Click="ResetQuickReactions_Click" />
-                                    </StackPanel>
+                                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="0,0,8,8">
+                                        <StackPanel Padding="16,12,16,16" Spacing="8">
+                                            <!-- Wraps to a second row instead of clipping in a narrow pane. -->
+                                            <controls:WrapPanel x:Name="QuickReactionSlots" HorizontalSpacing="6" VerticalSpacing="6" />
+                                            <HyperlinkButton Content="{x:Bind helpers:Loc.T('settings.quickReactions.reset')}" Padding="0"
+                                                             HorizontalAlignment="Left" Click="ResetQuickReactions_Click" />
+                                        </StackPanel>
+                                    </Border>
                                 </toolkit:SettingsExpander.ItemsHeader>
                             </toolkit:SettingsExpander>
 
@@ -1712,31 +1738,33 @@
                                     <FontIcon Glyph="&#xE896;" />
                                 </toolkit:SettingsExpander.HeaderIcon>
                                 <toolkit:SettingsExpander.ItemsHeader>
-                                    <StackPanel Padding="16,12,16,16" Spacing="12">
-                                        <StackPanel Spacing="4">
-                                            <TextBlock Text="{x:Bind helpers:Loc.T('settings.downloads.photos')}"
-                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            <ComboBox x:Name="DownloadPhotosBox" MinWidth="200" HorizontalAlignment="Left" SelectionChanged="Downloads_Changed" />
+                                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="0,0,8,8">
+                                        <StackPanel Padding="16,12,16,16" Spacing="12">
+                                            <StackPanel Spacing="4">
+                                                <TextBlock Text="{x:Bind helpers:Loc.T('settings.downloads.photos')}"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <ComboBox x:Name="DownloadPhotosBox" MinWidth="200" HorizontalAlignment="Left" SelectionChanged="Downloads_Changed" />
+                                            </StackPanel>
+                                            <StackPanel Spacing="4">
+                                                <TextBlock Text="{x:Bind helpers:Loc.T('settings.downloads.videos')}"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <ComboBox x:Name="DownloadVideosBox" MinWidth="200" HorizontalAlignment="Left" SelectionChanged="Downloads_Changed" />
+                                            </StackPanel>
+                                            <StackPanel Spacing="4">
+                                                <TextBlock Text="{x:Bind helpers:Loc.T('settings.downloads.voice')}"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <ComboBox x:Name="DownloadAudioBox" MinWidth="200" HorizontalAlignment="Left" SelectionChanged="Downloads_Changed" />
+                                            </StackPanel>
+                                            <StackPanel Spacing="4">
+                                                <TextBlock Text="{x:Bind helpers:Loc.T('settings.downloads.documents')}"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <ComboBox x:Name="DownloadDocumentsBox" MinWidth="200" HorizontalAlignment="Left" SelectionChanged="Downloads_Changed" />
+                                            </StackPanel>
+                                            <ToggleSwitch x:Name="PauseDownloadsSwitch" Header="{x:Bind helpers:Loc.T('settings.downloads.metered')}"
+                                                          OnContent="" OffContent="" MinWidth="0" Toggled="PauseDownloads_Toggled"
+                                                          AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.downloads.metered')}" />
                                         </StackPanel>
-                                        <StackPanel Spacing="4">
-                                            <TextBlock Text="{x:Bind helpers:Loc.T('settings.downloads.videos')}"
-                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            <ComboBox x:Name="DownloadVideosBox" MinWidth="200" HorizontalAlignment="Left" SelectionChanged="Downloads_Changed" />
-                                        </StackPanel>
-                                        <StackPanel Spacing="4">
-                                            <TextBlock Text="{x:Bind helpers:Loc.T('settings.downloads.voice')}"
-                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            <ComboBox x:Name="DownloadAudioBox" MinWidth="200" HorizontalAlignment="Left" SelectionChanged="Downloads_Changed" />
-                                        </StackPanel>
-                                        <StackPanel Spacing="4">
-                                            <TextBlock Text="{x:Bind helpers:Loc.T('settings.downloads.documents')}"
-                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            <ComboBox x:Name="DownloadDocumentsBox" MinWidth="200" HorizontalAlignment="Left" SelectionChanged="Downloads_Changed" />
-                                        </StackPanel>
-                                        <ToggleSwitch x:Name="PauseDownloadsSwitch" Header="{x:Bind helpers:Loc.T('settings.downloads.metered')}"
-                                                      OnContent="" OffContent="" MinWidth="0" Toggled="PauseDownloads_Toggled"
-                                                      AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.downloads.metered')}" />
-                                    </StackPanel>
+                                    </Border>
                                 </toolkit:SettingsExpander.ItemsHeader>
                             </toolkit:SettingsExpander>
 
@@ -1777,15 +1805,18 @@
                                 <TextBlock x:Name="UpdateVersionText" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                            IsTextSelectionEnabled="True" VerticalAlignment="Center" />
                                 <toolkit:SettingsExpander.ItemsHeader>
-                                    <StackPanel Padding="16,12,16,12" Spacing="8">
-                                        <TextBlock Text="{x:Bind helpers:Loc.T('settings.about.updates')}" FontWeight="SemiBold" />
-                                        <TextBlock x:Name="UpdateStatusText" TextWrapping="Wrap" />
-                                        <!-- Wraps to a second row rather than overflowing when both buttons show. -->
-                                        <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="8">
-                                            <Button x:Name="CheckUpdatesButton" Content="{x:Bind helpers:Loc.T('settings.about.check')}" Click="CheckUpdates_Click" />
-                                            <Button x:Name="InstallUpdateButton" Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed" Click="InstallUpdate_Click" />
-                                        </controls:WrapPanel>
-                                    </StackPanel>
+                                    <!-- Square corners: the link cards below continue the block. -->
+                                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                        <StackPanel Padding="16,12,16,12" Spacing="8">
+                                            <TextBlock Text="{x:Bind helpers:Loc.T('settings.about.updates')}" FontWeight="SemiBold" />
+                                            <TextBlock x:Name="UpdateStatusText" TextWrapping="Wrap" />
+                                            <!-- Wraps to a second row rather than overflowing when both buttons show. -->
+                                            <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="8">
+                                                <Button x:Name="CheckUpdatesButton" Content="{x:Bind helpers:Loc.T('settings.about.check')}" Click="CheckUpdates_Click" />
+                                                <Button x:Name="InstallUpdateButton" Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed" Click="InstallUpdate_Click" />
+                                            </controls:WrapPanel>
+                                        </StackPanel>
+                                    </Border>
                                 </toolkit:SettingsExpander.ItemsHeader>
                                 <toolkit:SettingsExpander.Items>
                                     <!-- Shown once a check has answered (MainWindow.Updates.cs). -->
