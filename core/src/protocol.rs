@@ -601,6 +601,9 @@ pub enum Command {
     OpenNumber { phone: String },
     /// Your recent stickers and GIFs (from every chat, newest first, each once); answered by `stickers`.
     LoadStickers,
+    /// Windows woke from suspend: the socket died silently while asleep. Drop it and reconnect
+    /// now, skipping the backoff, instead of waiting minutes for the keepalive to notice.
+    Reconnect,
     /// Star or unstar the stable sticker file hash, using the media row named by chat/message.
     SetStickerFavorite {
         chat_id: String,

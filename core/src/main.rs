@@ -340,13 +340,15 @@ fn main() {
         // client has no shape for — and it names each one with its id, which is the only report
         // that such a message arrived at all: nothing is stored for it anywhere else.
         env_logger::Env::default().default_filter_or(
-            "info,whatsapp_rust=warn,whatsapp_rust::message::receive=info,wacore=warn,whatsapp_rust::handlers::call=debug",
+            "info,whatsapp_rust=warn,whatsapp_rust::client::lifecycle=info,whatsapp_rust::message::receive=info,wacore=warn,whatsapp_rust::handlers::call=debug",
         ),
     );
-    // Recon: the library tags its app-state and contact logs with targets of their own ("Client/
-    // AppState"), and a target with a slash cannot be named in the spec string — env_logger reads
-    // it as a regex and drops the whole spec. Set here, matching is a plain prefix, and the batches
-    // say whether a collection was read to the end.
+    // Recon: the library tags some of its logs with targets of their own ("Client/AppState"), and
+    // a target with a slash cannot be named in the spec string — env_logger reads it as a regex and
+    // drops the whole spec. Set here, matching is a plain prefix, and the batches say whether a
+    // collection was read to the end. lifecycle=info (in the spec above) carries the reconnect,
+    // backoff and pause/resume lines. The keepalive target keeps the default level: its warnings
+    // (a failed ping, the watchdog forcing a reconnect) are logged, but not every routine ping.
     for module in ["Client/AppState", "Client/Contacts", "Client/AccountSync"] {
         logger.filter_module(module, log::LevelFilter::Debug);
     }
@@ -834,6 +836,12 @@ async fn on_command(ctx: &Ctx, client: &Arc<Client>, cmd: Command) {
         return;
     }
     match cmd {
+        Command::Reconnect => {
+            // The app saw Windows wake from suspend: the socket died silently and the keepalive
+            // needs minutes to notice. Tear it down and reconnect now, skipping the backoff.
+            info!("reconnect requested by the app (power resume)");
+            client.reconnect_immediately().await;
+        }
         Command::LoadChannels => channels::load(ctx, client),
         Command::SearchChannels { query } => channels::search(ctx, client, query),
         Command::ChannelAction { chat_id, action } => channels::action(ctx, client, chat_id, action),

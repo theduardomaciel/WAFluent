@@ -123,6 +123,9 @@ public sealed partial class MainWindow : Window
             AnimatedWebp.SetAwake(_windowActive && !_hiddenToTray);
             if (_windowActive && ViewModel.SelectedChat is { } open) Notifications.Clear(open.Id);
         };
+        // Windows waking from suspend: the socket died silently while asleep, and the core's
+        // keepalive needs minutes to notice. Ask for an immediate reconnect instead.
+        Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
         SetupNotifications();
         SetupCalls();
         SetupStatus();
@@ -1292,6 +1295,19 @@ public sealed partial class MainWindow : Window
                 try { _core.Start(); SendDownloads(); }
                 catch (Exception e) { ViewModel.ReportError(Helpers.Loc.T("text.couldntStartTheWhatsappConnection", e.Message)); }
         }
+    }
+
+    /// <summary>Windows woke from suspend: the socket died silently while asleep and the core's
+    /// keepalive needs minutes to notice. Ask for an immediate reconnect (skipping the backoff)
+    /// whenever there is a live session to reconnect; the event arrives on a system thread.</summary>
+    private void OnPowerModeChanged(object? sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+    {
+        if (e.Mode != Microsoft.Win32.PowerModes.Resume) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (ViewModel.State is ConnectionState.Connecting or ConnectionState.Syncing or ConnectionState.Connected)
+                _core?.Reconnect();
+        });
     }
 
     private async void Logout_Click(object sender, RoutedEventArgs e)

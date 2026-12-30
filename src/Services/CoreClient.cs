@@ -256,6 +256,9 @@ public sealed class CoreClient : IDisposable
     /// <summary>Recent stickers and GIFs for the panel; answered by <see cref="Stickers"/>.</summary>
     public void LoadStickers() => Send(new { cmd = "loadStickers" });
 
+    /// <summary>Windows woke from suspend: drop the half-open socket and reconnect now, skipping the backoff.</summary>
+    public void Reconnect() => Send(new { cmd = "reconnect" });
+
     public void SetStickerFavorite(StickerDto item, bool favorite) =>
         Send(new { cmd = "setStickerFavorite", chatId = item.ChatId, messageId = item.MessageId, id = item.Id, favorite });
 
