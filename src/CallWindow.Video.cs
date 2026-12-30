@@ -210,9 +210,11 @@ public sealed partial class CallWindow
             return;
         }
         GrowForVideo();
-        // Phones send the picture as the sensor sees it and say how far it's turned.
-        try { _remote.Player.PlaybackSession.PlaybackRotation = (MediaRotation)(_rotation & 3); }
-        catch (Exception) { }
+        // Phones send the picture as the sensor sees it and say how far it's turned. WhatsApp's
+        // frame-rotation bits count quarter turns the opposite way from MediaRotation (bits 1 is
+        // Rotate270, bits 3 is Rotate90), so negate them: (4 - v) & 3 maps 0->0, 1->3, 2->2, 3->1.
+        try { _remote.Player.PlaybackSession.PlaybackRotation = (MediaRotation)((4 - (_rotation & 3)) & 3); }
+        catch (Exception ex) { AppLog.Write("setting the call video rotation failed", ex); }
     }
 
     private void OnVideoState(string state)
