@@ -132,10 +132,15 @@ public sealed partial class MainWindow
     private async Task OpenComposerAsync(IReadOnlyList<StorageFile> files, bool documents)
     {
         if (SendTarget is null) return;
-        if (MediaComposer.Visibility != Visibility.Visible)
+        // Open or append is decided once, up front: sampling Visibility across the awaits below
+        // let two overlapping passes clear and re-add each other's items, and reading
+        // _composingDocuments per file let another pass flip the mode mid-prepare.
+        var adding = MediaComposer.Visibility == Visibility.Visible;
+        var asDocuments = adding ? _composingDocuments : documents;
+        if (!adding)
         {
             _outgoing.Clear();
-            _composingDocuments = documents;
+            _composingDocuments = asDocuments;
             _hd = _ui.HdMedia;
         }
         OutgoingFile? first = null;
@@ -143,7 +148,7 @@ public sealed partial class MainWindow
         {
             if (_outgoing.Count >= 30) break;
             OutgoingFile item;
-            try { item = await PrepareAsync(file, _composingDocuments); }
+            try { item = await PrepareAsync(file, asDocuments); }
             catch (Exception) { item = await PlainAsync(file); }
             _outgoing.Add(item);
             first ??= item;

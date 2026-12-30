@@ -58,6 +58,8 @@ public sealed partial class MainWindow
         await SendFilesAsync(files);
     }
 
+    private bool _pasteBusy;
+
     private void ComposerBox_Paste(object sender, TextControlPasteEventArgs e)
     {
         DataPackageView clipboard;
@@ -66,6 +68,8 @@ public sealed partial class MainWindow
         // Text wins (a copied Word paragraph also carries a picture of itself).
         if (SendTarget is null || !HasFiles(clipboard) || clipboard.Contains(StandardDataFormats.Text)) return;
         e.Handled = true;
+        if (_pasteBusy) return;   // one paste in flight; further pastes need a fresh Ctrl+V
+        _pasteBusy = true;
         _ = PasteFilesAsync(clipboard);
     }
 
@@ -79,6 +83,10 @@ public sealed partial class MainWindow
         {
             Helpers.AppLog.Write("pasting files failed", ex);
             ShowToast(false, Helpers.Loc.T("text.thatCouldntBePasted"));
+        }
+        finally
+        {
+            _pasteBusy = false;
         }
     }
 
@@ -98,7 +106,12 @@ public sealed partial class MainWindow
         var bitmap = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied);
 
         var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "WAFluent", "pasted"));
-        var path = Path.Combine(folder.FullName, $"Pasted image {DateTime.Now:yyyy-MM-dd HHmmss}.png");
+        // The timestamp alone has one-second resolution: a second paste inside the same second
+        // would overwrite a file the open preview is still reading. Pick a name nobody holds.
+        var stamp = DateTime.Now.ToString("yyyy-MM-dd HHmmss");
+        var path = Path.Combine(folder.FullName, $"Pasted image {stamp}.png");
+        for (var n = 2; File.Exists(path); n++)
+            path = Path.Combine(folder.FullName, $"Pasted image {stamp} ({n}).png");
         await using (var file = File.Create(path))
         {
             var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, file.AsRandomAccessStream());

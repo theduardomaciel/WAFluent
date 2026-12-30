@@ -2994,7 +2994,7 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBox x:Name="MediaCaptionBox" PlaceholderText="{x:Bind helpers:Loc.T('text.typeAMessage')}" TextWrapping="Wrap" AcceptsReturn="True"
                                          MaxHeight="120" BorderThickness="0" Background="Transparent" Padding="8,10,8,10"
-                                         TextChanged="MediaCaption_TextChanged" PreviewKeyDown="MediaCaption_PreviewKeyDown">
+                                         TextChanged="MediaCaption_TextChanged" PreviewKeyDown="MediaCaption_PreviewKeyDown" Paste="ComposerBox_Paste">
                                     <TextBox.Resources>
                                         <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
                                         <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
