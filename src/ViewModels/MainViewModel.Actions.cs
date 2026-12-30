@@ -139,14 +139,20 @@ public sealed partial class MainViewModel
         foreach (var chat in _allChats.Where(c => c.MessagesLoaded)) UpdateRuns(chat);
     }
 
-    /// <summary>A message changed (vote, edit, download details): its bubble is swapped in place.</summary>
+    /// <summary>A message changed (vote, edit, download details): its bubble is swapped in place,
+    /// except a pure poll vote, which updates the realized bubble in place (the reactions
+    /// pattern).</summary>
     private void ApplyUpdate(Chat chat, MessageDto dto)
     {
         var i = IndexOf(chat, dto.Id);
         if (i < 0)
         {
             // Inside an album: the item is replaced there.
-            if (chat.Messages.FirstOrDefault(m => m.AlbumItems?.Any(x => x.Id == dto.Id) == true) is not { AlbumItems: { } items } album) return;
+            if (chat.Messages.FirstOrDefault(m => m.AlbumItems?.Any(x => x.Id == dto.Id) == true) is not { AlbumItems: { } items } album)
+            {
+                Helpers.AppLog.Write($"message update for a message not in the chat: {dto.Id}");
+                return;
+            }
             var before = items.First(x => x.Id == dto.Id);
             var updated = Format.ToMessage(dto, chat.IsGroup);
             PreserveMediaState(updated, before);
@@ -161,6 +167,21 @@ public sealed partial class MainViewModel
         }
         var old = chat.Messages[i];
         var fresh = Format.ToMessage(dto, chat.IsGroup);
+        // A pure vote echo (poll state changed, nothing else) updates the realized bubble in
+        // place: swapping the row object can leave the bubble showing the old vote until some
+        // later layout pass, while the option rows re-realize on the OneWay ItemsSource and
+        // PollOption_Loaded slides the bars from what PollShown remembers. A star or an edit
+        // (init-only fields) still takes the row swap below. The options are re-owned to the
+        // realized message: a tap reads option.Owner, and a detached owner would miss the next echo.
+        if (old.Kind == MessageKind.Poll && fresh.Kind == MessageKind.Poll
+            && fresh.Starred == old.Starred && fresh.Edited == old.Edited && fresh.Text == old.Text)
+        {
+            old.PollMulti = fresh.PollMulti;
+            old.PollHideVoters = fresh.PollHideVoters;
+            old.PollOptions = fresh.PollOptions.Select(o => new PollOption
+                { Owner = old, Name = o.Name, Voters = o.Voters, Selected = o.Selected, Fraction = o.Fraction, VoteCount = o.VoteCount }).ToList();
+            return;
+        }
         PreserveMediaState(fresh, old);
         fresh.Selecting = old.Selecting;
         fresh.HasTail = old.HasTail;
@@ -217,6 +238,7 @@ public sealed partial class MainViewModel
         core.MessageUpdated += (chatId, dto) =>
         {
             if (_byId.TryGetValue(chatId, out var chat)) ApplyUpdate(chat, dto);
+            else Helpers.AppLog.Write($"message update for an untracked chat: {chatId}/{dto.Id}");
         };
         core.MessageRemoved += (chatId, messageId) =>
         {

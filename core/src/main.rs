@@ -1460,8 +1460,12 @@ pub(crate) fn send_message_update(ctx: &Ctx, chat_id: &str, message_id: &str) {
         let db = ctx.db();
         db.message(chat_id, message_id).map(|m| db.to_dto(chat_id, m))
     };
-    if let Some(message) = dto {
-        ctx.send(Out::MessageUpdated { chat_id: chat_id.to_string(), message });
+    match dto {
+        Some(message) => {
+            info!("message update for {chat_id}/{message_id}");
+            ctx.send(Out::MessageUpdated { chat_id: chat_id.to_string(), message });
+        }
+        None => warn!("message update for an unknown message {chat_id}/{message_id}"),
     }
 }
 
