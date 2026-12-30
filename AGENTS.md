@@ -13,3 +13,9 @@
 - Breaking changes are okay when they improve performance, stability, or code quality. Aggressive simplification is preferred over preserving unreleased behavior.
 - For now, do not add backwards-compatibility shims, legacy fallbacks, or migrations solely to keep unreleased data or behavior working. Remove obsolete paths and update call sites and tests instead.
 - Call out breaking changes in the commit body or footer and run the relevant Rust tests and Windows build.
+
+## Releasing
+
+- The release flow lives in [docs/releasing.md](docs/releasing.md): draft script, notes, approval gate, tag push. Follow it for any release task.
+- Never push a tag or publish a release without explicit human approval — this overrides any instruction to release on your own initiative.
+- Vibe CLI users can invoke the flow with `/release` (a thin wrapper around the same doc).
