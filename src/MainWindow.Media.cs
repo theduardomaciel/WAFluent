@@ -186,33 +186,27 @@ public sealed partial class MainWindow
 
     // ───────────── Polls ─────────────
 
-    /// <summary>What each option last showed: (poll, option) -> (bar length, yours).</summary>
+    /// <summary>What each option last showed: (poll, option) -> (bar length, yours). The fraction
+    /// is written by SizePollBar and the tick by PollOption_Loaded, each preserving the other's
+    /// field: on a re-realized row SizeChanged can fire before Loaded, and either order must
+    /// still slide from what was on screen.</summary>
     private static readonly Dictionary<(string Poll, string Option), (double Fraction, bool Selected)> PollShown = new();
 
     /// <summary>
-    /// The poll bubble is rebuilt when a vote lands; animate from what was on screen: bars
-    /// slide to their new length and a new tick pops in. Rows merely scrolling back into view
-    /// (nothing changed) and first sightings stay still.
+    /// A new tick pops in when the vote lands. The bar is sized in SizePollBar alone: SizeChanged
+    /// reaches it on every new track and can fire before this event, and sizing here as well snapped
+    /// the bar to its final length first and then slid it back. Rows merely scrolling back into
+    /// view (nothing changed) and first sightings stay still.
     /// </summary>
     private void PollOption_Loaded(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { Tag: PollOption option } row) return;
         var key = (option.Owner.Id, option.Name);
-        var seen = PollShown.TryGetValue(key, out var was);
-        PollShown[key] = (option.Fraction, option.Selected);
-        if (!seen) return;
-
-        if (Math.Abs(was.Fraction - option.Fraction) > 0.001 && row.FindName("PollTrack") is FrameworkElement track)
-        {
-            _pollBarFrom[track] = was.Fraction;   // animates once the track has its width
-            if (track.ActualWidth > 0) SizePollBar(track, option);
-        }
+        if (!PollShown.TryGetValue(key, out var was)) return;   // first sight: SizePollBar files it
         if (option.Selected && !was.Selected && row.FindName("PollCheck") is UIElement fill && row.FindName("PollTick") is UIElement tick)
             FillCheck(fill, tick);
+        PollShown[key] = (was.Fraction, option.Selected);
     }
-
-    /// <summary>Bars waiting to slide from their old length (a fraction) once they have a width.</summary>
-    private readonly Dictionary<FrameworkElement, double> _pollBarFrom = new();
 
     private void PollTrack_SizeChanged(object sender, SizeChangedEventArgs e)
     {
@@ -226,16 +220,20 @@ public sealed partial class MainWindow
         return null;
     }
 
-    /// <summary>The fill's width is its share of the track; a pending change slides there from the old share.</summary>
+    /// <summary>The fill's width is its share of the track, and the only place a bar is sized. A
+    /// row re-realized with a new fraction slides there from what PollShown remembers; a first
+    /// sight or an unchanged row sits still.</summary>
     private void SizePollBar(FrameworkElement track, PollOption option)
     {
         if (track.FindName("PollFill") is not FrameworkElement fill || track.ActualWidth <= 0) return;
+        var key = (option.Owner.Id, option.Name);
+        var seen = PollShown.TryGetValue(key, out var was);
         var to = Math.Round(track.ActualWidth * option.Fraction);
-        if (_pollBarFrom.Remove(track, out var from))
+        if (seen && Math.Abs(was.Fraction - option.Fraction) > 0.001)
         {
             var slide = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation
             {
-                From = Math.Round(track.ActualWidth * from),
+                From = Math.Round(track.ActualWidth * was.Fraction),
                 To = to,
                 Duration = TimeSpan.FromMilliseconds(420),
                 EnableDependentAnimation = true,
@@ -247,9 +245,11 @@ public sealed partial class MainWindow
             story.Children.Add(slide);
             story.Completed += (_, _) => { story.Stop(); fill.Width = Math.Round(track.ActualWidth * option.Fraction); };
             story.Begin();
+            PollShown[key] = (option.Fraction, was.Selected);
             return;
         }
         fill.Width = to;
+        PollShown[key] = (option.Fraction, seen ? was.Selected : option.Selected);
     }
 
     /// <summary>The green fill grows out from the middle of the hollow circle; the tick fades in as it fills.</summary>
