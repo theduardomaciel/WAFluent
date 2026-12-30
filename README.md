@@ -22,6 +22,13 @@
 > WAFluent is unofficial and not affiliated with WhatsApp or Meta. Unofficial clients can get accounts suspended;
 > use a spare number while trying it.
 
+## Install
+
+1. Download the latest installer from [Releases](https://github.com/theduardomaciel/WAFluent/releases) — the file is `WAFluent-<version>-setup.exe` — and run it. Windows may show "Windows protected your PC" because the installer isn't signed; choose **More info → Run anyway**.
+2. Open WAFluent and scan the QR code with your phone: **WhatsApp → Settings → Linked devices → Link a device**.
+
+It installs for your user only, with no admin prompt, and needs nothing else installed. Requires Windows 10 version 2004 or later, 64-bit. No phone handy? Start it with `--sample` to open on placeholder chats. Updates arrive from inside the app: **Settings → About → Check for updates**.
+
 ## Features
 
 - **Chats**: your real chats after linking with a QR code, with photos, videos, GIFs, stickers, voice notes, documents, polls and locations.
