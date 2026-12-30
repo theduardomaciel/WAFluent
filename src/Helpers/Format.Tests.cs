@@ -4,13 +4,14 @@ using System.Globalization;
 using System.Resources;
 using System.Text.Json;
 using WhatsAppNative.Services;
+using WhatsAppNative.ViewModels;
 
 namespace WhatsAppNative.Helpers;
 
 /// <summary>The outcome of <see cref="FormatTests.Run"/>: a report and counts for a console harness.</summary>
 public record FormatTestReport(string Report, int Passed, int Failed);
 
-/// <summary>Fixtures for the real channel subtitle presenter and the app's default/pt-BR resources.
+/// <summary>Fixtures for the real formatters and the app's default/pt-BR resources.
 /// No window, core process, network request, or WhatsApp mutation is involved.</summary>
 public static class FormatTests
 {
@@ -53,6 +54,17 @@ public static class FormatTests
             Check(delta.Length == 0, "default and pt-BR resource keys match", delta);
             var contract = ChannelJsonContract();
             Check(contract.Length == 0, "Rust channel JSON reaches the C# DTO", contract);
+            var mimeLottie = Format.ToMessage(Sticker("application/was", path: "sticker.tgs"), isGroup: false);
+            Check(mimeLottie.IsLottieSticker, "Lottie MIME needs no extra metadata");
+            var extraLottie = Format.ToMessage(
+                Sticker("application/octet-stream", Extra("{\"lottie\":true}"), "sticker.tgs"), isGroup: false);
+            Check(extraLottie.IsLottieSticker, "Lottie extra metadata works without the MIME");
+            var refreshedLottie = Format.ToMessage(Sticker("", path: null), isGroup: false);
+            MainViewModel.PreserveMediaState(refreshedLottie, mimeLottie);
+            Check(refreshedLottie.IsLottieSticker && refreshedLottie.MediaPath == mimeLottie.MediaPath,
+                "Lottie state and path survive a refresh with missing metadata");
+            Check(!Format.ToMessage(Sticker("image/webp"), isGroup: false).IsLottieSticker,
+                "an ordinary WebP sticker is not Lottie");
             Check(
                 Channel(Preview("Photo", "image", true)) == Channel(Preview("Photo", "image", true)),
                 "the channel row cache compares structured previews by value");
@@ -99,6 +111,12 @@ public static class FormatTests
         yield return new("followers use a compact decimal", () => Format.FollowersText(1_200), Word("1.2k followers", "1.2k seguidores"));
         yield return new("followers use a compact million", () => Format.FollowersText(234_200_000), Word("234.2m followers", "234.2m seguidores"));
     }
+
+    private static JsonElement Extra(string json) => JsonDocument.Parse(json).RootElement.Clone();
+
+    private static MessageDto Sticker(string mime, JsonElement? extra = null, string? path = "sticker.webp") =>
+        new("sticker-id", false, "sender", "Sender", 1, "sticker", "", null, 0,
+            new MediaDto(mime, 512, 512, 0, null, path), null, null, null, false, false, Extra: extra);
 
     private static PreviewDto Preview(string text, string kind, bool label, int seconds = 0) =>
         new(text, kind, label, Seconds: seconds);

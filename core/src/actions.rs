@@ -381,7 +381,7 @@ pub async fn forward(
     as_forward: bool,
 ) {
     let m = if store::is_sticker_collection(&chat_id) {
-        // Not a message: a sticker from favorites or a first-party pack. Its hash comes from the file.
+        // Not a message: a sticker from favorites. Its hash comes from the file.
         if ctx
             .db()
             .media(&chat_id, &message_id)

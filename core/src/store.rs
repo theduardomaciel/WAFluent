@@ -526,13 +526,9 @@ enum RecentRecordMode {
     CatchUp,
 }
 
-/// Panel-only collections have attachment rows but no message or real JID behind them.
+/// The favourite-sticker panel collection has attachment rows but no message or real JID behind them.
 pub fn is_sticker_collection(chat_id: &str) -> bool {
-    chat_id == FAVORITES || chat_id.starts_with("pack:")
-}
-
-pub fn pack_collection(pack_id: &str) -> String {
-    format!("pack:{pack_id}")
+    chat_id == FAVORITES
 }
 
 /// What a history entry made from a chat's call message is called: this, the chat, `|`, the message.
@@ -3062,7 +3058,7 @@ impl Store {
         );
     }
 
-    /// New sticker metadata for a favorite or first-party pack item.
+    /// New sticker metadata for a favorite.
     pub fn upsert_sticker_media(&self, chat_id: &str, key: &str, m: &Media) {
         debug_assert_eq!(m.media_type, "sticker");
         self.upsert_media(chat_id, key, m);
@@ -3327,7 +3323,6 @@ impl Store {
                         animated: r.get::<_, i64>(5)? != 0 || (present && crate::extract::animated_file(&path)),
                         lottie: r.get::<_, i64>(6)? != 0,
                         has_audio: r.get::<_, i64>(8)? != 0,
-                        pack_id: None,
                         emojis: serde_json::from_str(&emojis).unwrap_or_default(),
                     })
                 })?
@@ -3385,7 +3380,6 @@ impl Store {
                         animated: r.get::<_, i64>(8)? != 0 || (present && crate::extract::animated_file(&path)),
                         lottie: r.get::<_, i64>(9)? != 0,
                         has_audio: r.get::<_, i64>(11)? != 0,
-                        pack_id: None,
                         emojis: serde_json::from_str(&emojis).unwrap_or_default(),
                     })
                 })?

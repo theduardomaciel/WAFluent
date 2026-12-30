@@ -169,13 +169,14 @@ public sealed partial class MainViewModel
         RequestMediaTransitions(chat, old, fresh);
     }
 
-    /// A DTO refresh replaces the row object; downloads and sticker audio belong to the row's
-    /// local state, not to the phone's metadata, so carry them across the replacement.
-    private static void PreserveMediaState(Message fresh, Message old)
+    /// A DTO refresh replaces the row object; downloads and sticker details a refresh can omit
+    /// belong to the row's local state, so carry them across the replacement.
+    internal static void PreserveMediaState(Message fresh, Message old)
     {
         // A delete or a different kind is not a refresh of the old attachment.
         if (!fresh.HasMedia || fresh.Kind != old.Kind) return;
         fresh.MediaPath ??= old.MediaPath;
+        fresh.IsLottieSticker |= old.IsLottieSticker;
         if (fresh.MediaPath is null)
         {
             fresh.MediaFailed = old.MediaFailed;

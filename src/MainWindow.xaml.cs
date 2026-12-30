@@ -1240,7 +1240,7 @@ public sealed partial class MainWindow : Window
                 Stickers_Click(StickerButton, new RoutedEventArgs());
                 var pictures = Directory.GetFiles(@"C:\Windows\Web\Screen", "*.jpg").Take(6).ToList();
                 var items = pictures.Select((p, i) => new StickerDto("sample", $"s{i}", 512, 512, p,
-                    $"sample-{i}", 0, null, false, false, false, null, null)).ToList();
+                    $"sample-{i}", 0, null, false, false, false, null)).ToList();
                 _stickerPanel?.SetItems(items[..2], items[2..]);
             };
         // WAFLUENT_SELFTEST=gifs: the GIF side's trending, with WAFLUENT_GIPHY or a giphy.key on disk.

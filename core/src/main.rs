@@ -967,34 +967,6 @@ async fn on_command(ctx: &Ctx, client: &Arc<Client>, cmd: Command) {
             let (ctx, client) = (ctx.clone(), Arc::clone(client));
             tokio::spawn(async move { stickers::remove_recent(&ctx, &client, id).await });
         }
-        Command::LoadStickerPacks { request_id, locale } => {
-            let (ctx, client) = (ctx.clone(), Arc::clone(client));
-            tokio::spawn(
-                async move { stickers::load_store(&ctx, &client, request_id, locale).await },
-            );
-        }
-        Command::LoadStickerPack {
-            request_id,
-            id,
-            locale,
-        } => {
-            let (ctx, client) = (ctx.clone(), Arc::clone(client));
-            tokio::spawn(async move {
-                stickers::load_pack(&ctx, &client, request_id, id, locale).await
-            });
-        }
-        Command::DiscoverStickerPacks {
-            request_id,
-            locale,
-            pack_count,
-            sticker_count,
-        } => {
-            let (ctx, client) = (ctx.clone(), Arc::clone(client));
-            tokio::spawn(async move {
-                stickers::discover(&ctx, &client, request_id, locale, pack_count, sticker_count)
-                    .await;
-            });
-        }
         Command::SendMedia {
             chat_id,
             path,

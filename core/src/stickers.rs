@@ -1,4 +1,4 @@
-//! Sticker-collection mutations and first-party packs.
+//! Sticker-collection mutations.
 //!
 //! Favorites and recent removal are app-state `Set` mutations in RegularLow v7. The payload
 //! builders below mirror the captured Web actions; vendor 0.9 supplies the generic schema-driven
@@ -14,9 +14,6 @@ use crate::extract::Media;
 use crate::protocol::Event as Out;
 use crate::store::Store;
 use crate::{Ctx, media, store, toast};
-
-mod packs;
-pub use packs::{discover, load_pack, load_store};
 
 fn normalized_filehash(key: &str) -> Option<String> {
     let key = store::normalize_recent_key(key);

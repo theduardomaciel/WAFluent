@@ -275,7 +275,7 @@ public sealed class Message : Observable
     public bool IsAudioSticker { get; init; }
 
     /// <summary>A TGS/Lottie sticker: the original file can be resent, but this build has no renderer.</summary>
-    public bool IsLottieSticker { get; init; }
+    public bool IsLottieSticker { get; set; }
 
     /// <summary>
     /// The track a sticker with sound carries: its own file, downloaded beside the sticker. Null

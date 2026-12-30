@@ -17,20 +17,6 @@ pub enum Event {
     },
     /// A sticker collection changed on the phone or after a local mutation (the open panel reloads).
     StickersChanged,
-    /// One owned first-party pack response. `kind`: store | pack | discovery. `cached` is an
-    /// interim cache hit; only a non-cached response or StickerPacksFailed completes the request.
-    StickerPacks {
-        request_id: String,
-        kind: &'static str,
-        packs: Vec<StickerPackDto>,
-        cached: bool,
-    },
-    /// A pack request failed; cached rows, if any, remain usable and the reason is explicit.
-    StickerPacksFailed {
-        request_id: String,
-        kind: &'static str,
-        reason: String,
-    },
     /// Someone in the chat is typing ("typing"), recording a voice note ("recording") or
     /// stopped ("paused"). In groups `who` names them, `sender` is their id (so their picture
     /// can be asked for) and `avatar` is that picture once this PC has it.
@@ -461,7 +447,7 @@ pub struct MessageDto {
     pub thumb: Option<String>,
     /// Per-kind details: location {lat, lng, name, address, url, live}, contact {contacts:
     /// [{name, phones}]}, poll {options, multi}, text {link: {url, title, description}},
-    /// video {note}, sticker {animated}, document {pages}.
+    /// video {note}, sticker {animated, audio, lottie}, document {pages}.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extra: Option<serde_json::Value>,
 }
@@ -625,22 +611,6 @@ pub enum Command {
     /// Remove a stable sticker file hash from the dedicated recent collection.
     RemoveRecentSticker {
         id: String,
-    },
-    /// First-party store metadata, one pack with its items, or discovery packs with items.
-    LoadStickerPacks {
-        request_id: String,
-        locale: String,
-    },
-    LoadStickerPack {
-        request_id: String,
-        id: String,
-        locale: String,
-    },
-    DiscoverStickerPacks {
-        request_id: String,
-        locale: String,
-        pack_count: u32,
-        sticker_count: u32,
     },
     /// Send a sticker or GIF you've seen before (its stored message) to a chat, not as forwarded.
     SendStored { chat_id: String, message_id: String, to: String },
@@ -831,31 +801,8 @@ pub struct StickerDto {
     pub animated: bool,
     pub lottie: bool,
     pub has_audio: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pack_id: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub emojis: Vec<String>,
-}
-
-/// A first-party pack and, for single-pack/discovery responses, its sticker items.
-#[derive(Serialize, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct StickerPackDto {
-    pub id: String,
-    pub name: String,
-    pub publisher: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    pub file_size: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub image_data_hash: Option<String>,
-    pub animated: bool,
-    pub lottie: bool,
-    pub premium: i32,
-    pub preview_image_ids: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tray_image_id: Option<String>,
-    pub stickers: Vec<StickerDto>,
 }
 
 /// A contact to share: a name and a number.

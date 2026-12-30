@@ -18,9 +18,8 @@ namespace WhatsAppNative.Controls;
 /// </summary>
 public sealed partial class StickerPanel : Grid
 {
-    private enum Mode { Gifs, Stickers, Packs }
-    private enum SectionKind { Favorites, Recents, Pack }
-    private sealed record PackFailure(string Kind, string Reason, string PackId);
+    private enum Mode { Gifs, Stickers }
+    private enum SectionKind { Favorites, Recents }
 
     private const double Cell = 92;
     private const int Columns = 4;
@@ -44,10 +43,6 @@ public sealed partial class StickerPanel : Grid
     public event Action<StickerDto>? RetryWanted;
     public event Action<StickerDto, bool>? FavoriteChanging;
     public event Action<StickerDto>? RecentRemoving;
-    /// <summary>Pack requests carry the panel's request id so stale responses can be ignored.</summary>
-    public event Action<string>? PackListWanted;
-    public event Action<string, string>? PackWanted;
-    public event Action<string>? DiscoveryWanted;
 
     private readonly StackPanel _sections = new() { Padding = new Thickness(0, 4, 0, 0) };
     private readonly TextBlock _empty = new()
@@ -57,28 +52,14 @@ public sealed partial class StickerPanel : Grid
         Margin = new Thickness(40, 60, 40, 0),
         Visibility = Visibility.Collapsed,
     };
-    private readonly Button _gifTab, _stickerTab, _packTab;
+    private readonly Button _gifTab, _stickerTab;
     private readonly Dictionary<(string, string), Grid> _cells = new();
     private readonly Dictionary<(string, string), Button> _buttons = new();
     private readonly Dictionary<(string, string), string> _labels = new();
     private readonly Dictionary<(string, string), StickerDto> _known = new();
     private readonly Dictionary<(string, string), string> _failed = new();
     private IReadOnlyList<StickerDto> _favorites = [], _stickers = [];
-    private IReadOnlyList<StickerPackDto> _packs = [];
-    private StickerPackDto? _openPack;
     private Mode _mode = Mode.Stickers;
-    private string _packRequest = "";
-    private string _packRequestPackId = "";
-    private PackFailure? _packError;
-    private string _packListKind = "store";
-    private bool _packsRequested;
-    private bool _packsLoading;
-
-    private PackFailure? ListError => _packError is { } error
-        && error.Kind == _packListKind && (error.Kind is "store" or "discovery") ? error : null;
-
-    private PackFailure? OpenPackError(string packId) => _packError is { Kind: "pack" } error
-        && error.PackId == packId ? error : null;
 
     private readonly TextBox _search = new()
     {
@@ -109,17 +90,11 @@ public sealed partial class StickerPanel : Grid
         _search.TextChanged += (_, _) => { _debounce.Stop(); _debounce.Start(); };
         _debounce.Tick += (_, _) => { _debounce.Stop(); if (_mode == Mode.Gifs) Show(Mode.Gifs); };
 
-        // GIF | Stickers | Packs, a quiet pill at the bottom.
+        // GIF | Stickers, a quiet pill at the bottom.
         _gifTab = Tab("GIF", null);
         _stickerTab = Tab(null, StickerGlyph());
-        _packTab = Tab(Loc.T("text.packs"), null);
         _gifTab.Click += (_, _) => Show(Mode.Gifs);
         _stickerTab.Click += (_, _) => Show(Mode.Stickers);
-        _packTab.Click += (_, _) =>
-        {
-            if (_openPack is null && (!_packsRequested || ListError is not null)) RetryList();
-            else Show(Mode.Packs);
-        };
         var pill = new Border
         {
             CornerRadius = new CornerRadius(18),
@@ -129,7 +104,7 @@ public sealed partial class StickerPanel : Grid
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, 6, 0, 10),
             Padding = new Thickness(3),
-            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Children = { _gifTab, _stickerTab, _packTab } },
+            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Children = { _gifTab, _stickerTab } },
         };
         SetRow(pill, 2);
         Children.Add(pill);
@@ -211,8 +186,6 @@ public sealed partial class StickerPanel : Grid
         }
     }
 
-    private static string PackErrorText(string reason) => $"{Loc.T("text.packsCouldNotLoad")} {reason}";
-
     private static UIElement LottieMark() => new Border
     {
         Width = 52,
@@ -254,7 +227,6 @@ public sealed partial class StickerPanel : Grid
         _mode = mode;
         Highlight(_gifTab, mode == Mode.Gifs);
         Highlight(_stickerTab, mode == Mode.Stickers);
-        Highlight(_packTab, mode == Mode.Packs);
         _sections.Children.Clear();
         _cells.Clear();
         _buttons.Clear();
@@ -277,219 +249,15 @@ public sealed partial class StickerPanel : Grid
             }
             _empty.Text = Loc.T("text.gifSearchIsntSetUp");
         }
-        else if (mode == Mode.Stickers)
+        else
         {
             Section(Loc.T("text.favourites"), _favorites, SectionKind.Favorites);
             Section(Loc.T("text.recentStickers"), _stickers, SectionKind.Recents);
             empty = _favorites.Count + _stickers.Count == 0;
             _empty.Text = Loc.T("text.stickersYouStarOnYour");
         }
-        else
-        {
-            empty = ShowPacks();
-            _empty.Text = ListError is not null ? Loc.T("text.packsCouldNotLoad")
-                : _packsLoading ? Loc.T("text.loadingStickerPacks") : Loc.T("text.noStickerPacks");
-        }
         _empty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         if (scrollTop) _scroller.ChangeView(null, 0, null, disableAnimation: true);
-    }
-
-    /// <summary>A response owned by the current pack request; cached and fresh answers share its id.</summary>
-    public void SetPacks(string requestId, string kind, IReadOnlyList<StickerPackDto> packs, bool cached)
-    {
-        if (requestId != _packRequest) return;
-        if (!cached)
-        {
-            _packsLoading = false;
-            _packError = null;
-        }
-        if (kind == "pack")
-        {
-            if (packs.FirstOrDefault() is not { } pack) return;
-            var merged = _packs.ToList();
-            var at = merged.FindIndex(candidate => candidate.Id == pack.Id);
-            if (at >= 0) merged[at] = pack;
-            else merged.Add(pack);
-            _packs = merged;
-            _openPack = pack;
-        }
-        else if (kind is "store" or "discovery")
-        {
-            _packs = packs;
-            _openPack = null;
-        }
-        else
-        {
-            return;
-        }
-        if (_mode == Mode.Packs) Show(Mode.Packs);
-    }
-
-    public void SetPackError(string requestId, string kind, string reason)
-    {
-        if (requestId != _packRequest) return;
-        _packsLoading = false;
-        _packError = new PackFailure(kind, reason, _packRequestPackId);
-        if (_mode == Mode.Packs) Show(Mode.Packs);
-    }
-
-    private string NextPackRequest(string packId = "")
-    {
-        _packsRequested = true;
-        _packsLoading = true;
-        _packError = null;
-        _packRequestPackId = packId;
-        _packRequest = Guid.NewGuid().ToString("N");
-        return _packRequest;
-    }
-
-    /// Local navigation owns a new generation even when it needs no network request. A response
-
-    /// for the view the user just left must not reopen a pack or replace the current one.
-    private void InvalidatePackRequest()
-    {
-        _packsLoading = false;
-        _packRequestPackId = "";
-        _packRequest = Guid.NewGuid().ToString("N");
-    }
-
-    private void RetryList()
-    {
-        if (ListError is { Kind: "discovery" }) RequestDiscovery();
-        else RequestStore();
-    }
-
-    private void RequestStore()
-    {
-        _openPack = null;
-        if (_packListKind != "store") { _packListKind = "store"; _packs = []; }
-        var request = NextPackRequest();
-        Show(Mode.Packs);
-        PackListWanted?.Invoke(request);
-    }
-
-    private void RequestDiscovery()
-    {
-        _openPack = null;
-        if (_packListKind != "discovery") { _packListKind = "discovery"; _packs = []; }
-        var request = NextPackRequest();
-        Show(Mode.Packs);
-        DiscoveryWanted?.Invoke(request);
-    }
-
-    private void RequestPack(StickerPackDto pack)
-    {
-        _openPack = pack;
-        var request = NextPackRequest(pack.Id);
-        Show(Mode.Packs);
-        PackWanted?.Invoke(request, pack.Id);
-    }
-
-    private void OpenPack(StickerPackDto pack)
-    {
-        if (pack.Stickers is { Count: > 0 })
-        {
-            _openPack = pack;
-            InvalidatePackRequest();
-            Show(Mode.Packs);
-        }
-        else
-        {
-            RequestPack(pack);
-        }
-    }
-
-    /// <summary>Draws the pack list or one open pack and returns whether the generic empty text is needed.</summary>
-    private bool ShowPacks()
-    {
-        if (_openPack is { } open)
-        {
-            var back = new Button { Content = Loc.T("text.backToPacks"), Margin = new Thickness(Inset, 8, Inset, 0) };
-            back.Click += (_, _) => { _openPack = null; InvalidatePackRequest(); Show(Mode.Packs); };
-            _sections.Children.Add(back);
-            _sections.Children.Add(new TextBlock
-            {
-                Text = string.IsNullOrWhiteSpace(open.Publisher) ? open.Name : $"{open.Name} · {open.Publisher}",
-                FontSize = 15,
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(Inset, 8, Inset, 6),
-            });
-            var items = open.Stickers ?? [];
-            Section(Loc.T("text.stickers"), items, SectionKind.Pack);
-            if (OpenPackError(open.Id) is { } openError) Hint(PackErrorText(openError.Reason));
-            else if (items.Count == 0) Hint(Loc.T(_packsLoading ? "text.loadingStickerPacks" : "text.noStickersInPack"));
-            return false;
-        }
-
-        var discover = new Button { Content = Loc.T("text.discoverStickerPacks"), Margin = new Thickness(Inset, 8, Inset, 4) };
-        discover.Click += (_, _) => RequestDiscovery();
-        _sections.Children.Add(discover);
-        if (_packs.Count > 0)
-        {
-            var grid = new VariableSizedWrapGrid
-            {
-                Orientation = Orientation.Horizontal,
-                ItemWidth = Cell,
-                ItemHeight = Cell + 28,
-                Width = Columns * Cell,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 0, 0, 4),
-            };
-            foreach (var pack in _packs) grid.Children.Add(PackButton(pack));
-            _sections.Children.Add(grid);
-        }
-        if (ListError is { } error) Hint(PackErrorText(error.Reason));
-        return _packs.Count == 0 && ListError is null;
-    }
-
-    private UIElement PackButton(StickerPackDto pack)
-    {
-        var panel = new StackPanel { Width = Cell };
-        var items = pack.Stickers ?? [];
-        StickerDto? tray = null;
-        if (pack.TrayImageId is { } trayId) tray = items.FirstOrDefault(item => item.Id == trayId);
-        if (tray is null && pack.PreviewImageIds is { } previews)
-        {
-            foreach (var id in previews)
-            {
-                tray = items.FirstOrDefault(item => item.Id == id);
-                if (tray is not null) break;
-            }
-        }
-        tray ??= items.FirstOrDefault();
-        Button button;
-        if (tray is not null)
-        {
-            button = ItemButton(tray, SectionKind.Pack, () => OpenPack(pack));
-        }
-        else
-        {
-            button = new Button
-            {
-                Content = StickerGlyph(28),
-                Padding = new Thickness(0),
-                Margin = new Thickness(3),
-                Width = Cell - 6,
-                Height = Cell - 6,
-                CornerRadius = new CornerRadius(10),
-                BorderThickness = new Thickness(0),
-                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            };
-            button.Click += (_, _) => OpenPack(pack);
-        }
-        ToolTipService.SetToolTip(button, pack.Name);
-        panel.Children.Add(button);
-        panel.Children.Add(new TextBlock
-        {
-            Text = pack.Name,
-            FontSize = 11,
-            TextAlignment = TextAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxWidth = Cell,
-            Margin = new Thickness(3, 0, 3, 3),
-        });
-        return panel;
     }
 
     // â”€â”€â”€â”€â”€ GIF search â”€â”€â”€â”€â”€
@@ -642,7 +410,7 @@ public sealed partial class StickerPanel : Grid
         _sections.Children.Add(grid);
     }
 
-    private Button ItemButton(StickerDto item, SectionKind kind, Action? open = null)
+    private Button ItemButton(StickerDto item, SectionKind kind)
     {
         var key = (item.ChatId, item.MessageId);
         _known[key] = item;
@@ -699,19 +467,15 @@ public sealed partial class StickerPanel : Grid
             button.PointerEntered += (_, _) => { if (!AnimatedWebp.IsPlaying(picture)) _ = AnimatedWebp.AttachAsync(picture, animated); };
             button.PointerExited += (_, _) => AnimatedWebp.Detach(picture);
         }
-        var label = open is null ? Loc.T("text.sendSticker") : Loc.T("text.openStickerPack");
+        var label = Loc.T("text.sendSticker");
         ToolTipService.SetToolTip(button, label);
         _buttons[key] = button;
         _labels[key] = label;
         if (failed) ToolTipService.SetToolTip(button, FailureText(reason ?? ""));
         button.Click += (_, _) =>
         {
-            var failedTap = _failed.ContainsKey(key);
-            if (failedTap) RetryWanted?.Invoke(item);
-            // A pack's tray is only its picture: a failed tray retries in the background but
-            // must not trap the user outside the pack's other stickers.
-            if (open is not null) open();
-            else if (!failedTap) Picked?.Invoke(item);
+            if (_failed.ContainsKey(key)) RetryWanted?.Invoke(item);
+            else Picked?.Invoke(item);
         };
 
         var menu = new MenuFlyout();
@@ -721,7 +485,6 @@ public sealed partial class StickerPanel : Grid
             entry.Click += (_, _) => action();
             menu.Items.Add(entry);
         }
-        if (open is not null) Add(Loc.T("text.openStickerPack"), () => open());
         if (_failed.ContainsKey(key)) Add(Loc.T("text.retryDownload"), () => RetryWanted?.Invoke(item));
         if (HasWireHash(item.Id))
         {

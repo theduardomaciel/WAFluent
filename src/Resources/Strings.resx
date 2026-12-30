@@ -488,6 +488,9 @@
   <data name="text.couldntDownloadIt" xml:space="preserve">
     <value>Couldn't download it. Your phone needs to be online.</value>
   </data>
+  <data name="text.couldntDisplayMedia" xml:space="preserve">
+    <value>This media can't be displayed on this PC.</value>
+  </data>
   <data name="text.couldntDownloadThisVoiceMessage" xml:space="preserve">
     <value>Couldn't download this voice message</value>
   </data>
@@ -2209,30 +2212,6 @@ Calls you make or get on your phone and on this PC show here.</value>
   </data>
   <data name="verb.message.unpin" xml:space="preserve">
     <value>unpin the message</value>
-  </data>
-  <data name="text.packs" xml:space="preserve">
-    <value>Packs</value>
-  </data>
-  <data name="text.openStickerPack" xml:space="preserve">
-    <value>Open sticker pack</value>
-  </data>
-  <data name="text.backToPacks" xml:space="preserve">
-    <value>Back to packs</value>
-  </data>
-  <data name="text.discoverStickerPacks" xml:space="preserve">
-    <value>Discover packs</value>
-  </data>
-  <data name="text.loadingStickerPacks" xml:space="preserve">
-    <value>Loading sticker packs…</value>
-  </data>
-  <data name="text.noStickerPacks" xml:space="preserve">
-    <value>No sticker packs found.</value>
-  </data>
-  <data name="text.noStickersInPack" xml:space="preserve">
-    <value>This sticker pack is empty.</value>
-  </data>
-  <data name="text.packsCouldNotLoad" xml:space="preserve">
-    <value>Sticker packs couldn't be loaded.</value>
   </data>
   <data name="text.stickers" xml:space="preserve">
     <value>Stickers</value>

@@ -61,10 +61,14 @@ public sealed partial class MainWindow
         }
     }
 
+    private static bool IsUnsupportedLottie(Message message) =>
+        message.IsLottieSticker || message.MediaPath?.EndsWith(".tgs", StringComparison.OrdinalIgnoreCase) == true;
+
     private void OpenViewer(Message message, FrameworkElement source)
     {
         // Every entry point comes here, including the message menu and album/gallery tiles.
-        if (message.IsLottieSticker)
+        // The extension also catches a sent or forwarded row whose optional metadata was lost.
+        if (IsUnsupportedLottie(message))
         {
             ShowToast(false, Helpers.Loc.T("text.lottieStickerNotSupported"));
             return;
@@ -178,16 +182,27 @@ public sealed partial class MainWindow
         LightboxNext.Visibility = _viewerIndex < _viewerItems.Count - 1 ? Visibility.Visible : Visibility.Collapsed;
         FitViewerImage();
 
+        bitmap.ImageFailed += (_, _) =>
+        {
+            // A late failure from a picture the viewer has already left must not close this one.
+            if (_viewerClosing || !ReferenceEquals(LightboxImage.Source, bitmap)) return;
+            ShowToast(false, Helpers.Loc.T(IsUnsupportedLottie(m)
+                ? "text.lottieStickerNotSupported"
+                : "text.couldntDisplayMedia"));
+            // A bitmap that never decoded has no honest flight home; fade out and restore its bubble.
+            _viewerOpenedFrom = null;
+            CloseViewer();
+        };
         if (animateFrom is not null)
         {
             // Fly once the picture's final size is known.
             void Opened(object s, RoutedEventArgs e)
             {
                 bitmap.ImageOpened -= Opened;
+                if (_viewerClosing || !ReferenceEquals(LightboxImage.Source, bitmap)) return;
                 FlyIn(animateFrom, bitmap);
             }
             bitmap.ImageOpened += Opened;
-            bitmap.ImageFailed += (_, _) => Land();
         }
         else
         {
@@ -454,7 +469,6 @@ public sealed partial class MainWindow
         // first frame of the animation on.
         FlyImage.UpdateLayout();
 
-        ElementCompositionPreview.SetIsTranslationEnabled(FlyImage, true);
         var visual = ElementCompositionPreview.GetElementVisual(FlyImage);
         // A flight that has finished stays bound to the property it moved and keeps returning its
         // own last value, so the next spring would start where the last one ended — at the
@@ -911,6 +925,8 @@ public sealed partial class MainWindow
     private void EnsureViewerSetup()
     {
         if (_viewerReady) return;
+        // FinishClose stops Translation even when decoding failed before a flight ever started.
+        ElementCompositionPreview.SetIsTranslationEnabled(FlyImage, true);
         _viewerReady = true;
         LightboxImage.SizeChanged += (_, e) => RoundCorners(LightboxImage, e.NewSize.Width, e.NewSize.Height);
         FlyCanvas.SizeChanged += (_, _) => ClipFlightCanvas();
