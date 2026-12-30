@@ -6,7 +6,7 @@
 </h3>
 
 <p align="center">
-  <img alt="version v0.1.0" src="https://img.shields.io/badge/version-v0.1.0-0969da">
+  <img alt="version v0.2.0" src="https://img.shields.io/badge/version-v0.2.0-0969da">
   <img alt="memory under 250 MB" src="https://img.shields.io/badge/memory-%3C250%20MB-8250df">
   <img alt="platform Windows 11" src="https://img.shields.io/badge/platform-Windows%2011-db2777">
   <img alt="license MIT" src="https://img.shields.io/badge/license-MIT-e11d48">
@@ -69,7 +69,7 @@ To make the installer (`dist\WAFluent-<version>-setup.exe`) you also need [Inno 
 
 ```powershell
 cd src
-dotnet build -c Release -p:Platform=x64 --self-contained true -p:Version=0.1.0
+dotnet build -c Release -p:Platform=x64 --self-contained true -p:Version=0.2.0
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" ..\tools\installer.iss
 ```
 

@@ -4,7 +4,7 @@
 ; %LOCALAPPDATA%\WAFluent and are left alone, by installing over an older version and by uninstalling.
 ;
 ;   cd src
-;   dotnet build -c Release -p:Platform=x64 --self-contained true -p:Version=0.1.0
+;   dotnet build -c Release -p:Platform=x64 --self-contained true -p:Version=0.2.0
 ;   ISCC.exe ..\tools\installer.iss            (add /DSource=<app folder> /DOutput=<folder> to point elsewhere)
 ;
 ; The build's output folder is what ships, with .NET and the Windows App SDK in it. `dotnet publish`

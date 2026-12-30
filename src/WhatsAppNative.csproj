@@ -13,7 +13,7 @@
       bumps it along with the other files that carry a version, so a build from source doesn't claim to
       be newer than the release it came from.
     -->
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Platforms>x64;ARM64</Platforms>
     <Platform Condition="'$(Platform)' == '' or '$(Platform)' == 'AnyCPU'">x64</Platform>
     <RuntimeIdentifier Condition="'$(Platform)' == 'x64'">win-x64</RuntimeIdentifier>
