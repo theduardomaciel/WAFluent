@@ -196,8 +196,8 @@ public sealed partial class MainViewModel : Observable
 
     /// <summary>
     /// Tap an option: one-choice polls switch to it (or take the vote back if it was yours),
-    /// several-choice polls toggle it. Sent at once, like WhatsApp, and shown at once; the
-    /// core's echo confirms or corrects it.
+    /// several-choice polls toggle it. Sent at once, like WhatsApp; the core stores the vote and
+    /// echoes the update, and the bubble rebuilds once with its bars sliding to the new lengths.
     /// </summary>
     public void VotePoll(PollOption option)
     {
@@ -209,14 +209,6 @@ public sealed partial class MainViewModel : Observable
         if (_core is not null && _selectedChat is not null)
         {
             _core.VotePoll(_selectedChat.Id, poll.Id, next);
-            // Apply the vote at once on the same object (the reactions pattern), so the tick and
-            // the counts move without waiting for the core's echo. "self" is the core's sentinel
-            // for you (Format.Name turns it into the user's word).
-            var names = poll.PollOptions.Select(o => o.Name).ToList();
-            var voters = new Dictionary<string, List<string>>();
-            foreach (var o in poll.PollOptions)
-                voters[o.Name] = o.Voters.Where(v => v != "self").Concat(next.Contains(o.Name) ? (string[])["self"] : []).ToList();
-            poll.PollOptions = Format.PollOptions(poll, names, voters, next.ToHashSet());
             return;
         }
         // Sample mode: answer the way the core does (an updated message swapped in place).

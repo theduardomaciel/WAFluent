@@ -4431,8 +4431,13 @@ async fn poll_vote(ctx: &Ctx, client: &Arc<Client>, info: &MessageInfo, vote: ex
     }
 }
 
-/// Your vote: shown right away, then sent (encrypted with the poll's secret).
+/// Your vote: stored, echoed so the bubble rebuilds once (bars sliding), then sent (encrypted
+/// with the poll's secret).
 async fn vote_poll(ctx: &Ctx, client: &Arc<Client>, chat_id: String, poll_id: String, options: Vec<String>) {
+    // The same canonical form every ingress path keys chats by: an alias form here would miss the
+    // polls row, store the vote under a key poll_results never reads, and look the message up
+    // under an id send_message_update cannot find — each failing silently.
+    let chat_id = ctx.db().canonical(&chat_id);
     info!("voting {options:?} on {chat_id}/{poll_id}");
     let Some((secret, creator, _)) = poll_meta(ctx, &chat_id, &poll_id) else {
         warn!("no key for poll {chat_id}/{poll_id}");
@@ -4440,9 +4445,10 @@ async fn vote_poll(ctx: &Ctx, client: &Arc<Client>, chat_id: String, poll_id: St
         return;
     };
     let Some(creator) = poll_creator(client, &chat_id, &creator) else { return };
-    if ctx.db().set_vote(&chat_id, &poll_id, "me", &options, whatsapp_rust::wacore::time::now_millis()) {
-        send_message_update(ctx, &chat_id, &poll_id);
-    }
+    // Echo on every tap, not only when set_vote reports a change: the app rebuilds the bubble
+    // from the echo, so a gated echo leaves the vote invisible until "View votes" reads the model.
+    ctx.db().set_vote(&chat_id, &poll_id, "me", &options, whatsapp_rust::wacore::time::now_millis());
+    send_message_update(ctx, &chat_id, &poll_id);
     match send_vote(ctx, client, &chat_id, &poll_id, &creator, &secret, &options).await {
         Ok(()) => info!("vote on {chat_id}/{poll_id} sent"),
         Err(e) => {
