@@ -3628,7 +3628,8 @@ impl Store {
         ) > 0
     }
 
-    /// Per option: how many voted for it and who; plus your own choice.
+    /// Per option: how many voted for it and who (counts only when the poll hides its voters);
+    /// plus your own choice.
     fn poll_results(&self, chat_id: &str, message_id: &str) -> (serde_json::Value, serde_json::Value) {
         let rows: Vec<(String, String)> = self
             .db
@@ -3649,8 +3650,24 @@ impl Store {
                 }
             }
         }
-        let votes = votes.into_iter().map(|(name, voters)| serde_json::json!({ "name": name, "voters": voters })).collect();
+        // A poll that hides its voters keeps the names out of what the app is sent: counts only.
+        let hidden = self.poll_flag(chat_id, message_id, "hideVoters");
+        let votes = votes.into_iter().map(|(name, voters)| if hidden {
+            serde_json::json!({ "name": name, "count": voters.len(), "voters": [] })
+        } else {
+            serde_json::json!({ "name": name, "voters": voters })
+        }).collect();
         (serde_json::Value::Array(votes), serde_json::json!(mine))
+    }
+
+    /// A boolean flag in a message's stored extra (a poll's hideVoters, say).
+    fn poll_flag(&self, chat_id: &str, message_id: &str, flag: &str) -> bool {
+        self.db
+            .query_row("SELECT data FROM extras WHERE chat_id = ?1 AND message_id = ?2", [chat_id, message_id], |r| r.get::<_, String>(0))
+            .ok()
+            .and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok())
+            .and_then(|v| v.get(flag).and_then(|f| f.as_bool()))
+            .unwrap_or(false)
     }
 
     // ───────────── Media ─────────────

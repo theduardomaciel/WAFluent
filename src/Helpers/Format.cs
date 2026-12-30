@@ -373,16 +373,22 @@ public static class Format
                 break;
             case MessageKind.Poll when x.TryGetProperty("options", out var options) && options.ValueKind == JsonValueKind.Array:
                 m.PollMulti = Bool(x, "multi");
+                m.PollHideVoters = Bool(x, "hideVoters");
                 var voters = new Dictionary<string, List<string>>();
+                var counts = new Dictionary<string, int>();
                 if (x.TryGetProperty("votes", out var votes) && votes.ValueKind == JsonValueKind.Array)
                     foreach (var v in votes.EnumerateArray())
+                    {
                         voters[Str(v, "name")] = v.TryGetProperty("voters", out var who) && who.ValueKind == JsonValueKind.Array
                             ? who.EnumerateArray().Select(w => w.GetString() ?? "").ToList()
                             : [];
+                        if (v.TryGetProperty("count", out var c) && c.ValueKind == JsonValueKind.Number)
+                            counts[Str(v, "name")] = (int)c.GetDouble();
+                    }
                 var mine = x.TryGetProperty("mine", out var my) && my.ValueKind == JsonValueKind.Array
                     ? my.EnumerateArray().Select(o => o.GetString() ?? "").ToHashSet()
                     : [];
-                m.PollOptions = PollOptions(m, options.EnumerateArray().Select(o => o.GetString() ?? "").ToList(), voters, mine);
+                m.PollOptions = PollOptions(m, options.EnumerateArray().Select(o => o.GetString() ?? "").ToList(), voters, mine, m.PollHideVoters ? counts : null);
                 break;
             case MessageKind.Text when x.TryGetProperty("link", out var link) && link.ValueKind == JsonValueKind.Object:
                 m.LinkUrl = Str(link, "url");
@@ -398,21 +404,25 @@ public static class Format
         }
     }
 
-    /// <summary>Options with their voters; bars are each option's share of everyone who voted.</summary>
+    /// <summary>Options with their voters; bars are each option's share of everyone who voted.
+    /// A poll that hides its voters passes counts instead: the bars use them and no names show.</summary>
     public static List<PollOption> PollOptions(Message owner, IReadOnlyList<string> names,
-                                               IReadOnlyDictionary<string, List<string>> voters, IReadOnlySet<string> mine)
+                                               IReadOnlyDictionary<string, List<string>> voters, IReadOnlySet<string> mine,
+                                               IReadOnlyDictionary<string, int>? counts = null)
     {
-        var total = voters.Values.SelectMany(v => v).Distinct().Count();
+        var total = counts is not null ? counts.Values.Sum() : voters.Values.SelectMany(v => v).Distinct().Count();
         return names.Select(name =>
         {
             var who = voters.TryGetValue(name, out var list) ? list : [];
+            var count = counts is not null && counts.TryGetValue(name, out var n) ? n : who.Count;
             return new PollOption
             {
                 Owner = owner,
                 Name = name,
                 Voters = who,
                 Selected = mine.Contains(name),
-                Fraction = total > 0 ? (double)who.Count / total : 0,
+                Fraction = total > 0 ? (double)count / total : 0,
+                VoteCount = count,
             };
         }).ToList();
     }

@@ -374,7 +374,8 @@ pub fn content(message: &wa::Message) -> Option<Content> {
     {
         let options: Vec<String> = poll.options.iter().filter_map(|o| o.option_name.clone()).collect();
         let multi = poll.selectable_options_count.unwrap_or(0) != 1;
-        return Some(Content::new("poll", poll.name.clone().unwrap_or_default()).with_extra(json!({ "options": options, "multi": multi })));
+        let hide_voters = poll.hide_participant_name.unwrap_or(false);
+        return Some(Content::new("poll", poll.name.clone().unwrap_or_default()).with_extra(json!({ "options": options, "multi": multi, "hideVoters": hide_voters })));
     }
     if let Some(inner) = m.poll_creation_message_v4.as_option().and_then(|w| w.message.as_option()) {
         return content(inner);

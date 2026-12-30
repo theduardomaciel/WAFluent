@@ -17,7 +17,10 @@ public sealed class PollOption
     public bool Selected { get; init; }
     /// <summary>Share of everyone who voted (the bar's length).</summary>
     public double Fraction { get; init; }
-    public int Count => Voters.Count;
+    /// <summary>Votes for this option; -1 while it is just the voters' own count, so a poll that
+    /// hides its voters can show the count without the names.</summary>
+    public int VoteCount { get; init; } = -1;
+    public int Count => VoteCount >= 0 ? VoteCount : Voters.Count;
     public string CountLabel => Count > 0 ? Count.ToString() : "";
     public bool Multi => Owner.PollMulti;
 }
@@ -359,9 +362,10 @@ public sealed class Message : Observable
         set { _pollOptions = value; Raise(nameof(PollOptions)); Raise(nameof(HasVotes)); }
     }
     public bool PollMulti { get; set; }
+    /// <summary>The poll hides who voted: the counts show, the names do not.</summary>
+    public bool PollHideVoters { get; set; }
     public string PollHint => Helpers.Loc.T(PollMulti ? "text.selectOneOrMore" : "text.selectOne");
-    public int PollVoters => PollOptions.SelectMany(o => o.Voters).Distinct().Count();
-    public bool HasVotes => PollVoters > 0;
+    public bool HasVotes => PollOptions.Any(o => o.Count > 0);
 
     /// <summary>Link preview card on a text message.</summary>
     public string LinkUrl { get; set; } = "";

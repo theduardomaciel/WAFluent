@@ -446,7 +446,8 @@ pub struct MessageDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thumb: Option<String>,
     /// Per-kind details: location {lat, lng, name, address, url, live}, contact {contacts:
-    /// [{name, phones}]}, poll {options, multi}, text {link: {url, title, description}},
+    /// [{name, phones}]}, poll {options, multi, hideVoters, votes: [{name, voters} — or {name,
+    /// count} when the poll hides its voters], mine}, text {link: {url, title, description}},
     /// video {note}, sticker {animated, audio, lottie}, document {pages}.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extra: Option<serde_json::Value>,

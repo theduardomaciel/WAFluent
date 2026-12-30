@@ -287,7 +287,7 @@ public sealed partial class MainWindow
         ViewModel.VotePoll(option);
     }
 
-    /// <summary>"View votes": every option with who picked it.</summary>
+    /// <summary>"View votes": every option with who picked it (counts only when the poll hides its voters).</summary>
     private void PollVotes_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { Tag: Message m } button) return;
@@ -306,12 +306,14 @@ public sealed partial class MainWindow
                 FontSize = 12,
             });
             block.Children.Add(header);
-            foreach (var voter in option.Voters)
-            {
-                var name = new Controls.Redact { HorizontalAlignment = HorizontalAlignment.Left };
-                name.Children.Add(new TextBlock { Text = Helpers.Format.Name(voter), FontSize = 13 });
-                block.Children.Add(name);
-            }
+            // A poll that hides its voters shows the counts only; the names stay hidden.
+            if (!m.PollHideVoters)
+                foreach (var voter in option.Voters)
+                {
+                    var name = new Controls.Redact { HorizontalAlignment = HorizontalAlignment.Left };
+                    name.Children.Add(new TextBlock { Text = Helpers.Format.Name(voter), FontSize = 13 });
+                    block.Children.Add(name);
+                }
             if (option.Count == 0)
                 block.Children.Add(new TextBlock { Text = Helpers.Loc.T("text.noVotes"), FontSize = 13, Foreground = Themed.Brush("MetaTextBrush") });
             list.Children.Add(block);
