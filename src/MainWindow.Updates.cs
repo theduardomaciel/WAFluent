@@ -54,13 +54,23 @@ public sealed partial class MainWindow
         // A dot on Settings, where the version lives: an update waiting is worth noticing without
         // opening the panel to find out.
         SettingsNavItem.InfoBadge = newest is null ? null : new InfoBadge();
-        UpdateStatusText.Text = check switch
+        SetUpdateStatus(check switch
         {
             null => "",
             { Newer.Count: > 0 } => Helpers.Loc.T("settings.about.available", newest!.VersionText),
             { Latest: null } => Helpers.Loc.T("settings.about.noReleases"),
             _ => Helpers.Loc.T("settings.about.upToDate"),
-        };
+        });
+    }
+
+    /// <summary>
+    /// The line under the update buttons. Collapsed while empty, so the section reserves no gap for
+    /// it, and sitting below the buttons, so an answer growing in shifts nothing above it.
+    /// </summary>
+    private void SetUpdateStatus(string text)
+    {
+        UpdateStatusText.Text = text;
+        UpdateStatusText.Visibility = Helpers.Ui.NotEmpty(text);
     }
 
     private async void CheckUpdates_Click(object sender, RoutedEventArgs e) => await CheckForUpdatesAsync(manual: true);
@@ -75,7 +85,7 @@ public sealed partial class MainWindow
         if (_updating) return;
         _updating = true;
         CheckUpdatesButton.IsEnabled = false;
-        if (manual) UpdateStatusText.Text = Helpers.Loc.T("settings.about.checking");
+        if (manual) SetUpdateStatus(Helpers.Loc.T("settings.about.checking"));
         try
         {
             var check = await Updater.CheckAsync();
@@ -87,7 +97,7 @@ public sealed partial class MainWindow
         catch (Exception e)
         {
             Helpers.AppLog.Write("update: the check failed", e);
-            if (manual) UpdateStatusText.Text = Helpers.Loc.T("settings.about.failed", e.Message);
+            if (manual) SetUpdateStatus(Helpers.Loc.T("settings.about.failed", e.Message));
         }
         finally
         {
@@ -231,7 +241,7 @@ public sealed partial class MainWindow
         catch (Exception e)
         {
             Helpers.AppLog.Write("update: the installer didn't start", e);
-            UpdateStatusText.Text = Helpers.Loc.T("update.failed", e.Message);
+            SetUpdateStatus(Helpers.Loc.T("update.failed", e.Message));
             return;
         }
         _quitting = true;   // X must close, not hide to the tray, or its files stay in use

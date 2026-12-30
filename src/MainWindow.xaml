@@ -1566,6 +1566,11 @@
                                             <StaticResource x:Key="ExpanderContentBackground" ResourceKey="SystemColorButtonFaceColorBrush" />
                                         </ResourceDictionary>
                                     </ResourceDictionary.ThemeDictionaries>
+                                    <!-- Expander item cards (About's links): the toolkit indents their content
+                                         58 px so it sits under the header's text; in this pane they follow the
+                                         16 px padding the header and the other rows use. -->
+                                    <Thickness x:Key="SettingsExpanderItemPadding">16,8,16,8</Thickness>
+                                    <Thickness x:Key="ClickableSettingsExpanderItemPadding">16,8,16,8</Thickness>
                                     <!-- A section header: BodyStrong with room above it, as the gallery settings pages do. -->
                                     <Style x:Key="SettingsSectionHeaderStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
                                         <Setter Property="Margin" Value="1,30,0,6" />
@@ -1809,12 +1814,15 @@
                                     <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                                         <StackPanel Padding="16,12,16,12" Spacing="8">
                                             <TextBlock Text="{x:Bind helpers:Loc.T('settings.about.updates')}" FontWeight="SemiBold" />
-                                            <TextBlock x:Name="UpdateStatusText" TextWrapping="Wrap" />
                                             <!-- Wraps to a second row rather than overflowing when both buttons show. -->
                                             <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="8">
                                                 <Button x:Name="CheckUpdatesButton" Content="{x:Bind helpers:Loc.T('settings.about.check')}" Click="CheckUpdates_Click" />
                                                 <Button x:Name="InstallUpdateButton" Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed" Click="InstallUpdate_Click" />
                                             </controls:WrapPanel>
+                                            <!-- Below the buttons and collapsed while empty (SetUpdateStatus in
+                                                 MainWindow.Updates.cs): no gap is reserved for it, and an answer
+                                                 grows in downward, so nothing above it shifts. -->
+                                            <TextBlock x:Name="UpdateStatusText" TextWrapping="Wrap" Visibility="Collapsed" />
                                         </StackPanel>
                                     </Border>
                                 </toolkit:SettingsExpander.ItemsHeader>
