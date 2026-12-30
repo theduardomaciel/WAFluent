@@ -35,6 +35,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref_name }}
+          # The notes name the commits since the previous tag, read with git describe and
+          # git log: the default single-commit clone has no history for them to read, and
+          # the Changes section would list only the release commit itself.
+          fetch-depth: 0
 
       - name: Read the version from the tag
         shell: pwsh
