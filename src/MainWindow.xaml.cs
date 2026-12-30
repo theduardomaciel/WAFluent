@@ -59,6 +59,7 @@ public sealed partial class MainWindow : Window
         SetupBubbleMotion();
         SetupStickers();
         SetupDownloads();
+        SetupExpanderChevrons();
         SetupUpdates();
         SystemAccentSwitch.IsOn = _ui.UseSystemAccent;
         ColouredNamesSwitch.IsOn = _ui.ColouredNames;

@@ -1,7 +1,10 @@
+using CommunityToolkit.WinUI.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Markup;
+using Microsoft.UI.Xaml.Media;
 using WhatsAppNative.Helpers;
 using WhatsAppNative.Models;
 
@@ -288,5 +291,105 @@ public sealed partial class MainWindow
         _ui.QuickReactions = [.. DefaultQuickReactions];
         _ui.Save();
         BuildQuickReactionSlots();
+    }
+
+    // ───────────── Settings: expander chevrons ─────────────
+
+    /// <summary>
+    /// The chevron's hover chip, as the stock WinUI Expander draws it: transparent at rest, a
+    /// subtle rounded fill around the glyph while the header is hovered (the theme's
+    /// ExpanderChevronPointerOverBackground). The toolkit hosts its chevron in a ContentControl,
+    /// and a ContentControl's template draws no background, so the theme's chevron brushes never
+    /// painted and no state could light the chip. This template draws the container from the same
+    /// brushes (bound through, so the theme keeps recolouring it), plus an overlay that
+    /// SetupExpanderChevrons lights on the header's hover: the row keeps its rest fill
+    /// (MainWindow.xaml points the header's hover brushes at it), so the hover answers only here,
+    /// at the chevron — the stock Expander's behavior.
+    /// </summary>
+    private static readonly Lazy<ControlTemplate> ChevronChipTemplate = new(() => (ControlTemplate)XamlReader.Load(
+        """
+        <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                         TargetType="ContentControl">
+            <Grid>
+                <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                        BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}" />
+                <Border x:Name="ChevronHoverChip" Opacity="0" CornerRadius="{TemplateBinding CornerRadius}" />
+                <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                  HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                  VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+            </Grid>
+        </ControlTemplate>
+        """));
+
+    private int _chevronPatchAttempts;
+
+    /// <summary>
+    /// The panel starts collapsed, so the expanders' templates — header ToggleButton and chevron
+    /// included — are built only once it is first shown and laid out. Patch on the first layouts of
+    /// a shown panel until every expander has its chevron, or give up: a toolkit that renames its
+    /// parts simply keeps the bare glyph.
+    /// </summary>
+    private void SetupExpanderChevrons() => SettingsPanel.LayoutUpdated += PatchExpanderChevrons;
+
+    private void PatchExpanderChevrons(object? sender, object e)
+    {
+        // Layout passes run while the panel is still collapsed, and none of the expanders'
+        // templates exists yet then; only a shown panel has headers and chevrons to patch.
+        if (SettingsPanel.Visibility != Visibility.Visible) return;
+        try
+        {
+            PatchExpanderChevronsCore();
+        }
+        catch (Exception ex)
+        {
+            // A patch against the toolkit's template parts must degrade, never crash the panel.
+            Helpers.AppLog.Write("settings: patching the expander chevrons failed", ex);
+            SettingsPanel.LayoutUpdated -= PatchExpanderChevrons;
+        }
+    }
+
+    private void PatchExpanderChevronsCore()
+    {
+        var expanders = VisualDescendants<SettingsExpander>(SettingsPanel).ToList();
+        var patched = 0;
+        foreach (var expander in expanders)
+        {
+            var header = VisualDescendants<ToggleButton>(expander).FirstOrDefault(t => t.Name == "ExpanderHeader");
+            var chevron = VisualDescendants<ContentControl>(expander).FirstOrDefault(c => c.Name == "ExpandCollapseChevronBorder");
+            if (header is null || chevron is null) continue;
+            if (ReferenceEquals(chevron.Template, ChevronChipTemplate.Value)) { patched++; continue; }
+            chevron.Template = ChevronChipTemplate.Value;
+            header.PointerEntered += (_, _) => LightChevron(chevron, true);
+            header.PointerExited += (_, _) => LightChevron(chevron, false);
+            patched++;
+        }
+        if ((expanders.Count > 0 && patched == expanders.Count) || ++_chevronPatchAttempts >= 10)
+            SettingsPanel.LayoutUpdated -= PatchExpanderChevrons;
+    }
+
+    /// <summary>
+    /// Lights the chip while its header is hovered — the stock Expander's own answer
+    /// (ExpanderChevronPointerOverBackground): a subtle fill around the chevron only. The brush
+    /// follows the window's theme.
+    /// </summary>
+    private static void LightChevron(ContentControl chevron, bool on)
+    {
+        // The template is realised on the layout after it is set, so the chip can be missing on
+        // the very first hover; the next one answers.
+        var chip = VisualDescendants<Border>(chevron).FirstOrDefault(b => b.Name == "ChevronHoverChip");
+        if (chip is null) return;
+        chip.Background = Themed.Brush("SubtleFillColorSecondaryBrush");
+        chip.Opacity = on ? 1 : 0;
+    }
+
+    private static IEnumerable<T> VisualDescendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) yield return match;
+            foreach (var nested in VisualDescendants<T>(child)) yield return nested;
+        }
     }
 }

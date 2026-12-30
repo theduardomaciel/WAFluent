@@ -1549,21 +1549,40 @@
                         <StackPanel Spacing="4" Margin="0,0,0,16">
                             <StackPanel.Resources>
                                 <ResourceDictionary>
+                                    <!-- Two adjustments to the toolkit's expander chrome:
+                                         - the body paints ExpanderContentBackground, darker than the cards in
+                                           the dark theme, so an expanded expander read as a light header over a
+                                           dark body: give it the cards' own brush;
+                                         - hovering a header washed the whole row (the toolkit points
+                                           SettingsCardBackgroundPointerOver at a lighter fill): here the row
+                                           keeps its rest fill and border, so a hover answers only at the
+                                           chevron — the chip SetupExpanderChevrons paints there
+                                           (MainWindow.Settings.cs; the toolkit's chevron is a ContentControl,
+                                           whose own template draws no background, so the theme's chevron
+                                           brushes never painted on their own). The clickable link cards in
+                                           About get their row hover back from Styles/SettingsCardHover.xaml
+                                           (a card that is not clickable never shows the hover state anyway,
+                                           so the one-row cards are unaffected). -->
                                     <ResourceDictionary.ThemeDictionaries>
-                                        <!-- An expander's body paints ExpanderContentBackground, which is darker
-                                             than the cards in the dark theme, so an expanded expander read as a
-                                             light header over a dark body. Give the body the cards' own brush. -->
                                         <ResourceDictionary x:Key="Default">
                                             <StaticResource x:Key="ExpanderContentBackground" ResourceKey="CardBackgroundFillColorDefaultBrush" />
+                                            <StaticResource x:Key="SettingsCardBackgroundPointerOver" ResourceKey="CardBackgroundFillColorDefaultBrush" />
+                                            <StaticResource x:Key="SettingsCardBorderBrushPointerOver" ResourceKey="CardStrokeColorDefaultBrush" />
                                         </ResourceDictionary>
                                         <ResourceDictionary x:Key="Light">
                                             <StaticResource x:Key="ExpanderContentBackground" ResourceKey="CardBackgroundFillColorDefaultBrush" />
+                                            <StaticResource x:Key="SettingsCardBackgroundPointerOver" ResourceKey="CardBackgroundFillColorDefaultBrush" />
+                                            <StaticResource x:Key="SettingsCardBorderBrushPointerOver" ResourceKey="CardStrokeColorDefaultBrush" />
                                         </ResourceDictionary>
                                         <ResourceDictionary x:Key="Dark">
                                             <StaticResource x:Key="ExpanderContentBackground" ResourceKey="CardBackgroundFillColorDefaultBrush" />
+                                            <StaticResource x:Key="SettingsCardBackgroundPointerOver" ResourceKey="CardBackgroundFillColorDefaultBrush" />
+                                            <StaticResource x:Key="SettingsCardBorderBrushPointerOver" ResourceKey="CardStrokeColorDefaultBrush" />
                                         </ResourceDictionary>
                                         <ResourceDictionary x:Key="HighContrast">
                                             <StaticResource x:Key="ExpanderContentBackground" ResourceKey="SystemColorButtonFaceColorBrush" />
+                                            <StaticResource x:Key="SettingsCardBackgroundPointerOver" ResourceKey="SystemColorButtonFaceColorBrush" />
+                                            <StaticResource x:Key="SettingsCardBorderBrushPointerOver" ResourceKey="SystemColorButtonTextColorBrush" />
                                         </ResourceDictionary>
                                     </ResourceDictionary.ThemeDictionaries>
                                     <!-- Expander item cards (About's links): the toolkit indents their content
@@ -1830,6 +1849,14 @@
                                     <!-- Shown once a check has answered (MainWindow.Updates.cs). -->
                                     <toolkit:SettingsCard x:Name="ReleaseNotesCard" Header="{x:Bind helpers:Loc.T('settings.about.releaseNotes')}"
                                                           IsClickEnabled="True" Click="ReleaseNotes_Click" Visibility="Collapsed">
+                                        <toolkit:SettingsCard.Resources>
+                                            <ResourceDictionary>
+                                                <ResourceDictionary.MergedDictionaries>
+                                                    <!-- Clickable, so it keeps the row hover the panel takes from the expander headers. -->
+                                                    <ResourceDictionary Source="Styles/SettingsCardHover.xaml" />
+                                                </ResourceDictionary.MergedDictionaries>
+                                            </ResourceDictionary>
+                                        </toolkit:SettingsCard.Resources>
                                         <toolkit:SettingsCard.HeaderIcon>
                                             <FontIcon Glyph="&#xE8A5;" />
                                         </toolkit:SettingsCard.HeaderIcon>
@@ -1837,6 +1864,13 @@
 
                                     <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.about.sourceCode')}"
                                                           IsClickEnabled="True" Click="SourceCode_Click">
+                                        <toolkit:SettingsCard.Resources>
+                                            <ResourceDictionary>
+                                                <ResourceDictionary.MergedDictionaries>
+                                                    <ResourceDictionary Source="Styles/SettingsCardHover.xaml" />
+                                                </ResourceDictionary.MergedDictionaries>
+                                            </ResourceDictionary>
+                                        </toolkit:SettingsCard.Resources>
                                         <toolkit:SettingsCard.HeaderIcon>
                                             <FontIcon Glyph="&#xE943;" />
                                         </toolkit:SettingsCard.HeaderIcon>
