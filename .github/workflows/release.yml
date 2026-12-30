@@ -56,6 +56,17 @@ jobs:
         with:
           workspaces: core
 
+      # The GIPHY key (Services/Giphy.cs) is built in when src\giphy.key exists, and that file is
+      # kept out of git — so a CI build would ship without one and GIF search would be dead. The
+      # secret writes the file here, the way it exists on a developer's machine; with no secret
+      # set the step no-ops and the build proceeds keyless.
+      - name: Write the GIPHY key
+        shell: pwsh
+        env:
+          GIPHY_KEY: ${{ secrets.GIPHY_KEY }}
+        run: |
+          if ($env:GIPHY_KEY) { Set-Content -Path src\giphy.key -Value $env:GIPHY_KEY.Trim() -Encoding ascii -NoNewline }
+
       # Same build as the README and the installer describe, with the tag as its version.
       - name: Build
         shell: pwsh
