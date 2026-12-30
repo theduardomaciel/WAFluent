@@ -1547,6 +1547,13 @@
                          margin, which scrolls with the list instead. -->
                     <ScrollViewer x:Name="SettingsPanel" Grid.Row="1" Grid.RowSpan="3" Visibility="Collapsed" Padding="16,4,16,0">
                         <StackPanel Spacing="4" Margin="0,0,0,16">
+                            <StackPanel.ChildrenTransitions>
+                                <!-- Rows below an expanding or collapsing expander glide to their new
+                                     position instead of snapping. -->
+                                <TransitionCollection>
+                                    <RepositionThemeTransition IsStaggeringEnabled="False" />
+                                </TransitionCollection>
+                            </StackPanel.ChildrenTransitions>
                             <StackPanel.Resources>
                                 <ResourceDictionary>
                                     <!-- Two adjustments to the toolkit's expander chrome:
