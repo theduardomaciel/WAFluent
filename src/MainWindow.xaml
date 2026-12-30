@@ -1553,36 +1553,44 @@
                                          - the body paints ExpanderContentBackground, darker than the cards in
                                            the dark theme, so an expanded expander read as a light header over a
                                            dark body: give it the cards' own brush;
-                                         - hovering a header washed the whole row (the toolkit points
-                                           SettingsCardBackgroundPointerOver at a lighter fill): here the row
-                                           keeps its rest fill and border, so a hover answers only at the
-                                           chevron — the chip SetupExpanderChevrons paints there
+                                         - hovering or pressing a header washed the whole row (the toolkit points
+                                           the PointerOver/Pressed brushes at lighter fills): here the row keeps
+                                           its rest fill and border, so the answer stays at the chevron — the
+                                           chip SetupExpanderChevrons lights there on hover and press
                                            (MainWindow.Settings.cs; the toolkit's chevron is a ContentControl,
                                            whose own template draws no background, so the theme's chevron
                                            brushes never painted on their own). The clickable link cards in
-                                           About get their row hover back from Styles/SettingsCardHover.xaml
-                                           (a card that is not clickable never shows the hover state anyway,
-                                           so the one-row cards are unaffected). -->
+                                           About get their row hover and press back from
+                                           Styles/SettingsCardHover.xaml (a card that is not clickable never
+                                           shows those states anyway, so the one-row cards are unaffected). -->
                                     <ResourceDictionary.ThemeDictionaries>
                                         <ResourceDictionary x:Key="Default">
                                             <StaticResource x:Key="ExpanderContentBackground" ResourceKey="CardBackgroundFillColorDefaultBrush" />
                                             <StaticResource x:Key="SettingsCardBackgroundPointerOver" ResourceKey="CardBackgroundFillColorDefaultBrush" />
                                             <StaticResource x:Key="SettingsCardBorderBrushPointerOver" ResourceKey="CardStrokeColorDefaultBrush" />
+                                            <StaticResource x:Key="SettingsCardBackgroundPressed" ResourceKey="CardBackgroundFillColorDefaultBrush" />
+                                            <StaticResource x:Key="SettingsCardBorderBrushPressed" ResourceKey="CardStrokeColorDefaultBrush" />
                                         </ResourceDictionary>
                                         <ResourceDictionary x:Key="Light">
                                             <StaticResource x:Key="ExpanderContentBackground" ResourceKey="CardBackgroundFillColorDefaultBrush" />
                                             <StaticResource x:Key="SettingsCardBackgroundPointerOver" ResourceKey="CardBackgroundFillColorDefaultBrush" />
                                             <StaticResource x:Key="SettingsCardBorderBrushPointerOver" ResourceKey="CardStrokeColorDefaultBrush" />
+                                            <StaticResource x:Key="SettingsCardBackgroundPressed" ResourceKey="CardBackgroundFillColorDefaultBrush" />
+                                            <StaticResource x:Key="SettingsCardBorderBrushPressed" ResourceKey="CardStrokeColorDefaultBrush" />
                                         </ResourceDictionary>
                                         <ResourceDictionary x:Key="Dark">
                                             <StaticResource x:Key="ExpanderContentBackground" ResourceKey="CardBackgroundFillColorDefaultBrush" />
                                             <StaticResource x:Key="SettingsCardBackgroundPointerOver" ResourceKey="CardBackgroundFillColorDefaultBrush" />
                                             <StaticResource x:Key="SettingsCardBorderBrushPointerOver" ResourceKey="CardStrokeColorDefaultBrush" />
+                                            <StaticResource x:Key="SettingsCardBackgroundPressed" ResourceKey="CardBackgroundFillColorDefaultBrush" />
+                                            <StaticResource x:Key="SettingsCardBorderBrushPressed" ResourceKey="CardStrokeColorDefaultBrush" />
                                         </ResourceDictionary>
                                         <ResourceDictionary x:Key="HighContrast">
                                             <StaticResource x:Key="ExpanderContentBackground" ResourceKey="SystemColorButtonFaceColorBrush" />
                                             <StaticResource x:Key="SettingsCardBackgroundPointerOver" ResourceKey="SystemColorButtonFaceColorBrush" />
                                             <StaticResource x:Key="SettingsCardBorderBrushPointerOver" ResourceKey="SystemColorButtonTextColorBrush" />
+                                            <StaticResource x:Key="SettingsCardBackgroundPressed" ResourceKey="SystemColorButtonFaceColorBrush" />
+                                            <StaticResource x:Key="SettingsCardBorderBrushPressed" ResourceKey="SystemColorButtonTextColorBrush" />
                                         </ResourceDictionary>
                                     </ResourceDictionary.ThemeDictionaries>
                                     <!-- Expander item cards (About's links): the toolkit indents their content

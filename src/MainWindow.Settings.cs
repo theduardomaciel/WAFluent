@@ -296,15 +296,16 @@ public sealed partial class MainWindow
     // ───────────── Settings: expander chevrons ─────────────
 
     /// <summary>
-    /// The chevron's hover chip, as the stock WinUI Expander draws it: transparent at rest, a
-    /// subtle rounded fill around the glyph while the header is hovered (the theme's
-    /// ExpanderChevronPointerOverBackground). The toolkit hosts its chevron in a ContentControl,
-    /// and a ContentControl's template draws no background, so the theme's chevron brushes never
+    /// The chevron's chip, as the stock WinUI Expander draws it: transparent at rest, a subtle
+    /// rounded fill around the glyph while the header is hovered (the theme's
+    /// ExpanderChevronPointerOverBackground), a fainter one while pressed
+    /// (ExpanderChevronPressedBackground). The toolkit hosts its chevron in a ContentControl, and
+    /// a ContentControl's template draws no background, so the theme's chevron brushes never
     /// painted and no state could light the chip. This template draws the container from the same
     /// brushes (bound through, so the theme keeps recolouring it), plus an overlay that
-    /// SetupExpanderChevrons lights on the header's hover: the row keeps its rest fill
-    /// (MainWindow.xaml points the header's hover brushes at it), so the hover answers only here,
-    /// at the chevron — the stock Expander's behavior.
+    /// SetupExpanderChevrons lights from the header's own states: the row keeps its rest fill and
+    /// border (MainWindow.xaml points the header's hover and pressed brushes at them), so hover
+    /// and press answer only here, at the chevron — the stock Expander's behavior.
     /// </summary>
     private static readonly Lazy<ControlTemplate> ChevronChipTemplate = new(() => (ControlTemplate)XamlReader.Load(
         """
@@ -314,7 +315,7 @@ public sealed partial class MainWindow
             <Grid>
                 <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
                         BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}" />
-                <Border x:Name="ChevronHoverChip" Opacity="0" CornerRadius="{TemplateBinding CornerRadius}" />
+                <Border x:Name="ChevronChipOverlay" Opacity="0" CornerRadius="{TemplateBinding CornerRadius}" />
                 <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
                                   HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
                                   VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
@@ -360,8 +361,13 @@ public sealed partial class MainWindow
             if (header is null || chevron is null) continue;
             if (ReferenceEquals(chevron.Template, ChevronChipTemplate.Value)) { patched++; continue; }
             chevron.Template = ChevronChipTemplate.Value;
-            header.PointerEntered += (_, _) => LightChevron(chevron, true);
-            header.PointerExited += (_, _) => LightChevron(chevron, false);
+            // The header's own states drive the chip, so mouse, keyboard and press-drag edges all
+            // answer the way the stock Expander's states do. No states group: no chip, quietly.
+            var grid = VisualDescendants<Grid>(header).FirstOrDefault(g => g.Name == "ToggleButtonGrid");
+            var states = grid is null ? null : VisualStateManager.GetVisualStateGroups(grid)
+                .FirstOrDefault(g => g.Name == "CommonStates");
+            if (states is not null)
+                states.CurrentStateChanged += (_, _) => LightChevron(chevron, states.CurrentState?.Name);
             patched++;
         }
         if ((expanders.Count > 0 && patched == expanders.Count) || ++_chevronPatchAttempts >= 10)
@@ -369,18 +375,25 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Lights the chip while its header is hovered — the stock Expander's own answer
-    /// (ExpanderChevronPointerOverBackground): a subtle fill around the chevron only. The brush
-    /// follows the window's theme.
+    /// Lights the chip for the header's current state — the stock Expander's own answers: a
+    /// subtle fill around the chevron on hover, a fainter one while pressed, nothing otherwise.
+    /// The brushes follow the window's theme.
     /// </summary>
-    private static void LightChevron(ContentControl chevron, bool on)
+    private static void LightChevron(ContentControl chevron, string? state)
     {
         // The template is realised on the layout after it is set, so the chip can be missing on
-        // the very first hover; the next one answers.
-        var chip = VisualDescendants<Border>(chevron).FirstOrDefault(b => b.Name == "ChevronHoverChip");
+        // the very first state change; the next one answers.
+        var chip = VisualDescendants<Border>(chevron).FirstOrDefault(b => b.Name == "ChevronChipOverlay");
         if (chip is null) return;
-        chip.Background = Themed.Brush("SubtleFillColorSecondaryBrush");
-        chip.Opacity = on ? 1 : 0;
+        var brush = state switch
+        {
+            "PointerOver" or "CheckedPointerOver" => "SubtleFillColorSecondaryBrush",
+            "Pressed" or "CheckedPressed" => "SubtleFillColorTertiaryBrush",
+            _ => null,
+        };
+        if (brush is null) { chip.Opacity = 0; return; }
+        chip.Background = Themed.Brush(brush);
+        chip.Opacity = 1;
     }
 
     private static IEnumerable<T> VisualDescendants<T>(DependencyObject root) where T : DependencyObject
