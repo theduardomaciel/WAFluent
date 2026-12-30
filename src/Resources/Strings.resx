@@ -170,6 +170,9 @@
   <data name="settings.playback.mediaExtensions" xml:space="preserve">
     <value>Windows plays a voice note's Ogg Opus file with Microsoft's Web Media Extensions. Without them, each note is converted here before it plays: it starts a moment later, and a copy of it stays on disk. They are free in the Store, and installing them makes voice notes start at once.</value>
   </data>
+  <data name="settings.preferences" xml:space="preserve">
+    <value>Preferences</value>
+  </data>
   <data name="settings.quickReactions" xml:space="preserve">
     <value>Quick reactions</value>
   </data>

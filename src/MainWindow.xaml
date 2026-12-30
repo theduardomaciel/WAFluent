@@ -1534,6 +1534,249 @@
                         </Button>
                     </StackPanel>
 
+                    <!-- Settings (MainWindow.Settings.cs): cards and expanders per the Windows app
+                         settings guidelines (SettingsCard/SettingsExpander from the Windows Community
+                         Toolkit), kept in the chat list pane so the open conversation stays in place.
+                         No bottom padding on the scroller: padding on a ScrollViewer shrinks the
+                         viewport it clips with, so the last card came with a band of cropped content
+                         under it. The room at the end is the panel's own margin, which scrolls with
+                         the list instead. -->
+                    <ScrollViewer x:Name="SettingsPanel" Grid.Row="1" Grid.RowSpan="3" Visibility="Collapsed" Padding="16,4,16,0">
+                        <StackPanel Spacing="4" Margin="0,0,0,16">
+                            <StackPanel.Resources>
+                                <!-- A section header: BodyStrong with room above it, as the gallery settings pages do. -->
+                                <Style x:Key="SettingsSectionHeaderStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+                                    <Setter Property="Margin" Value="1,30,0,6" />
+                                </Style>
+                            </StackPanel.Resources>
+
+                            <!-- ───── Customization ───── -->
+                            <TextBlock Style="{StaticResource SettingsSectionHeaderStyle}" Text="{x:Bind helpers:Loc.T('settings.customization')}" />
+
+                            <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.theme')}">
+                                <toolkit:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="&#xE790;" />
+                                </toolkit:SettingsCard.HeaderIcon>
+                                <StackPanel Spacing="2">
+                                    <ComboBox x:Name="ThemeBox" MinWidth="200" HorizontalAlignment="Right" />
+                                    <HyperlinkButton Content="{x:Bind helpers:Loc.T('settings.theme.windowsColorSettings')}"
+                                                     Padding="0" HorizontalAlignment="Right" Click="WindowsColorSettings_Click" />
+                                </StackPanel>
+                            </toolkit:SettingsCard>
+
+                            <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.language')}">
+                                <toolkit:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="&#xE774;" />
+                                </toolkit:SettingsCard.HeaderIcon>
+                                <StackPanel Spacing="2">
+                                    <ComboBox x:Name="LanguageBox" MinWidth="200" HorizontalAlignment="Right" />
+                                    <!-- Shown once a language is picked: the labels on screen were made at startup. -->
+                                    <TextBlock x:Name="LanguageRestartHint" Text="{x:Bind helpers:Loc.T('settings.language.restart')}"
+                                               Style="{StaticResource MetaTextStyle}" TextWrapping="Wrap" MaxWidth="280"
+                                               HorizontalAlignment="Right" TextAlignment="Right" Visibility="Collapsed" />
+                                </StackPanel>
+                            </toolkit:SettingsCard>
+
+                            <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.accent')}">
+                                <toolkit:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="&#xE771;" />
+                                </toolkit:SettingsCard.HeaderIcon>
+                                <ToggleSwitch x:Name="SystemAccentSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
+                                              OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="SystemAccent_Toggled"
+                                              AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.accent')}" />
+                            </toolkit:SettingsCard>
+
+                            <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.colouredNames')}">
+                                <toolkit:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="&#xE8D2;" />
+                                </toolkit:SettingsCard.HeaderIcon>
+                                <ToggleSwitch x:Name="ColouredNamesSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
+                                              OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="ColouredNames_Toggled"
+                                              AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.colouredNames')}" />
+                            </toolkit:SettingsCard>
+
+                            <!-- ───── Preferences ───── -->
+                            <TextBlock Style="{StaticResource SettingsSectionHeaderStyle}" Text="{x:Bind helpers:Loc.T('settings.preferences')}" />
+
+                            <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.handCursor')}">
+                                <toolkit:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="&#xE8B0;" />
+                                </toolkit:SettingsCard.HeaderIcon>
+                                <ToggleSwitch x:Name="HandCursorSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
+                                              OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="HandCursor_Toggled"
+                                              AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.handCursor')}" />
+                            </toolkit:SettingsCard>
+
+                            <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.smoothScroll')}">
+                                <toolkit:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="&#xE890;" />
+                                </toolkit:SettingsCard.HeaderIcon>
+                                <ToggleSwitch x:Name="SmoothScrollSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
+                                              OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="SmoothScroll_Toggled"
+                                              AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.smoothScroll')}" />
+                            </toolkit:SettingsCard>
+
+                            <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.smoothZoom')}">
+                                <toolkit:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="&#xE8A3;" />
+                                </toolkit:SettingsCard.HeaderIcon>
+                                <!-- Only where the switch is disabled: Windows has motion off, so this isn't the user's to set. -->
+                                <toolkit:SettingsCard.Description>
+                                    <TextBlock x:Name="SmoothZoomHint" Text="{x:Bind helpers:Loc.T('settings.smoothZoom.windowsMotion')}"
+                                               TextWrapping="Wrap" Visibility="Collapsed" />
+                                </toolkit:SettingsCard.Description>
+                                <ToggleSwitch x:Name="SmoothZoomSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
+                                              OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="SmoothZoom_Toggled"
+                                              AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.smoothZoom')}" />
+                            </toolkit:SettingsCard>
+
+                            <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.stickersOnHover')}">
+                                <toolkit:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="&#xE8B2;" />
+                                </toolkit:SettingsCard.HeaderIcon>
+                                <ToggleSwitch x:Name="StickerHoverSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
+                                              OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="StickerHover_Toggled"
+                                              AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.stickersOnHover')}" />
+                            </toolkit:SettingsCard>
+
+                            <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.minimizeToTray')}">
+                                <toolkit:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="&#xE921;" />
+                                </toolkit:SettingsCard.HeaderIcon>
+                                <ToggleSwitch x:Name="MinimizeToTraySwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
+                                              OffContent="{x:Bind helpers:Loc.T('settings.off')}"
+                                              AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.minimizeToTray')}" />
+                            </toolkit:SettingsCard>
+
+                            <!-- ───── Chats ───── -->
+                            <TextBlock Style="{StaticResource SettingsSectionHeaderStyle}" Text="{x:Bind helpers:Loc.T('rail.chats')}" />
+
+                            <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.quickReactions')}"
+                                                  Description="{x:Bind helpers:Loc.T('settings.quickReactions.help')}">
+                                <toolkit:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="&#xEB51;" />
+                                </toolkit:SettingsCard.HeaderIcon>
+                                <StackPanel Spacing="8">
+                                    <StackPanel x:Name="QuickReactionSlots" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" />
+                                    <HyperlinkButton Content="{x:Bind helpers:Loc.T('settings.quickReactions.reset')}" Padding="0"
+                                                     HorizontalAlignment="Right" Click="ResetQuickReactions_Click" />
+                                </StackPanel>
+                            </toolkit:SettingsCard>
+
+                            <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.use24Hour')}">
+                                <toolkit:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="&#xE823;" />
+                                </toolkit:SettingsCard.HeaderIcon>
+                                <ToggleSwitch x:Name="Use24HourSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
+                                              OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="Use24Hour_Toggled"
+                                              AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.use24Hour')}" />
+                            </toolkit:SettingsCard>
+
+                            <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.notifications')}">
+                                <toolkit:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="&#xEA8F;" />
+                                </toolkit:SettingsCard.HeaderIcon>
+                                <ToggleSwitch x:Name="NotificationsSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
+                                              OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="Notifications_Toggled"
+                                              AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.notifications')}" />
+                            </toolkit:SettingsCard>
+
+                            <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.hdMedia')}">
+                                <toolkit:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="&#xEB9F;" />
+                                </toolkit:SettingsCard.HeaderIcon>
+                                <ToggleSwitch x:Name="HdMediaSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
+                                              OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="HdMedia_Toggled"
+                                              AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.hdMedia')}" />
+                            </toolkit:SettingsCard>
+
+                            <!-- Downloads (MainWindow.Settings.cs): when each kind of attachment is saved to this PC. -->
+                            <toolkit:SettingsExpander Header="{x:Bind helpers:Loc.T('settings.downloads')}"
+                                                      Description="{x:Bind helpers:Loc.T('settings.downloads.description')}">
+                                <toolkit:SettingsExpander.HeaderIcon>
+                                    <FontIcon Glyph="&#xE896;" />
+                                </toolkit:SettingsExpander.HeaderIcon>
+                                <toolkit:SettingsExpander.Items>
+                                    <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.downloads.photos')}">
+                                        <ComboBox x:Name="DownloadPhotosBox" MinWidth="200" SelectionChanged="Downloads_Changed" />
+                                    </toolkit:SettingsCard>
+                                    <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.downloads.videos')}">
+                                        <ComboBox x:Name="DownloadVideosBox" MinWidth="200" SelectionChanged="Downloads_Changed" />
+                                    </toolkit:SettingsCard>
+                                    <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.downloads.voice')}">
+                                        <ComboBox x:Name="DownloadAudioBox" MinWidth="200" SelectionChanged="Downloads_Changed" />
+                                    </toolkit:SettingsCard>
+                                    <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.downloads.documents')}">
+                                        <ComboBox x:Name="DownloadDocumentsBox" MinWidth="200" SelectionChanged="Downloads_Changed" />
+                                    </toolkit:SettingsCard>
+                                    <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.downloads.metered')}">
+                                        <ToggleSwitch x:Name="PauseDownloadsSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
+                                                      OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="PauseDownloads_Toggled"
+                                                      AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.downloads.metered')}" />
+                                    </toolkit:SettingsCard>
+                                </toolkit:SettingsExpander.Items>
+                            </toolkit:SettingsExpander>
+
+                            <!-- Voice messages (MainWindow.Settings.cs): Windows opens an Ogg only with
+                                 the Store's Web Media Extensions, and without them every note is converted
+                                 here first, which is a wait nobody would guess the reason for. Hidden
+                                 where they are installed, since there is nothing left to do about it. -->
+                            <toolkit:SettingsCard x:Name="PlaybackHelp" Header="{x:Bind helpers:Loc.T('settings.playback')}"
+                                                  Description="{x:Bind helpers:Loc.T('settings.playback.mediaExtensions')}" Visibility="Collapsed">
+                                <toolkit:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="&#xE720;" />
+                                </toolkit:SettingsCard.HeaderIcon>
+                                <HyperlinkButton Content="{x:Bind helpers:Loc.T('settings.playback.install')}" Click="InstallMediaExtensions_Click" />
+                            </toolkit:SettingsCard>
+
+                            <!-- ───── About ───── -->
+                            <TextBlock Style="{StaticResource SettingsSectionHeaderStyle}" Text="{x:Bind helpers:Loc.T('settings.about')}" />
+
+                            <!-- About (MainWindow.Updates.cs): the version this copy is, what the fork has
+                                 published since, and the update itself. What a check finds fills these in:
+                                 the button that installs, the notes, and the dot on Settings. -->
+                            <toolkit:SettingsExpander Header="WAFluent" Description="{x:Bind helpers:Loc.T('settings.about.tagline')}">
+                                <toolkit:SettingsExpander.HeaderIcon>
+                                    <ImageIcon Source="ms-appx:///Assets/AppIcon.png" />
+                                </toolkit:SettingsExpander.HeaderIcon>
+                                <TextBlock x:Name="UpdateVersionText" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           IsTextSelectionEnabled="True" VerticalAlignment="Center" />
+                                <toolkit:SettingsExpander.Items>
+                                    <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.about.updates')}">
+                                        <toolkit:SettingsCard.HeaderIcon>
+                                            <FontIcon Glyph="&#xE72C;" />
+                                        </toolkit:SettingsCard.HeaderIcon>
+                                        <toolkit:SettingsCard.Description>
+                                            <TextBlock x:Name="UpdateStatusText" TextWrapping="Wrap" />
+                                        </toolkit:SettingsCard.Description>
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <Button x:Name="CheckUpdatesButton" Content="{x:Bind helpers:Loc.T('settings.about.check')}" Click="CheckUpdates_Click" />
+                                            <Button x:Name="InstallUpdateButton" Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed" Click="InstallUpdate_Click" />
+                                        </StackPanel>
+                                    </toolkit:SettingsCard>
+
+                                    <!-- Shown once a check has answered (MainWindow.Updates.cs). -->
+                                    <toolkit:SettingsCard x:Name="ReleaseNotesCard" Header="{x:Bind helpers:Loc.T('settings.about.releaseNotes')}"
+                                                          IsClickEnabled="True" Click="ReleaseNotes_Click" Visibility="Collapsed">
+                                        <toolkit:SettingsCard.HeaderIcon>
+                                            <FontIcon Glyph="&#xE8A5;" />
+                                        </toolkit:SettingsCard.HeaderIcon>
+                                    </toolkit:SettingsCard>
+
+                                    <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.about.sourceCode')}"
+                                                          IsClickEnabled="True" Click="SourceCode_Click">
+                                        <toolkit:SettingsCard.HeaderIcon>
+                                            <FontIcon Glyph="&#xE943;" />
+                                        </toolkit:SettingsCard.HeaderIcon>
+                                        <toolkit:SettingsCard.ActionIcon>
+                                            <FontIcon Glyph="&#xE8A7;" />
+                                        </toolkit:SettingsCard.ActionIcon>
+                                    </toolkit:SettingsCard>
+                                </toolkit:SettingsExpander.Items>
+                            </toolkit:SettingsExpander>
+                        </StackPanel>
+                    </ScrollViewer>
+
                     <!-- ───── Calls (MainWindow.CallsPage.cs): search, Favourites, Recent ───── -->
                     <Grid x:Name="CallsPanel" Grid.Row="1" Grid.RowSpan="3" Visibility="Collapsed">
                         <Grid.RowDefinitions>
@@ -2946,261 +3189,6 @@
                 <!-- Drag the edge to resize the chat list, past the minimum to close it; double-click toggles. -->
                 <controls:PaneSplitter x:Name="ChatListSplitter" Grid.Column="1" Width="10" Margin="-5,0,0,0"
                                        HorizontalAlignment="Left" />
-
-                <!-- ───────────── Settings (MainWindow.Settings.cs): a full-width page of cards and expanders,
-                     following the Windows app settings guidelines (SettingsCard/SettingsExpander from the
-                     Windows Community Toolkit). It covers the whole content area, so the panes under it stay
-                     exactly as they were when it closes. ───────────── -->
-                <Grid x:Name="SettingsPanel" Grid.Column="0" Grid.ColumnSpan="3" Canvas.ZIndex="4" Visibility="Collapsed"
-                      Background="{ThemeResource ChatPaneBackgroundBrush}">
-                    <!-- Mica of its own, over the panes still open below it (see ChannelsPane). This pane's
-                         solid body is what shows where Windows paints no Mica (High Contrast). -->
-                    <SystemBackdropElement IsHitTestVisible="False">
-                        <SystemBackdropElement.SystemBackdrop>
-                            <MicaBackdrop Kind="Base" />
-                        </SystemBackdropElement.SystemBackdrop>
-                    </SystemBackdropElement>
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
-                        <TextBlock Text="{x:Bind helpers:Loc.T('rail.settings')}" Style="{StaticResource TitleTextBlockStyle}"
-                                   MaxWidth="1064" Margin="36,24,36,0" AutomationProperties.HeadingLevel="Level1" />
-                        <ScrollViewer Grid.Row="1" Padding="36,0,36,0">
-                            <StackPanel MaxWidth="1064" Spacing="4" Margin="0,0,0,36">
-                                <StackPanel.Resources>
-                                    <!-- A section header: BodyStrong with room above it, as the WinUI Gallery's settings page does. -->
-                                    <Style x:Key="SettingsSectionHeaderStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
-                                        <Setter Property="Margin" Value="1,30,0,6" />
-                                    </Style>
-                                </StackPanel.Resources>
-
-                                <!-- ───── Customization ───── -->
-                                <TextBlock Style="{StaticResource SettingsSectionHeaderStyle}" Text="{x:Bind helpers:Loc.T('settings.customization')}" />
-
-                                <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.theme')}">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE790;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <StackPanel Spacing="2">
-                                        <ComboBox x:Name="ThemeBox" MinWidth="200" HorizontalAlignment="Right" />
-                                        <HyperlinkButton Content="{x:Bind helpers:Loc.T('settings.theme.windowsColorSettings')}"
-                                                         Padding="0" HorizontalAlignment="Right" Click="WindowsColorSettings_Click" />
-                                    </StackPanel>
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.language')}">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE774;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <StackPanel Spacing="2">
-                                        <ComboBox x:Name="LanguageBox" MinWidth="200" HorizontalAlignment="Right" />
-                                        <!-- Shown once a language is picked: the labels on screen were made at startup. -->
-                                        <TextBlock x:Name="LanguageRestartHint" Text="{x:Bind helpers:Loc.T('settings.language.restart')}"
-                                                   Style="{StaticResource MetaTextStyle}" TextWrapping="Wrap" MaxWidth="280"
-                                                   HorizontalAlignment="Right" TextAlignment="Right" Visibility="Collapsed" />
-                                    </StackPanel>
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.accent')}">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE771;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ToggleSwitch x:Name="SystemAccentSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
-                                                  OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="SystemAccent_Toggled"
-                                                  AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.accent')}" />
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.colouredNames')}">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE8D2;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ToggleSwitch x:Name="ColouredNamesSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
-                                                  OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="ColouredNames_Toggled"
-                                                  AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.colouredNames')}" />
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.handCursor')}">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE8B0;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ToggleSwitch x:Name="HandCursorSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
-                                                  OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="HandCursor_Toggled"
-                                                  AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.handCursor')}" />
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.smoothScroll')}">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE890;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ToggleSwitch x:Name="SmoothScrollSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
-                                                  OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="SmoothScroll_Toggled"
-                                                  AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.smoothScroll')}" />
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.smoothZoom')}">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE8A3;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <!-- Only where the switch is disabled: Windows has motion off, so this isn't the user's to set. -->
-                                    <toolkit:SettingsCard.Description>
-                                        <TextBlock x:Name="SmoothZoomHint" Text="{x:Bind helpers:Loc.T('settings.smoothZoom.windowsMotion')}"
-                                                   TextWrapping="Wrap" Visibility="Collapsed" />
-                                    </toolkit:SettingsCard.Description>
-                                    <ToggleSwitch x:Name="SmoothZoomSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
-                                                  OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="SmoothZoom_Toggled"
-                                                  AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.smoothZoom')}" />
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.stickersOnHover')}">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE8B2;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ToggleSwitch x:Name="StickerHoverSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
-                                                  OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="StickerHover_Toggled"
-                                                  AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.stickersOnHover')}" />
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.minimizeToTray')}">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE921;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ToggleSwitch x:Name="MinimizeToTraySwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
-                                                  OffContent="{x:Bind helpers:Loc.T('settings.off')}"
-                                                  AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.minimizeToTray')}" />
-                                </toolkit:SettingsCard>
-
-                                <!-- ───── Chats ───── -->
-                                <TextBlock Style="{StaticResource SettingsSectionHeaderStyle}" Text="{x:Bind helpers:Loc.T('rail.chats')}" />
-
-                                <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.quickReactions')}"
-                                                      Description="{x:Bind helpers:Loc.T('settings.quickReactions.help')}">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xEB51;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <StackPanel Spacing="8">
-                                        <StackPanel x:Name="QuickReactionSlots" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" />
-                                        <HyperlinkButton Content="{x:Bind helpers:Loc.T('settings.quickReactions.reset')}" Padding="0"
-                                                         HorizontalAlignment="Right" Click="ResetQuickReactions_Click" />
-                                    </StackPanel>
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.use24Hour')}">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE823;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ToggleSwitch x:Name="Use24HourSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
-                                                  OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="Use24Hour_Toggled"
-                                                  AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.use24Hour')}" />
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.notifications')}">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xEA8F;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ToggleSwitch x:Name="NotificationsSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
-                                                  OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="Notifications_Toggled"
-                                                  AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.notifications')}" />
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.hdMedia')}">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xEB9F;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ToggleSwitch x:Name="HdMediaSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
-                                                  OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="HdMedia_Toggled"
-                                                  AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.hdMedia')}" />
-                                </toolkit:SettingsCard>
-
-                                <!-- Downloads (MainWindow.Settings.cs): when each kind of attachment is saved to this PC. -->
-                                <toolkit:SettingsExpander Header="{x:Bind helpers:Loc.T('settings.downloads')}"
-                                                          Description="{x:Bind helpers:Loc.T('settings.downloads.description')}">
-                                    <toolkit:SettingsExpander.HeaderIcon>
-                                        <FontIcon Glyph="&#xE896;" />
-                                    </toolkit:SettingsExpander.HeaderIcon>
-                                    <toolkit:SettingsExpander.Items>
-                                        <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.downloads.photos')}">
-                                            <ComboBox x:Name="DownloadPhotosBox" MinWidth="200" SelectionChanged="Downloads_Changed" />
-                                        </toolkit:SettingsCard>
-                                        <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.downloads.videos')}">
-                                            <ComboBox x:Name="DownloadVideosBox" MinWidth="200" SelectionChanged="Downloads_Changed" />
-                                        </toolkit:SettingsCard>
-                                        <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.downloads.voice')}">
-                                            <ComboBox x:Name="DownloadAudioBox" MinWidth="200" SelectionChanged="Downloads_Changed" />
-                                        </toolkit:SettingsCard>
-                                        <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.downloads.documents')}">
-                                            <ComboBox x:Name="DownloadDocumentsBox" MinWidth="200" SelectionChanged="Downloads_Changed" />
-                                        </toolkit:SettingsCard>
-                                        <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.downloads.metered')}">
-                                            <ToggleSwitch x:Name="PauseDownloadsSwitch" OnContent="{x:Bind helpers:Loc.T('settings.on')}"
-                                                          OffContent="{x:Bind helpers:Loc.T('settings.off')}" Toggled="PauseDownloads_Toggled"
-                                                          AutomationProperties.Name="{x:Bind helpers:Loc.T('settings.downloads.metered')}" />
-                                        </toolkit:SettingsCard>
-                                    </toolkit:SettingsExpander.Items>
-                                </toolkit:SettingsExpander>
-
-                                <!-- Voice messages (MainWindow.Settings.cs): Windows opens an Ogg only with
-                                     the Store's Web Media Extensions, and without them every note is converted
-                                     here first, which is a wait nobody would guess the reason for. Hidden
-                                     where they are installed, since there is nothing left to do about it. -->
-                                <toolkit:SettingsCard x:Name="PlaybackHelp" Header="{x:Bind helpers:Loc.T('settings.playback')}"
-                                                      Description="{x:Bind helpers:Loc.T('settings.playback.mediaExtensions')}" Visibility="Collapsed">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE720;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <HyperlinkButton Content="{x:Bind helpers:Loc.T('settings.playback.install')}" Click="InstallMediaExtensions_Click" />
-                                </toolkit:SettingsCard>
-
-                                <!-- ───── About ───── -->
-                                <TextBlock Style="{StaticResource SettingsSectionHeaderStyle}" Text="{x:Bind helpers:Loc.T('settings.about')}" />
-
-                                <!-- About (MainWindow.Updates.cs): the version this copy is, what the fork has
-                                     published since, and the update itself. What a check finds fills these in:
-                                     the button that installs, the notes, and the dot on Settings. -->
-                                <toolkit:SettingsExpander Header="WAFluent" Description="{x:Bind helpers:Loc.T('settings.about.tagline')}">
-                                    <toolkit:SettingsExpander.HeaderIcon>
-                                        <ImageIcon Source="ms-appx:///Assets/AppIcon.png" />
-                                    </toolkit:SettingsExpander.HeaderIcon>
-                                    <TextBlock x:Name="UpdateVersionText" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                               IsTextSelectionEnabled="True" VerticalAlignment="Center" />
-                                    <toolkit:SettingsExpander.Items>
-                                        <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.about.updates')}">
-                                            <toolkit:SettingsCard.HeaderIcon>
-                                                <FontIcon Glyph="&#xE72C;" />
-                                            </toolkit:SettingsCard.HeaderIcon>
-                                            <toolkit:SettingsCard.Description>
-                                                <TextBlock x:Name="UpdateStatusText" TextWrapping="Wrap" />
-                                            </toolkit:SettingsCard.Description>
-                                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                                <Button x:Name="CheckUpdatesButton" Content="{x:Bind helpers:Loc.T('settings.about.check')}" Click="CheckUpdates_Click" />
-                                                <Button x:Name="InstallUpdateButton" Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed" Click="InstallUpdate_Click" />
-                                            </StackPanel>
-                                        </toolkit:SettingsCard>
-
-                                        <!-- Shown once a check has answered (MainWindow.Updates.cs). -->
-                                        <toolkit:SettingsCard x:Name="ReleaseNotesCard" Header="{x:Bind helpers:Loc.T('settings.about.releaseNotes')}"
-                                                              IsClickEnabled="True" Click="ReleaseNotes_Click" Visibility="Collapsed">
-                                            <toolkit:SettingsCard.HeaderIcon>
-                                                <FontIcon Glyph="&#xE8A5;" />
-                                            </toolkit:SettingsCard.HeaderIcon>
-                                        </toolkit:SettingsCard>
-
-                                        <toolkit:SettingsCard Header="{x:Bind helpers:Loc.T('settings.about.sourceCode')}"
-                                                              IsClickEnabled="True" Click="SourceCode_Click">
-                                            <toolkit:SettingsCard.HeaderIcon>
-                                                <FontIcon Glyph="&#xE943;" />
-                                            </toolkit:SettingsCard.HeaderIcon>
-                                            <toolkit:SettingsCard.ActionIcon>
-                                                <FontIcon Glyph="&#xE8A7;" />
-                                            </toolkit:SettingsCard.ActionIcon>
-                                        </toolkit:SettingsCard>
-                                    </toolkit:SettingsExpander.Items>
-                                </toolkit:SettingsExpander>
-                            </StackPanel>
-                        </ScrollViewer>
-                    </Grid>
-                </Grid>
             </Grid>
         </NavigationView>
 

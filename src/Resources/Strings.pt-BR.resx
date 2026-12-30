@@ -169,6 +169,9 @@
   <data name="settings.playback.mediaExtensions" xml:space="preserve">
     <value>O Windows reproduz o arquivo Ogg Opus de uma mensagem de voz com o Web Media Extensions, da Microsoft. Sem ele, cada mensagem é convertida aqui antes de tocar: começa um instante depois e deixa uma cópia no disco. Ele é gratuito na Store, e com ele as mensagens de voz começam na hora.</value>
   </data>
+  <data name="settings.preferences" xml:space="preserve">
+    <value>Preferências</value>
+  </data>
   <data name="settings.quickReactions" xml:space="preserve">
     <value>Reações rápidas</value>
   </data>
